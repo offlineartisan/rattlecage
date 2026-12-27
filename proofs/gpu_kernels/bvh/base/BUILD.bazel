@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "bvh_base",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//dsp_core",
+        "//spatial_hpc/arborx:arborx_kernels",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "bvh_base_test",
+    size = "small",
+    crate = ":bvh_base",
+    proved = True,
+)

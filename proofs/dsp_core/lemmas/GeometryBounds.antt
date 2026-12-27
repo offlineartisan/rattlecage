@@ -1,0 +1,64 @@
+-- Cleanroom 0-axiom ℚ geometric identities and ℝ forward-error bounds for 3D BVH/geometry kernels.
+-- Promoted from madmann91/bvh (`MIT`).
+
+from Rattle.dsp_core.specs.Dot use dot3_q
+from Rattle.dsp_core.specs.Geom use bbox_half_area_q, cross_q_x, cross_q_y, cross_q_z
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
+    atom, follows as rfollows, linear, ◌&◌ as ◌&r◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use add as eadd, check, given, mul as emul
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-self, ulp
+from RattleFloats.Solve.Rat use alike, atom as qatom, ring
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use Float, binary32
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use whole, ◌*◌ as ◌*r◌, ◌+◌ as ◌+r◌, ◌≤◌ as ◌≤r◌
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Path use ◌≡◌
+
+-- Axis-permutation symmetry of 3D BBox half surface area: `(dx + dy)*dz + dx*dy = dx*dy + dy*dz + dz*dx`
+pub bbox_half_area_sym_q :
+    (x0 y0 z0 x1 y1 z1 : ℚ)
+    → bbox_half_area_q x0 y0 z0 x1 y1 z1
+      ≡ ((x1 -ℚ x0) *ℚ (y1 -ℚ y0) +ℚ (y1 -ℚ y0) *ℚ (z1 -ℚ z0)) +ℚ (z1 -ℚ z0) *ℚ (x1 -ℚ x0)
+bbox_half_area_sym_q x0 y0 z0 x1 y1 z1 = ring (reify qatom) unfold alike in tt
+
+-- 3D cross product orthogonality: `a · (a × b) = 0` and `b · (a × b) = 0`
+pub cross_ortho_left_q :
+    (ax ay az bx by bz : ℚ)
+    → dot3_q ax ay az (cross_q_x ax ay az bx by bz) (cross_q_y ax ay az bx by bz) (cross_q_z ax ay az bx by bz) ≡ 𝟘
+cross_ortho_left_q ax ay az bx by bz = ring (reify qatom) unfold alike in tt
+
+pub cross_ortho_right_q :
+    (ax ay az bx by bz : ℚ)
+    → dot3_q bx by bz (cross_q_x ax ay az bx by bz) (cross_q_y ax ay az bx by bz) (cross_q_z ax ay az bx by bz) ≡ 𝟘
+cross_ortho_right_q ax ay az bx by bz = ring (reify qatom) unfold alike in tt
+
+-- Barycentric partition of unity: `u + v + (1 - u - v) = 1`
+pub tri_barycentric_unity_q : (u v : ℚ) → (u +ℚ v) +ℚ ((𝟙 -ℚ u) -ℚ v) ≡ 𝟙
+tri_barycentric_unity_q u v = ring (reify qatom) unfold alike in tt
+
+-- Exact ray-plane equation (cleared denominator)
+pub tri_ray_plane_cleared_q :
+    (nx ny nz cx cy cz dx dy dz : ℚ)
+    → dot3_q nx ny nz dx dy dz *ℚ dot3_q nx ny nz cx cy cz
+      -ℚ dot3_q nx ny nz cx cy cz *ℚ dot3_q nx ny nz dx dy dz ≡ 𝟘
+tri_ray_plane_cleared_q nx ny nz cx cy cz dx dy dz = ring (reify qatom) unfold alike in tt
+
+-- Regime C ℝ forward error bound: given finite `|dx|, |dy|, |dz| ≤ s`,
+-- `(dx + dy) * dz + dx * dy` has forward error `≤ 10 * ulp binary32 * s²`.
+pub bbox_half_area_diag_near :
+    (dx dy dz : Float) (s : ℝ)
+    → IsFinite dx → IsFinite dy → IsFinite dz
+    → (real dx ≤± s) × (real dy ≤± s) × (real dz ≤± s)
+    → (tiny ≤r s) × (whole 2 *r s ≤r huge) × (tiny ≤r s *r s) × (whole 3 *r (s *r s) ≤r huge)
+    → Near (whole 3 *r (s *r s)) (whole 10 *r ulp binary32 *r (s *r s))
+        (add binary32 (mul binary32 (add binary32 dx dy) dz) (mul binary32 dx dy))
+        ((real dx +r real dy) *r real dz +r real dx *r real dy)
+bbox_half_area_diag_near dx dy dz s fdx fdy fdz bounds range =
+    let edx = given (Near-self s dx fdx bounds.0) in
+    let edy = given (Near-self s dy fdy bounds.1) in
+    let edz = given (Near-self s dz fdz bounds.2) in
+    let est = eadd binary32 (emul binary32 (eadd binary32 edx edy) edz) (emul binary32 edx edy) in
+    unfold rfollows in check est (linear (bounds.0 &r bounds.1 &r bounds.2 &r range.0 &r range.1 &r range.2 &r range.3) (reify atom))

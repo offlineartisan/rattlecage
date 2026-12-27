@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) scalar base kernels
+//! modeling the hot CPU paths of `madmann91/bvh` (v2):
+//! - Regime A: exact 32-bit and 64-bit 3D Morton encoding (reusing `dsp_core` & `arborx_kernels`)
+//! - Regime B: bit-exact IEEE-754 `BBox::get_half_area`, SAH bin projection & 8-bin split eval,
+//!   `Node::intersect_fast` / `intersect_robust`, and `PrecomputedTri::intersect` (reusing `dsp_core::dot3_fma32`).
+
+use arborx_kernels::{morton32_batch_base, morton64_batch_base};
+use core::slice::chunk_at_mut;
+use dsp_core::{
+    add32, div32, dot3_fma32, morton32_scalar, morton64_scalar, mul32, neg32, sub32,
+};
+
+ghost { from native.List use get_or };
+
+// ============================================================================
+// 1. Regime A: Exact 3D Morton encoding (`utils.h:104-120`, `mini_tree_builder.h:184`)
+// ============================================================================
+
+/// 10-bit 3D Morton encoding matching `bvh::v2::morton_encode<uint32_t>(x, y, z)`
+/// for `MiniTreeBuilder` grid indices (`x, y, z < 1024`), directly delegating to
+/// `@rattle_dsp_proofs//spatial_hpc/arborx::morton32_batch_base(z, y, x, out)`.
+pub fn bvh_morton32_batch_base(x: &[u32], y: &[u32], z: &[u32], out: &mut [u32])
+    requires { (length y.now ≡ length x.now) × (length z.now ≡ length x.now) × (length out.old ≡ length x.now) }
+    ensures len { length out.new ≡ length x.now }
+    ensures elems {
+        (k : ℕ) → k < length x.now →
+            get_or out.new k 0 ≡ specs.morton32_spec (get_or z.now k 0) (get_or y.now k 0) (get_or x.now k 0)
+    }
+{
+    morton32_batch_base(z, y, x, out);
+}
+
+/// 21-bit 3D Morton encoding matching `bvh::v2::morton_encode<uint64_t>(x, y, z)`
+/// for `MiniTreeBuilder` grid indices (`x, y, z < 2^21`), directly delegating to
+/// `@rattle_dsp_proofs//spatial_hpc/arborx::morton64_batch_base(z, y, x, out)`.
+pub fn bvh_morton64_batch_base(x: &[u64], y: &[u64], z: &[u64], out: &mut [u64])
+    requires { (length y.now ≡ length x.now) × (length z.now ≡ length x.now) × (length out.old ≡ length x.now) }
+    ensures len { length out.new ≡ length x.now }
+    ensures elems {
+        (k : ℕ) → k < length x.now →
+            get_or out.new k 0 ≡ specs.morton64_spec (get_or z.now k 0) (get_or y.now k 0) (get_or x.now k 0)
+    }
+{
+    morton64_batch_base(z, y, x, out);
+}
+
+/// Full-width 32-bit `bvh::v2::morton_encode<uint32_t>(x, y, z)` including bit 10 of `x` and `y`.
+#[inline(always)]
+pub fn bvh_morton32_full_scalar(x: u32, y: u32, z: u32) -> u32
+    ensures { result ≡ specs.bvh_morton32_full_spec x y z }
+{
+    let base = morton32_scalar(z, y, x);
+    let top_x = ((x >> 10) & 1u32) << 30;
+    let top_y = ((y >> 10) & 1u32) << 31;
+    (base | top_x) | top_y
+}
+
+pub fn bvh_morton32_full_batch_base(x: &[u32], y: &[u32], z: &[u32], out: &mut [u32])
+    requires { (length y.now ≡ length x.now) × (length z.now ≡ length x.now) × (length out.old ≡ length x.now) }
+    ensures len { length out.new ≡ length x.now }
+    ensures elems {
+        (k : ℕ) → k < length x.now →
+            get_or out.new k 0 ≡ specs.bvh_morton32_full_spec (get_or x.now k 0) (get_or y.now k 0) (get_or z.now k 0)
+    }
+{
+    let n = x.len();
+    let mut i: usize = 0;
+    'm32f_base: while i < n {
+        out[i] = bvh_morton32_full_scalar(x[i], y[i], z[i]);
+        i += 1;
+    }
+}
+
+/// Full-width 64-bit `bvh::v2::morton_encode<uint64_t>(x, y, z)` including bit 21 of `x`.
+#[inline(always)]
+pub fn bvh_morton64_full_scalar(x: u64, y: u64, z: u64) -> u64
+    ensures { result ≡ specs.bvh_morton64_full_spec x y z }
+{
+    let base = morton64_scalar(z, y, x);
+    let top_x = ((x >> 21) & 1u64) << 63;
+    base | top_x
+}
+
+pub fn bvh_morton64_full_batch_base(x: &[u64], y: &[u64], z: &[u64], out: &mut [u64])
+    requires { (length y.now ≡ length x.now) × (length z.now ≡ length x.now) × (length out.old ≡ length x.now) }
+    ensures len { length out.new ≡ length x.now }
+    ensures elems {
+        (k : ℕ) → k < length x.now →
+            get_or out.new k 0 ≡ specs.bvh_morton64_full_spec (get_or x.now k 0) (get_or y.now k 0) (get_or z.now k 0)
+    }
+{
+    let n = x.len();
+    let mut i: usize = 0;
+    'm64f_base: while i < n {
+        out[i] = bvh_morton64_full_scalar(x[i], y[i], z[i]);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 2. Regime B: Robust min/max & BBox half surface area (`utils.h:40-43`, `bbox.h:32-38`)
+// ============================================================================
+
+#[inline(always)]
+pub fn robust_min32(a: f32, b: f32) -> f32
+    ensures { result ≡ specs.robust_min_spec a b }
+{
+    if a < b { a } else { b }
+}
+
+#[inline(always)]
+pub fn robust_max32(a: f32, b: f32) -> f32
+    ensures { result ≡ specs.robust_max_spec a b }
+{
+    if a > b { a } else { b }
+}
+
+#[inline(always)]
+pub fn bbox_half_area_f32_scalar(
+    min_x: f32, min_y: f32, min_z: f32,
+    max_x: f32, max_y: f32, max_z: f32,
+) -> f32
+    ensures { specs.canonicalize result ≡ specs.bbox_half_area32 min_x min_y min_z max_x max_y max_z }
+{
+    let dx = sub32(max_x, min_x);
+    let dy = sub32(max_y, min_y);
+    let dz = sub32(max_z, min_z);
+    add32(mul32(add32(dx, dy), dz), mul32(dx, dy))
+}
+
+pub fn bbox_half_area_f32_batch_base(
+    min_x: &[f32], min_y: &[f32], min_z: &[f32],
+    max_x: &[f32], max_y: &[f32], max_z: &[f32],
+    out: &mut [f32],
+)
+    requires {
+        (length min_y.now ≡ length min_x.now)
+        × (length min_z.now ≡ length min_x.now)
+        × (length max_x.now ≡ length min_x.now)
+        × (length max_y.now ≡ length min_x.now)
+        × (length max_z.now ≡ length min_x.now)
+        × (length out.old ≡ length min_x.now)
+    }
+    ensures len { length out.new ≡ length min_x.now }
+    ensures elems {
+        (k : ℕ) → k < length min_x.now →
+            specs.clane_f32 out.new k ≡ specs.bbox_half_area32
+                (specs.lane_f32 min_x.now k) (specs.lane_f32 min_y.now k) (specs.lane_f32 min_z.now k)
+                (specs.lane_f32 max_x.now k) (specs.lane_f32 max_y.now k) (specs.lane_f32 max_z.now k)
+    }
+{
+    let n = min_x.len();
+    let mut i: usize = 0;
+    'area_base: while i < n {
+        out[i] = bbox_half_area_f32_scalar(
+            min_x[i], min_y[i], min_z[i],
+            max_x[i], max_y[i], max_z[i],
+        );
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 3. Regime B: SAH bin projection & 8-bin split evaluation (`binned_sah_builder.h:82-116`)
+// ============================================================================
+
+#[inline(always)]
+pub fn sah_bin_project_f32_scalar(c: f32, scale: f32, offset: f32, max_bin: f32) -> f32
+    ensures { specs.canonicalize result ≡ specs.canonicalize (specs.sah_bin_project32 c scale offset max_bin) }
+{
+    let pos = c.mul_add(scale, offset);
+    robust_min32(robust_max32(pos, 0.0_f32), max_bin)
+}
+
+pub fn sah_bin_project_f32_batch_base(
+    c: &[f32],
+    scale: f32,
+    offset: f32,
+    max_bin: f32,
+    out: &mut [f32],
+)
+    requires { length out.old ≡ length c.now }
+    ensures len { length out.new ≡ length c.now }
+    ensures elems {
+        (k : ℕ) → k < length c.now →
+            specs.clane_f32 out.new k ≡ specs.canonicalize (specs.sah_bin_project32 (specs.lane_f32 c.now k) scale offset max_bin)
+    }
+{
+    let n = c.len();
+    let mut i: usize = 0;
+    'proj_base: while i < n {
+        out[i] = sah_bin_project_f32_scalar(c[i], scale, offset, max_bin);
+        i += 1;
+    }
+}
+
+#[inline(always)]
+fn sah_extend_cost_step(
+    x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32, cnt: f32,
+    bx0: f32, by0: f32, bz0: f32, bx1: f32, by1: f32, bz1: f32, bcnt: f32,
+) -> (f32, f32, f32, f32, f32, f32, f32, f32)
+    ensures nx0 { result.0 ≡ specs.robust_min_spec x0 bx0 }
+    ensures ny0 { result.1 ≡ specs.robust_min_spec y0 by0 }
+    ensures nz0 { result.2 ≡ specs.robust_min_spec z0 bz0 }
+    ensures nx1 { result.3 ≡ specs.robust_max_spec x1 bx1 }
+    ensures ny1 { result.4 ≡ specs.robust_max_spec y1 by1 }
+    ensures nz1 { result.5 ≡ specs.robust_max_spec z1 bz1 }
+    ensures ncnt { specs.canonicalize result.6 ≡ specs.add32_spec cnt bcnt }
+    ensures cost {
+        specs.canonicalize result.7 ≡ specs.mul32_spec
+            (specs.bbox_half_area32
+                (specs.robust_min_spec x0 bx0) (specs.robust_min_spec y0 by0) (specs.robust_min_spec z0 bz0)
+                (specs.robust_max_spec x1 bx1) (specs.robust_max_spec y1 by1) (specs.robust_max_spec z1 bz1))
+            (specs.add32_spec cnt bcnt)
+    }
+{
+    let nx0 = robust_min32(x0, bx0);
+    let ny0 = robust_min32(y0, by0);
+    let nz0 = robust_min32(z0, bz0);
+    let nx1 = robust_max32(x1, bx1);
+    let ny1 = robust_max32(y1, by1);
+    let nz1 = robust_max32(z1, bz1);
+    let ncnt = add32(cnt, bcnt);
+    let cost = mul32(bbox_half_area_f32_scalar(nx0, ny0, nz0, nx1, ny1, nz1), ncnt);
+    (nx0, ny0, nz0, nx1, ny1, nz1, ncnt, cost)
+}
+
+#[inline(always)]
+fn sah_suffix_costs7_base(
+    bx0: &[f32], by0: &[f32], bz0: &[f32],
+    bx1: &[f32], by1: &[f32], bz1: &[f32],
+    counts: &[f32],
+) -> [f32; 7]
+    requires {
+        (length bx0.now ≡ 8) × (length by0.now ≡ 8) × (length bz0.now ≡ 8)
+        × (length bx1.now ≡ 8) × (length by1.now ≡ 8) × (length bz1.now ≡ 8)
+        × (length counts.now ≡ 8)
+    }
+    ensures c0 { specs.clane_f32 result 0 ≡ specs.sah_right_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 1 }
+    ensures c1 { specs.clane_f32 result 1 ≡ specs.sah_right_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 2 }
+    ensures c2 { specs.clane_f32 result 2 ≡ specs.sah_right_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 3 }
+    ensures c3 { specs.clane_f32 result 3 ≡ specs.sah_right_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 4 }
+    ensures c4 { specs.clane_f32 result 4 ≡ specs.sah_right_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 5 }
+    ensures c5 { specs.clane_f32 result 5 ≡ specs.sah_right_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 6 }
+    ensures c6 { specs.clane_f32 result 6 ≡ specs.sah_right_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 7 }
+{
+    let r7_x0 = bx0[7]; let r7_y0 = by0[7]; let r7_z0 = bz0[7];
+    let r7_x1 = bx1[7]; let r7_y1 = by1[7]; let r7_z1 = bz1[7];
+    let r7_c = counts[7];
+    let cost_r7 = mul32(bbox_half_area_f32_scalar(r7_x0, r7_y0, r7_z0, r7_x1, r7_y1, r7_z1), r7_c);
+    let r6 = sah_extend_cost_step(r7_x0, r7_y0, r7_z0, r7_x1, r7_y1, r7_z1, r7_c, bx0[6], by0[6], bz0[6], bx1[6], by1[6], bz1[6], counts[6]);
+    let r5 = sah_extend_cost_step(r6.0, r6.1, r6.2, r6.3, r6.4, r6.5, r6.6, bx0[5], by0[5], bz0[5], bx1[5], by1[5], bz1[5], counts[5]);
+    let r4 = sah_extend_cost_step(r5.0, r5.1, r5.2, r5.3, r5.4, r5.5, r5.6, bx0[4], by0[4], bz0[4], bx1[4], by1[4], bz1[4], counts[4]);
+    let r3 = sah_extend_cost_step(r4.0, r4.1, r4.2, r4.3, r4.4, r4.5, r4.6, bx0[3], by0[3], bz0[3], bx1[3], by1[3], bz1[3], counts[3]);
+    let r2 = sah_extend_cost_step(r3.0, r3.1, r3.2, r3.3, r3.4, r3.5, r3.6, bx0[2], by0[2], bz0[2], bx1[2], by1[2], bz1[2], counts[2]);
+    let r1 = sah_extend_cost_step(r2.0, r2.1, r2.2, r2.3, r2.4, r2.5, r2.6, bx0[1], by0[1], bz0[1], bx1[1], by1[1], bz1[1], counts[1]);
+    [r1.7, r2.7, r3.7, r4.7, r5.7, r6.7, cost_r7]
+}
+
+#[inline(always)]
+fn sah_prefix_costs7_base(
+    bx0: &[f32], by0: &[f32], bz0: &[f32],
+    bx1: &[f32], by1: &[f32], bz1: &[f32],
+    counts: &[f32],
+) -> [f32; 7]
+    requires {
+        (length bx0.now ≡ 8) × (length by0.now ≡ 8) × (length bz0.now ≡ 8)
+        × (length bx1.now ≡ 8) × (length by1.now ≡ 8) × (length bz1.now ≡ 8)
+        × (length counts.now ≡ 8)
+    }
+    ensures c0 { specs.clane_f32 result 0 ≡ specs.sah_left_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 0 }
+    ensures c1 { specs.clane_f32 result 1 ≡ specs.sah_left_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 1 }
+    ensures c2 { specs.clane_f32 result 2 ≡ specs.sah_left_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 2 }
+    ensures c3 { specs.clane_f32 result 3 ≡ specs.sah_left_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 3 }
+    ensures c4 { specs.clane_f32 result 4 ≡ specs.sah_left_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 4 }
+    ensures c5 { specs.clane_f32 result 5 ≡ specs.sah_left_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 5 }
+    ensures c6 { specs.clane_f32 result 6 ≡ specs.sah_left_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 6 }
+{
+    let l0_x0 = bx0[0]; let l0_y0 = by0[0]; let l0_z0 = bz0[0];
+    let l0_x1 = bx1[0]; let l0_y1 = by1[0]; let l0_z1 = bz1[0];
+    let l0_c = counts[0];
+    let cost_l0 = mul32(bbox_half_area_f32_scalar(l0_x0, l0_y0, l0_z0, l0_x1, l0_y1, l0_z1), l0_c);
+    let l1 = sah_extend_cost_step(l0_x0, l0_y0, l0_z0, l0_x1, l0_y1, l0_z1, l0_c, bx0[1], by0[1], bz0[1], bx1[1], by1[1], bz1[1], counts[1]);
+    let l2 = sah_extend_cost_step(l1.0, l1.1, l1.2, l1.3, l1.4, l1.5, l1.6, bx0[2], by0[2], bz0[2], bx1[2], by1[2], bz1[2], counts[2]);
+    let l3 = sah_extend_cost_step(l2.0, l2.1, l2.2, l2.3, l2.4, l2.5, l2.6, bx0[3], by0[3], bz0[3], bx1[3], by1[3], bz1[3], counts[3]);
+    let l4 = sah_extend_cost_step(l3.0, l3.1, l3.2, l3.3, l3.4, l3.5, l3.6, bx0[4], by0[4], bz0[4], bx1[4], by1[4], bz1[4], counts[4]);
+    let l5 = sah_extend_cost_step(l4.0, l4.1, l4.2, l4.3, l4.4, l4.5, l4.6, bx0[5], by0[5], bz0[5], bx1[5], by1[5], bz1[5], counts[5]);
+    let l6 = sah_extend_cost_step(l5.0, l5.1, l5.2, l5.3, l5.4, l5.5, l5.6, bx0[6], by0[6], bz0[6], bx1[6], by1[6], bz1[6], counts[6]);
+    [cost_l0, l1.7, l2.7, l3.7, l4.7, l5.7, l6.7]
+}
+
+pub fn sah_eval_splits8_f32_base(
+    bx0: &[f32], by0: &[f32], bz0: &[f32],
+    bx1: &[f32], by1: &[f32], bz1: &[f32],
+    counts: &[f32],
+    costs: &mut [f32],
+)
+    requires {
+        (length bx0.now ≡ 8) × (length by0.now ≡ 8) × (length bz0.now ≡ 8)
+        × (length bx1.now ≡ 8) × (length by1.now ≡ 8) × (length bz1.now ≡ 8)
+        × (length counts.now ≡ 8) × (length costs.old ≡ 7)
+    }
+    ensures len { length costs.new ≡ 7 }
+    ensures c0 { specs.clane_f32 costs.new 0 ≡ specs.sah_split_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 0 }
+    ensures c1 { specs.clane_f32 costs.new 1 ≡ specs.sah_split_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 1 }
+    ensures c2 { specs.clane_f32 costs.new 2 ≡ specs.sah_split_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 2 }
+    ensures c3 { specs.clane_f32 costs.new 3 ≡ specs.sah_split_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 3 }
+    ensures c4 { specs.clane_f32 costs.new 4 ≡ specs.sah_split_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 4 }
+    ensures c5 { specs.clane_f32 costs.new 5 ≡ specs.sah_split_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 5 }
+    ensures c6 { specs.clane_f32 costs.new 6 ≡ specs.sah_split_cost_at bx0.now by0.now bz0.now bx1.now by1.now bz1.now counts.now 6 }
+{
+    let rc = sah_suffix_costs7_base(bx0, by0, bz0, bx1, by1, bz1, counts);
+    let lc = sah_prefix_costs7_base(bx0, by0, bz0, bx1, by1, bz1, counts);
+    *chunk_at_mut::<f32, 7>(costs, 0) = [
+        add32(lc[0], rc[0]),
+        add32(lc[1], rc[1]),
+        add32(lc[2], rc[2]),
+        add32(lc[3], rc[3]),
+        add32(lc[4], rc[4]),
+        add32(lc[5], rc[5]),
+        add32(lc[6], rc[6]),
+    ];
+}
+
+// ============================================================================
+// 4. Regime B: Ray-Node intersection (`node.h:68-88`, fast FMA & T. Ize robust)
+// ============================================================================
+
+#[inline(always)]
+pub fn node_intersect_fast_f32_scalar(
+    bmin_x: f32, bmin_y: f32, bmin_z: f32,
+    bmax_x: f32, bmax_y: f32, bmax_z: f32,
+    idx: f32, idy: f32, idz: f32,
+    iox: f32, ioy: f32, ioz: f32,
+    ray_tmin: f32, ray_tmax: f32,
+) -> (f32, f32)
+    ensures {
+        (specs.canonicalize result.0 ≡ specs.canonicalize (specs.node_intersect_fast_t0 bmin_x bmin_y bmin_z idx idy idz iox ioy ioz ray_tmin))
+        × (specs.canonicalize result.1 ≡ specs.canonicalize (specs.node_intersect_fast_t1 bmax_x bmax_y bmax_z idx idy idz iox ioy ioz ray_tmax))
+    }
+{
+    let tmin_x = bmin_x.mul_add(idx, iox);
+    let tmin_y = bmin_y.mul_add(idy, ioy);
+    let tmin_z = bmin_z.mul_add(idz, ioz);
+    let tmax_x = bmax_x.mul_add(idx, iox);
+    let tmax_y = bmax_y.mul_add(idy, ioy);
+    let tmax_z = bmax_z.mul_add(idz, ioz);
+    let t0 = robust_max32(tmin_z, robust_max32(tmin_y, robust_max32(tmin_x, ray_tmin)));
+    let t1 = robust_min32(tmax_z, robust_min32(tmax_y, robust_min32(tmax_x, ray_tmax)));
+    (t0, t1)
+}
+
+pub fn node_intersect_fast_f32_batch_base(
+    bmin_x: &[f32], bmin_y: &[f32], bmin_z: &[f32],
+    bmax_x: &[f32], bmax_y: &[f32], bmax_z: &[f32],
+    idx: f32, idy: f32, idz: f32,
+    iox: f32, ioy: f32, ioz: f32,
+    ray_tmin: f32, ray_tmax: f32,
+    t0_out: &mut [f32], t1_out: &mut [f32],
+)
+    requires {
+        (length bmin_y.now ≡ length bmin_x.now)
+        × (length bmin_z.now ≡ length bmin_x.now)
+        × (length bmax_x.now ≡ length bmin_x.now)
+        × (length bmax_y.now ≡ length bmin_x.now)
+        × (length bmax_z.now ≡ length bmin_x.now)
+        × (length t0_out.old ≡ length bmin_x.now)
+        × (length t1_out.old ≡ length bmin_x.now)
+    }
+    ensures len0 { length t0_out.new ≡ length bmin_x.now }
+    ensures len1 { length t1_out.new ≡ length bmin_x.now }
+    ensures elems {
+        (k : ℕ) → k < length bmin_x.now →
+            (specs.clane_f32 t0_out.new k ≡ specs.canonicalize (specs.node_intersect_fast_t0
+                (specs.lane_f32 bmin_x.now k) (specs.lane_f32 bmin_y.now k) (specs.lane_f32 bmin_z.now k)
+                idx idy idz iox ioy ioz ray_tmin))
+            × (specs.clane_f32 t1_out.new k ≡ specs.canonicalize (specs.node_intersect_fast_t1
+                (specs.lane_f32 bmax_x.now k) (specs.lane_f32 bmax_y.now k) (specs.lane_f32 bmax_z.now k)
+                idx idy idz iox ioy ioz ray_tmax))
+    }
+{
+    let n = bmin_x.len();
+    let mut i: usize = 0;
+    'nf_base: while i < n {
+        let (t0, t1) = node_intersect_fast_f32_scalar(
+            bmin_x[i], bmin_y[i], bmin_z[i],
+            bmax_x[i], bmax_y[i], bmax_z[i],
+            idx, idy, idz, iox, ioy, ioz, ray_tmin, ray_tmax,
+        );
+        t0_out[i] = t0;
+        t1_out[i] = t1;
+        i += 1;
+    }
+}
+
+#[inline(always)]
+pub fn node_intersect_robust_f32_scalar(
+    bmin_x: f32, bmin_y: f32, bmin_z: f32,
+    bmax_x: f32, bmax_y: f32, bmax_z: f32,
+    ox: f32, oy: f32, oz: f32,
+    idx: f32, idy: f32, idz: f32,
+    ipx: f32, ipy: f32, ipz: f32,
+    ray_tmin: f32, ray_tmax: f32,
+) -> (f32, f32)
+    ensures {
+        (specs.canonicalize result.0 ≡ specs.canonicalize (specs.node_intersect_robust_t0 bmin_x bmin_y bmin_z ox oy oz idx idy idz ray_tmin))
+        × (specs.canonicalize result.1 ≡ specs.canonicalize (specs.node_intersect_robust_t1 bmax_x bmax_y bmax_z ox oy oz ipx ipy ipz ray_tmax))
+    }
+{
+    let tmin_x = mul32(sub32(bmin_x, ox), idx);
+    let tmin_y = mul32(sub32(bmin_y, oy), idy);
+    let tmin_z = mul32(sub32(bmin_z, oz), idz);
+    let tmax_x = mul32(sub32(bmax_x, ox), ipx);
+    let tmax_y = mul32(sub32(bmax_y, oy), ipy);
+    let tmax_z = mul32(sub32(bmax_z, oz), ipz);
+    let t0 = robust_max32(tmin_z, robust_max32(tmin_y, robust_max32(tmin_x, ray_tmin)));
+    let t1 = robust_min32(tmax_z, robust_min32(tmax_y, robust_min32(tmax_x, ray_tmax)));
+    (t0, t1)
+}
+
+pub fn node_intersect_robust_f32_batch_base(
+    bmin_x: &[f32], bmin_y: &[f32], bmin_z: &[f32],
+    bmax_x: &[f32], bmax_y: &[f32], bmax_z: &[f32],
+    ox: f32, oy: f32, oz: f32,
+    idx: f32, idy: f32, idz: f32,
+    ipx: f32, ipy: f32, ipz: f32,
+    ray_tmin: f32, ray_tmax: f32,
+    t0_out: &mut [f32], t1_out: &mut [f32],
+)
+    requires {
+        (length bmin_y.now ≡ length bmin_x.now)
+        × (length bmin_z.now ≡ length bmin_x.now)
+        × (length bmax_x.now ≡ length bmin_x.now)
+        × (length bmax_y.now ≡ length bmin_x.now)
+        × (length bmax_z.now ≡ length bmin_x.now)
+        × (length t0_out.old ≡ length bmin_x.now)
+        × (length t1_out.old ≡ length bmin_x.now)
+    }
+    ensures len0 { length t0_out.new ≡ length bmin_x.now }
+    ensures len1 { length t1_out.new ≡ length bmin_x.now }
+    ensures elems {
+        (k : ℕ) → k < length bmin_x.now →
+            (specs.clane_f32 t0_out.new k ≡ specs.canonicalize (specs.node_intersect_robust_t0
+                (specs.lane_f32 bmin_x.now k) (specs.lane_f32 bmin_y.now k) (specs.lane_f32 bmin_z.now k)
+                ox oy oz idx idy idz ray_tmin))
+            × (specs.clane_f32 t1_out.new k ≡ specs.canonicalize (specs.node_intersect_robust_t1
+                (specs.lane_f32 bmax_x.now k) (specs.lane_f32 bmax_y.now k) (specs.lane_f32 bmax_z.now k)
+                ox oy oz ipx ipy ipz ray_tmax))
+    }
+{
+    let n = bmin_x.len();
+    let mut i: usize = 0;
+    'nr_base: while i < n {
+        let (t0, t1) = node_intersect_robust_f32_scalar(
+            bmin_x[i], bmin_y[i], bmin_z[i],
+            bmax_x[i], bmax_y[i], bmax_z[i],
+            ox, oy, oz, idx, idy, idz, ipx, ipy, ipz, ray_tmin, ray_tmax,
+        );
+        t0_out[i] = t0;
+        t1_out[i] = t1;
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 5. Regime B: PrecomputedTri Möller-Trumbore intersection (`tri.h:56-74`)
+//    Directly reuses `dsp_core::dot3_fma32`.
+// ============================================================================
+
+#[inline(always)]
+pub fn cross_comp_fma_f32(a1: f32, b2: f32, a2: f32, b1: f32) -> f32
+    ensures { specs.canonicalize result ≡ specs.cross_comp_fma32 a1 b2 a2 b1 }
+{
+    a1.mul_add(b2, neg32(mul32(a2, b1)))
+}
+
+#[inline(always)]
+pub fn tri_intersect_fma_f32_scalar(
+    p0x: f32, p0y: f32, p0z: f32,
+    e1x: f32, e1y: f32, e1z: f32,
+    e2x: f32, e2y: f32, e2z: f32,
+    nx: f32, ny: f32, nz: f32,
+    ox: f32, oy: f32, oz: f32,
+    dx: f32, dy: f32, dz: f32,
+    tmin: f32, tmax: f32, tol: f32,
+) -> (u32, f32, f32, f32)
+    ensures {
+        let r = specs.tri_eval_tuv p0x p0y p0z e1x e1y e1z e2x e2y e2z nx ny nz ox oy oz dx dy dz in
+        (result.0 ≡ specs.tri_hit_flag r.0 r.1 r.2 r.3 tmin tmax tol)
+        × (specs.canonicalize result.1 ≡ r.0)
+        × (specs.canonicalize result.2 ≡ r.1)
+        × (specs.canonicalize result.3 ≡ r.2)
+    }
+{
+    let cx = sub32(p0x, ox);
+    let cy = sub32(p0y, oy);
+    let cz = sub32(p0z, oz);
+    let rx = cross_comp_fma_f32(dy, cz, dz, cy);
+    let ry = cross_comp_fma_f32(dz, cx, dx, cz);
+    let rz = cross_comp_fma_f32(dx, cy, dy, cx);
+    let det = dot3_fma32(nx, ny, nz, dx, dy, dz);
+    let inv_det = div32(1.0_f32, det);
+    let u = mul32(dot3_fma32(rx, ry, rz, e2x, e2y, e2z), inv_det);
+    let v = mul32(dot3_fma32(rx, ry, rz, e1x, e1y, e1z), inv_det);
+    let w = sub32(sub32(1.0_f32, u), v);
+    let t = mul32(dot3_fma32(nx, ny, nz, cx, cy, cz), inv_det);
+    let ok = ((((tol <= u) & (tol <= v)) & (tol <= w)) & (tmin <= t)) & (t <= tmax);
+    let hit: u32 = if ok { 1u32 } else { 0u32 };
+    (hit, t, u, v)
+}
+
+pub fn tri_intersect_fma_f32_batch_base(
+    p0x: &[f32], p0y: &[f32], p0z: &[f32],
+    e1x: &[f32], e1y: &[f32], e1z: &[f32],
+    e2x: &[f32], e2y: &[f32], e2z: &[f32],
+    nx: &[f32], ny: &[f32], nz: &[f32],
+    ox: f32, oy: f32, oz: f32,
+    dx: f32, dy: f32, dz: f32,
+    tmin: f32, tmax: f32, tol: f32,
+    hit_out: &mut [u32], t_out: &mut [f32], u_out: &mut [f32], v_out: &mut [f32],
+)
+    requires {
+        (length p0y.now ≡ length p0x.now) × (length p0z.now ≡ length p0x.now)
+        × (length e1x.now ≡ length p0x.now) × (length e1y.now ≡ length p0x.now) × (length e1z.now ≡ length p0x.now)
+        × (length e2x.now ≡ length p0x.now) × (length e2y.now ≡ length p0x.now) × (length e2z.now ≡ length p0x.now)
+        × (length nx.now ≡ length p0x.now) × (length ny.now ≡ length p0x.now) × (length nz.now ≡ length p0x.now)
+        × (length hit_out.old ≡ length p0x.now) × (length t_out.old ≡ length p0x.now)
+        × (length u_out.old ≡ length p0x.now) × (length v_out.old ≡ length p0x.now)
+    }
+    ensures len_h { length hit_out.new ≡ length p0x.now }
+    ensures len_t { length t_out.new ≡ length p0x.now }
+    ensures len_u { length u_out.new ≡ length p0x.now }
+    ensures len_v { length v_out.new ≡ length p0x.now }
+    ensures elems {
+        (k : ℕ) → k < length p0x.now →
+            let r = specs.tri_eval_tuv
+                (specs.lane_f32 p0x.now k) (specs.lane_f32 p0y.now k) (specs.lane_f32 p0z.now k)
+                (specs.lane_f32 e1x.now k) (specs.lane_f32 e1y.now k) (specs.lane_f32 e1z.now k)
+                (specs.lane_f32 e2x.now k) (specs.lane_f32 e2y.now k) (specs.lane_f32 e2z.now k)
+                (specs.lane_f32 nx.now k) (specs.lane_f32 ny.now k) (specs.lane_f32 nz.now k)
+                ox oy oz dx dy dz in
+            (get_or hit_out.new k 0 ≡ specs.tri_hit_flag r.0 r.1 r.2 r.3 tmin tmax tol)
+            × (specs.clane_f32 t_out.new k ≡ r.0)
+            × (specs.clane_f32 u_out.new k ≡ r.1)
+            × (specs.clane_f32 v_out.new k ≡ r.2)
+    }
+{
+    let n = p0x.len();
+    let mut i: usize = 0;
+    'tri_base: while i < n {
+        let (h, t, u, v) = tri_intersect_fma_f32_scalar(
+            p0x[i], p0y[i], p0z[i],
+            e1x[i], e1y[i], e1z[i],
+            e2x[i], e2y[i], e2z[i],
+            nx[i], ny[i], nz[i],
+            ox, oy, oz, dx, dy, dz, tmin, tmax, tol,
+        );
+        hit_out[i] = h;
+        t_out[i] = t;
+        u_out[i] = u;
+        v_out[i] = v;
+        i += 1;
+    }
+}
+
+#[test]
+fn test_bvh_base_smoke()
+    panics_only_if { ⊤ }
+{
+    // Morton
+    let x32 = [1u32, 0x400u32];
+    let y32 = [0u32, 0x400u32];
+    let z32 = [0u32, 0u32];
+    let mut o32 = [0u32; 2];
+    bvh_morton32_full_batch_base(&x32, &y32, &z32, &mut o32);
+    assert_eq!(o32[0], 1u32);
+    assert_eq!(o32[1], 0xc000_0000u32);
+
+    // BBox half area: 2x3x4 box => (2+3)*4 + 2*3 = 26
+    assert_eq!(bbox_half_area_f32_scalar(0.0, 0.0, 0.0, 2.0, 3.0, 4.0), 26.0);
+
+    // SAH project clamp
+    assert_eq!(sah_bin_project_f32_scalar(-5.0, 2.0, 0.0, 7.0), 0.0);
+    assert_eq!(sah_bin_project_f32_scalar(10.0, 2.0, 0.0, 7.0), 7.0);
+
+    // Node intersect
+    let (t0, t1) = node_intersect_fast_f32_scalar(
+        1.0, -1.0, -1.0, 3.0, 1.0, 1.0,
+        1.0, 1.0e10, 1.0e10, 0.0, 0.0, 0.0,
+        0.0, 100.0,
+    );
+    assert_eq!(t0, 1.0);
+    assert_eq!(t1, 3.0);
+
+    // Tri intersect: matches simple_example.cpp triangle 0 (u = -0.0, v = 0.5, t = 1.0)
+    let (hit, t, u, v) = tri_intersect_fma_f32_scalar(
+        1.0, -1.0, 1.0,
+        0.0, -2.0, 0.0,
+        -2.0, 2.0, 0.0,
+        0.0, 0.0, -4.0,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 1.0,
+        0.0, 100.0, -1.1920929e-7,
+    );
+    assert_eq!(hit, 1u32);
+    assert_eq!(t, 1.0);
+    assert_eq!(u, 0.0);
+    assert_eq!(v, 0.5);
+
+    // SAH 8-bin split eval smoke check
+    let bx0 = [0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    let by0 = [0.0f32; 8];
+    let bz0 = [0.0f32; 8];
+    let bx1 = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let by1 = [1.0f32; 8];
+    let bz1 = [1.0f32; 8];
+    let cnts = [1.0f32; 8];
+    let mut costs = [0.0f32; 7];
+    sah_eval_splits8_f32_base(&bx0, &by0, &bz0, &bx1, &by1, &bz1, &cnts, &mut costs);
+    // Split 0: left 1x1x1 (area=3, cnt=1 -> 3), right 7x1x1 (area=15, cnt=7 -> 105) => 108
+    assert_eq!(costs[0], 108.0);
+    // Split 3: left 4x1x1 (area=9, cnt=4 -> 36), right 4x1x1 (area=9, cnt=4 -> 36) => 72
+    assert_eq!(costs[3], 72.0);
+    assert_eq!(costs[6], 108.0);
+}

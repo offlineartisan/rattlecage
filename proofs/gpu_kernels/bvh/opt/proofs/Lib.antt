@@ -1,0 +1,655 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Numbers.Simd use bools
+from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32
+from Rattle.dsp_core.specs.Lemmas.Canon use
+    add-canon-l, add-canon-r, canon, canon-idem, canon-neg, canon_cond, cond_canon_l,
+    div-canon-r, fma-canon-a, fma-canon-b, fma-canon-c, le_canon_l, le_canon_r,
+    lt_canon_l, lt_canon_r, mul-canon-l, mul-canon-r, sub-canon-l, sub-canon-r
+from Rattle.dsp_core.specs.Lemmas.FloatMinMax use neg_neg_float, neg_robust_min_neg
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use u_select_lane
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use
+    elem_lane_f32, simd_add_cc, simd_div_rc, simd_f32_op, simd_fma, simd_le, simd_lt,
+    simd_mask_bin, simd_mul, simd_mul_cc, simd_mul_cr, simd_mul_rc, simd_neg, simd_select,
+    simd_sub_cc, simd_sub_cr, simd_sub_rc, splat_lane_eq, u_bin_lane, u_splat_lane
+use Rattle.bvh_opt.crate.needs
+from Rattle.bvh_opt.specs use
+    U32_MOD, U64_MOD, bbox_half_area32, bvh_morton32_full_spec, bvh_morton64_full_spec,
+    cross_comp_fma32, dot3_fma32, expand2_u32, expand2_u64, morton32_spec, morton64_spec,
+    node_intersect_fast_t0, node_intersect_fast_t1, node_intersect_robust_t0,
+    node_intersect_robust_t1, one32, robust_max_spec, robust_min_spec, sah_bin_project32,
+    shl32, shl64, tri_eval_tuv, tri_hit_flag, zero32
+from RattleIeee.Arithmetic use add, div, mul, mul_add, sub
+from RattleIeee.Compare use le as fle, lt as flt
+from RattleIeee.Float use Float, binary32, canonicalize, neg
+from native.List use elements, get_or, length, length-set, length-zip_with, set
+from std.Bool use Bool, cond, false, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, auto, canon, elements, length-set, neg_neg_float, neg_robust_min_neg)
+
+-- ============================================================================
+-- 1. Regime A: Full-width SIMD Morton (`u32x8` and `u64x4`)
+-- ============================================================================
+
+pub bvh_morton32_full_batch_opt-m32f_opt_main-preserved {𝓁} : needs.bvh_morton32_full_batch_opt-m32f_opt_main-preserved-goal {𝓁}
+bvh_morton32_full_batch_opt-m32f_opt_main-preserved known =
+    let i = known.m32f_opt_main.i in
+    let prev = known.m32f_opt_main.invariant.2 in
+    (omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦ known.store_u32x8.ensures.before k lt_i ∙ prev k lt_i
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 8 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst = ap (λ idx. get_or known.borrow-store_u32x8.new idx 0) (sym hk) ∙ known.store_u32x8.ensures.inside l hl in
+              let lx = known.load_u32x8-vx.ensures.value l hl ∙ ap (λ idx. get_or known.args.x.now idx 0) hk in
+              let ly = known.load_u32x8-vy.ensures.value l hl ∙ ap (λ idx. get_or known.args.y.now idx 0) hk in
+              let lz = known.load_u32x8-vz.ensures.value l hl ∙ ap (λ idx. get_or known.args.z.now idx 0) hk in
+              let ez = known.expand_bits2_u32x8.ensures.value l hl ∙ ap expand2_u32 lz in
+              let ey = known.expand_bits2_u32x8-2.ensures.value l hl ∙ ap expand2_u32 ly in
+              let ex = known.expand_bits2_u32x8-3.ensures.value l hl ∙ ap expand2_u32 lx in
+              let s1 = u_splat_lane 8 1 l known.splat-s1.result known.splat-s1.ensures.value hl in
+              let s2 = u_splat_lane 8 2 l known.splat-s2.result known.splat-s2.ensures.value hl in
+              let s10 = u_splat_lane 8 10 l known.splat-s10.result known.splat-s10.ensures.value hl in
+              let s30 = u_splat_lane 8 30 l known.splat-s30.result known.splat-s30.ensures.value hl in
+              let s31 = u_splat_lane 8 31 l known.splat-s31.result known.splat-s31.ensures.value hl in
+              let hshz = u_bin_lane (λ a b. (a * (2 ^ (b % 32))) % U32_MOD) known.expand_bits2_u32x8.result known.splat-s2.result known.shl.result l known.shl.ensures.value omega omega in
+              let hshy = u_bin_lane (λ a b. (a * (2 ^ (b % 32))) % U32_MOD) known.expand_bits2_u32x8-2.result known.splat-s1.result known.shl-2.result l known.shl-2.ensures.value omega omega in
+              let hor1 = u_bin_lane bit_or known.shl.result known.shl-2.result known.bitor.result l known.bitor.ensures.value omega omega in
+              let hbase = u_bin_lane bit_or known.bitor.result known.expand_bits2_u32x8-3.result known.bitor-base.result l known.bitor-base.ensures.value omega omega in
+              let hshz' : get_or known.shl.result l 0 ≡ shl32 (expand2_u32 (get_or known.args.z.now k 0)) 2 =
+                  hshz ∙ ap (λ b. (get_or known.expand_bits2_u32x8.result l 0 * (2 ^ (b % 32))) % U32_MOD) s2 ∙ ap (λ a. shl32 a 2) ez in
+              let hshy' : get_or known.shl-2.result l 0 ≡ shl32 (expand2_u32 (get_or known.args.y.now k 0)) 1 =
+                  hshy ∙ ap (λ b. (get_or known.expand_bits2_u32x8-2.result l 0 * (2 ^ (b % 32))) % U32_MOD) s1 ∙ ap (λ a. shl32 a 1) ey in
+              let hbase' : get_or known.bitor-base.result l 0 ≡ morton32_spec (get_or known.args.z.now k 0) (get_or known.args.y.now k 0) (get_or known.args.x.now k 0) =
+                  grind_qf only (hbase, hor1, hshz', hshy', ex) in
+              let hrx = u_bin_lane (λ a b. a / (2 ^ (b % 32))) known.load_u32x8-vx.result known.splat-s10.result known.shr.result l known.shr.ensures.value omega omega in
+              let hrx' : get_or known.shr.result l 0 ≡ get_or known.args.x.now k 0 / 1024 =
+                  hrx ∙ ap (λ b. get_or known.load_u32x8-vx.result l 0 / (2 ^ (b % 32))) s10 ∙ ap (λ a. a / 1024) lx in
+              let hax = u_bin_lane bit_and known.shr.result known.splat-s1.result known.bitand.result l known.bitand.ensures.value omega omega in
+              let hax' : get_or known.bitand.result l 0 ≡ bit_and (get_or known.args.x.now k 0 / 1024) 1 =
+                  grind_qf only (hax, hrx', s1) in
+              let htx = u_bin_lane (λ a b. (a * (2 ^ (b % 32))) % U32_MOD) known.bitand.result known.splat-s30.result known.shl-top_x.result l known.shl-top_x.ensures.value omega omega in
+              let htx' : get_or known.shl-top_x.result l 0 ≡ shl32 (bit_and (get_or known.args.x.now k 0 / 1024) 1) 30 =
+                  htx ∙ ap (λ b. (get_or known.bitand.result l 0 * (2 ^ (b % 32))) % U32_MOD) s30 ∙ ap (λ a. shl32 a 30) hax' in
+              let hry = u_bin_lane (λ a b. a / (2 ^ (b % 32))) known.load_u32x8-vy.result known.splat-s10.result known.shr-2.result l known.shr-2.ensures.value omega omega in
+              let hry' : get_or known.shr-2.result l 0 ≡ get_or known.args.y.now k 0 / 1024 =
+                  hry ∙ ap (λ b. get_or known.load_u32x8-vy.result l 0 / (2 ^ (b % 32))) s10 ∙ ap (λ a. a / 1024) ly in
+              let hay = u_bin_lane bit_and known.shr-2.result known.splat-s1.result known.bitand-2.result l known.bitand-2.ensures.value omega omega in
+              let hay' : get_or known.bitand-2.result l 0 ≡ bit_and (get_or known.args.y.now k 0 / 1024) 1 =
+                  grind_qf only (hay, hry', s1) in
+              let hty = u_bin_lane (λ a b. (a * (2 ^ (b % 32))) % U32_MOD) known.bitand-2.result known.splat-s31.result known.shl-top_y.result l known.shl-top_y.ensures.value omega omega in
+              let hty' : get_or known.shl-top_y.result l 0 ≡ shl32 (bit_and (get_or known.args.y.now k 0 / 1024) 1) 31 =
+                  hty ∙ ap (λ b. (get_or known.bitand-2.result l 0 * (2 ^ (b % 32))) % U32_MOD) s31 ∙ ap (λ a. shl32 a 31) hay' in
+              let hor2 = u_bin_lane bit_or known.bitor-base.result known.shl-top_x.result known.bitor-2.result l known.bitor-2.ensures.value omega omega in
+              let hres = u_bin_lane bit_or known.bitor-2.result known.shl-top_y.result known.bitor-res.result l known.bitor-res.ensures.value omega omega in
+              grind_qf only (hst, hres, hor2, hbase', htx', hty')
+        ])
+
+pub bvh_morton64_full_batch_opt-m64f_opt_main-preserved {𝓁} : needs.bvh_morton64_full_batch_opt-m64f_opt_main-preserved-goal {𝓁}
+bvh_morton64_full_batch_opt-m64f_opt_main-preserved known =
+    let i = known.m64f_opt_main.i in
+    let prev = known.m64f_opt_main.invariant.2 in
+    (omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦ known.store_u64x4.ensures.before k lt_i ∙ prev k lt_i
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 4 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst = ap (λ idx. get_or known.borrow-store_u64x4.new idx 0) (sym hk) ∙ known.store_u64x4.ensures.inside l hl in
+              let lx = known.load_u64x4-vx.ensures.value l hl ∙ ap (λ idx. get_or known.args.x.now idx 0) hk in
+              let ly = known.load_u64x4-vy.ensures.value l hl ∙ ap (λ idx. get_or known.args.y.now idx 0) hk in
+              let lz = known.load_u64x4-vz.ensures.value l hl ∙ ap (λ idx. get_or known.args.z.now idx 0) hk in
+              let ez = known.expand_bits2_u64x4.ensures.value l hl ∙ ap expand2_u64 lz in
+              let ey = known.expand_bits2_u64x4-2.ensures.value l hl ∙ ap expand2_u64 ly in
+              let ex = known.expand_bits2_u64x4-3.ensures.value l hl ∙ ap expand2_u64 lx in
+              let s1 = u_splat_lane 4 1 l known.splat-s1.result known.splat-s1.ensures.value hl in
+              let s2 = u_splat_lane 4 2 l known.splat-s2.result known.splat-s2.ensures.value hl in
+              let s21 = u_splat_lane 4 21 l known.splat-s21.result known.splat-s21.ensures.value hl in
+              let s63 = u_splat_lane 4 63 l known.splat-s63.result known.splat-s63.ensures.value hl in
+              let hshz = u_bin_lane (λ a b. (a * (2 ^ (b % 64))) % U64_MOD) known.expand_bits2_u64x4.result known.splat-s2.result known.shl.result l known.shl.ensures.value omega omega in
+              let hshy = u_bin_lane (λ a b. (a * (2 ^ (b % 64))) % U64_MOD) known.expand_bits2_u64x4-2.result known.splat-s1.result known.shl-2.result l known.shl-2.ensures.value omega omega in
+              let hor1 = u_bin_lane bit_or known.shl.result known.shl-2.result known.bitor.result l known.bitor.ensures.value omega omega in
+              let hbase = u_bin_lane bit_or known.bitor.result known.expand_bits2_u64x4-3.result known.bitor-base.result l known.bitor-base.ensures.value omega omega in
+              let hshz' : get_or known.shl.result l 0 ≡ shl64 (expand2_u64 (get_or known.args.z.now k 0)) 2 =
+                  hshz ∙ ap (λ b. (get_or known.expand_bits2_u64x4.result l 0 * (2 ^ (b % 64))) % U64_MOD) s2 ∙ ap (λ a. shl64 a 2) ez in
+              let hshy' : get_or known.shl-2.result l 0 ≡ shl64 (expand2_u64 (get_or known.args.y.now k 0)) 1 =
+                  hshy ∙ ap (λ b. (get_or known.expand_bits2_u64x4-2.result l 0 * (2 ^ (b % 64))) % U64_MOD) s1 ∙ ap (λ a. shl64 a 1) ey in
+              let hbase' : get_or known.bitor-base.result l 0 ≡ morton64_spec (get_or known.args.z.now k 0) (get_or known.args.y.now k 0) (get_or known.args.x.now k 0) =
+                  grind_qf only (hbase, hor1, hshz', hshy', ex) in
+              let hrx = u_bin_lane (λ a b. a / (2 ^ (b % 64))) known.load_u64x4-vx.result known.splat-s21.result known.shr.result l known.shr.ensures.value omega omega in
+              let hrx' : get_or known.shr.result l 0 ≡ get_or known.args.x.now k 0 / 2097152 =
+                  hrx ∙ ap (λ b. get_or known.load_u64x4-vx.result l 0 / (2 ^ (b % 64))) s21 ∙ ap (λ a. a / 2097152) lx in
+              let hax = u_bin_lane bit_and known.shr.result known.splat-s1.result known.bitand.result l known.bitand.ensures.value omega omega in
+              let hax' : get_or known.bitand.result l 0 ≡ bit_and (get_or known.args.x.now k 0 / 2097152) 1 =
+                  grind_qf only (hax, hrx', s1) in
+              let htx = u_bin_lane (λ a b. (a * (2 ^ (b % 64))) % U64_MOD) known.bitand.result known.splat-s63.result known.shl-top_x.result l known.shl-top_x.ensures.value omega omega in
+              let htx' : get_or known.shl-top_x.result l 0 ≡ shl64 (bit_and (get_or known.args.x.now k 0 / 2097152) 1) 63 =
+                  htx ∙ ap (λ b. (get_or known.bitand.result l 0 * (2 ^ (b % 64))) % U64_MOD) s63 ∙ ap (λ a. shl64 a 63) hax' in
+              let hres = u_bin_lane bit_or known.bitor-base.result known.shl-top_x.result known.bitor-res.result l known.bitor-res.ensures.value omega omega in
+              grind_qf only (hst, hres, hbase', htx')
+        ])
+
+-- ============================================================================
+-- 2. Regime B: Robust min/max & BBox half surface area (`f32x8`)
+-- ============================================================================
+
+pub robust_min_f32x8-returns {𝓁} : needs.robust_min_f32x8-returns-goal {𝓁}
+robust_min_f32x8-returns known l lt =
+    let hm = simd_lt known.args.a known.args.b known.simd_lt.result l known.simd_lt.ensures.value omega omega in
+    let hl = ap length known.simd_lt.ensures.value ∙ length-zip_with flt known.args.a known.args.b in
+    let hs = simd_select known.simd_lt.result known.args.a known.args.b known.select.result l known.select.ensures.value (omega hl) omega omega in
+    hs ∙ ap (λ b. cond b (lane_f32 known.args.a l) (lane_f32 known.args.b l)) hm
+
+pub robust_max_f32x8-returns {𝓁} : needs.robust_max_f32x8-returns-goal {𝓁}
+robust_max_f32x8-returns known l lt =
+    let hm = simd_lt known.args.b known.args.a known.simd_lt.result l known.simd_lt.ensures.value omega omega in
+    let hl = ap length known.simd_lt.ensures.value ∙ length-zip_with flt known.args.b known.args.a in
+    let hs = simd_select known.simd_lt.result known.args.a known.args.b known.select.result l known.select.ensures.value (omega hl) omega omega in
+    hs ∙ ap (λ b. cond b (lane_f32 known.args.a l) (lane_f32 known.args.b l)) hm
+
+pub extend_packed_bbox_f32x8-returns {𝓁} : needs.extend_packed_bbox_f32x8-returns-goal {𝓁}
+extend_packed_bbox_f32x8-returns known =
+    let h = known.robust_min_f32x8.ensures.value in
+    let a = known.args.a in
+    let b = known.args.b in
+    let h4 = ap neg (h 4 omega) ∙ ap (λ x. neg (robust_min_spec x (lane_f32 b 4))) (sym (neg_neg_float (lane_f32 a 4))) ∙ ap (λ y. neg (robust_min_spec (neg (neg (lane_f32 a 4))) y)) (sym (neg_neg_float (lane_f32 b 4))) ∙ neg_robust_min_neg (neg (lane_f32 a 4)) (neg (lane_f32 b 4)) in
+    let h5 = ap neg (h 5 omega) ∙ ap (λ x. neg (robust_min_spec x (lane_f32 b 5))) (sym (neg_neg_float (lane_f32 a 5))) ∙ ap (λ y. neg (robust_min_spec (neg (neg (lane_f32 a 5))) y)) (sym (neg_neg_float (lane_f32 b 5))) ∙ neg_robust_min_neg (neg (lane_f32 a 5)) (neg (lane_f32 b 5)) in
+    let h6 = ap neg (h 6 omega) ∙ ap (λ x. neg (robust_min_spec x (lane_f32 b 6))) (sym (neg_neg_float (lane_f32 a 6))) ∙ ap (λ y. neg (robust_min_spec (neg (neg (lane_f32 a 6))) y)) (sym (neg_neg_float (lane_f32 b 6))) ∙ neg_robust_min_neg (neg (lane_f32 a 6)) (neg (lane_f32 b 6)) in
+    (h 0 omega, h 1 omega, h 2 omega, h4, h5, h6)
+
+pub bbox_half_area_f32x8-returns {𝓁} : needs.bbox_half_area_f32x8-returns-goal {𝓁}
+bbox_half_area_f32x8-returns known l lt =
+    let hdx = simd_f32_op (sub binary32) known.args.max_x known.args.min_x known.sub-dx.result l known.sub-dx.ensures.value omega omega in
+    let hdy = simd_f32_op (sub binary32) known.args.max_y known.args.min_y known.sub-dy.result l known.sub-dy.ensures.value omega omega in
+    let hdz = simd_f32_op (sub binary32) known.args.max_z known.args.min_z known.sub-dz.result l known.sub-dz.ensures.value omega omega in
+    let hsxy = simd_add_cc known.sub-dx.result known.sub-dy.result known.add-sxy.result l known.add-sxy.ensures.value omega omega in
+    let ht0 = simd_mul_cc known.add-sxy.result known.sub-dz.result known.mul-t0.result l known.mul-t0.ensures.value omega omega in
+    let ht1 = simd_mul_cc known.sub-dx.result known.sub-dy.result known.mul-t1.result l known.mul-t1.ensures.value omega omega in
+    let hres = simd_add_cc known.mul-t0.result known.mul-t1.result known.add.result l known.add.ensures.value omega omega in
+    grind_qf only (hdx, hdy, hdz, hsxy, ht0, ht1, hres)
+
+pub bbox_half_area_f32_batch_opt-area_opt_main-preserved {𝓁} : needs.bbox_half_area_f32_batch_opt-area_opt_main-preserved-goal {𝓁}
+bbox_half_area_f32_batch_opt-area_opt_main-preserved known =
+    let i = known.area_opt_main.i in
+    let prev = known.area_opt_main.invariant.2 in
+    (omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦ ap canonicalize (known.store_f32x8.ensures.before k lt_i) ∙ prev k lt_i
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 8 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst = ap (λ idx. clane_f32 known.borrow-store_f32x8.new idx) (sym hk) ∙ ap canonicalize (known.store_f32x8.ensures.inside l hl) in
+              let hres = known.bbox_half_area_f32x8-res.ensures.value l hl in
+              let l1 = known.load_f32x8.ensures.value l hl ∙ ap (lane_f32 known.args.min_x.now) hk in
+              let l2 = known.load_f32x8-2.ensures.value l hl ∙ ap (lane_f32 known.args.min_y.now) hk in
+              let l3 = known.load_f32x8-3.ensures.value l hl ∙ ap (lane_f32 known.args.min_z.now) hk in
+              let l4 = known.load_f32x8-4.ensures.value l hl ∙ ap (lane_f32 known.args.max_x.now) hk in
+              let l5 = known.load_f32x8-5.ensures.value l hl ∙ ap (lane_f32 known.args.max_y.now) hk in
+              let l6 = known.load_f32x8-6.ensures.value l hl ∙ ap (lane_f32 known.args.max_z.now) hk in
+              grind_qf only (hst, hres, l1, l2, l3, l4, l5, l6)
+        ])
+
+-- ============================================================================
+-- 3. Regime B: SAH bin projection & packed `[min, -max]` 8-bin split eval
+-- ============================================================================
+
+pub sah_bin_project_f32x8-returns {𝓁} : needs.sah_bin_project_f32x8-returns-goal {𝓁}
+sah_bin_project_f32x8-returns known l lt =
+    let hpos = simd_fma known.args.vc known.args.vscale known.args.voffset known.mul_add-pos.result l known.mul_add-pos.ensures.value omega omega omega in
+    let hz = known.requires l lt in
+    let hcl = known.robust_max_f32x8-cl.ensures.value l lt in
+    let hres = known.robust_min_f32x8.ensures.value l lt in
+    grind only (canon, hpos, hz, hcl, hres)
+
+pub sah_bin_project_f32_batch_opt-proj_opt_main-preserved {𝓁} : needs.sah_bin_project_f32_batch_opt-proj_opt_main-preserved-goal {𝓁}
+sah_bin_project_f32_batch_opt-proj_opt_main-preserved known =
+    let i = known.proj_opt_main.i in
+    let prev = known.proj_opt_main.invariant.2 in
+    (omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦ ap canonicalize (known.store_f32x8.ensures.before k lt_i) ∙ prev k lt_i
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 8 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst = ap (λ idx. clane_f32 known.borrow-store_f32x8.new idx) (sym hk) ∙ ap canonicalize (known.store_f32x8.ensures.inside l hl) in
+              let hres = known.sah_bin_project_f32x8-res.ensures.value l hl in
+              let lc = known.load_f32x8-vc.ensures.value l hl ∙ ap (lane_f32 known.args.c.now) hk in
+              let ls = splat_lane_eq 8 known.args.scale known.splat-vscale.result l known.splat-vscale.ensures.value hl in
+              let lo = splat_lane_eq 8 known.args.offset known.splat-voffset.result l known.splat-voffset.ensures.value hl in
+              let lm = splat_lane_eq 8 known.args.max_bin known.splat-vmax_bin.result l known.splat-vmax_bin.ensures.value hl in
+              grind_qf only (hst, hres, lc, ls, lo, lm)
+        ])
+
+pub sah_suffix_costs7_opt-returns-clause-c0 {𝓁} : needs.sah_suffix_costs7_opt-returns-clause-c0-goal {𝓁}
+sah_suffix_costs7_opt-returns-clause-c0 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_suffix_cnt7-cnt_v.result known.mul.result 0 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 0 omega in
+    grind_qf only (hm, ha, known.scan_suffix_min7-min_x.ensures.value.0, known.scan_suffix_min7-min_y.ensures.value.0, known.scan_suffix_min7-min_z.ensures.value.0, known.scan_suffix_max7-max_x.ensures.value.0, known.scan_suffix_max7-max_y.ensures.value.0, known.scan_suffix_max7-max_z.ensures.value.0, known.scan_suffix_cnt7-cnt_v.ensures.value.0)
+
+pub sah_suffix_costs7_opt-returns-clause-c1 {𝓁} : needs.sah_suffix_costs7_opt-returns-clause-c1-goal {𝓁}
+sah_suffix_costs7_opt-returns-clause-c1 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_suffix_cnt7-cnt_v.result known.mul.result 1 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 1 omega in
+    grind_qf only (hm, ha, known.scan_suffix_min7-min_x.ensures.value.1, known.scan_suffix_min7-min_y.ensures.value.1, known.scan_suffix_min7-min_z.ensures.value.1, known.scan_suffix_max7-max_x.ensures.value.1, known.scan_suffix_max7-max_y.ensures.value.1, known.scan_suffix_max7-max_z.ensures.value.1, known.scan_suffix_cnt7-cnt_v.ensures.value.1)
+
+pub sah_suffix_costs7_opt-returns-clause-c2 {𝓁} : needs.sah_suffix_costs7_opt-returns-clause-c2-goal {𝓁}
+sah_suffix_costs7_opt-returns-clause-c2 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_suffix_cnt7-cnt_v.result known.mul.result 2 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 2 omega in
+    grind_qf only (hm, ha, known.scan_suffix_min7-min_x.ensures.value.2, known.scan_suffix_min7-min_y.ensures.value.2, known.scan_suffix_min7-min_z.ensures.value.2, known.scan_suffix_max7-max_x.ensures.value.2, known.scan_suffix_max7-max_y.ensures.value.2, known.scan_suffix_max7-max_z.ensures.value.2, known.scan_suffix_cnt7-cnt_v.ensures.value.2)
+
+pub sah_suffix_costs7_opt-returns-clause-c3 {𝓁} : needs.sah_suffix_costs7_opt-returns-clause-c3-goal {𝓁}
+sah_suffix_costs7_opt-returns-clause-c3 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_suffix_cnt7-cnt_v.result known.mul.result 3 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 3 omega in
+    grind_qf only (hm, ha, known.scan_suffix_min7-min_x.ensures.value.3, known.scan_suffix_min7-min_y.ensures.value.3, known.scan_suffix_min7-min_z.ensures.value.3, known.scan_suffix_max7-max_x.ensures.value.3, known.scan_suffix_max7-max_y.ensures.value.3, known.scan_suffix_max7-max_z.ensures.value.3, known.scan_suffix_cnt7-cnt_v.ensures.value.3)
+
+pub sah_suffix_costs7_opt-returns-clause-c4 {𝓁} : needs.sah_suffix_costs7_opt-returns-clause-c4-goal {𝓁}
+sah_suffix_costs7_opt-returns-clause-c4 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_suffix_cnt7-cnt_v.result known.mul.result 4 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 4 omega in
+    grind_qf only (hm, ha, known.scan_suffix_min7-min_x.ensures.value.4, known.scan_suffix_min7-min_y.ensures.value.4, known.scan_suffix_min7-min_z.ensures.value.4, known.scan_suffix_max7-max_x.ensures.value.4, known.scan_suffix_max7-max_y.ensures.value.4, known.scan_suffix_max7-max_z.ensures.value.4, known.scan_suffix_cnt7-cnt_v.ensures.value.4)
+
+pub sah_suffix_costs7_opt-returns-clause-c5 {𝓁} : needs.sah_suffix_costs7_opt-returns-clause-c5-goal {𝓁}
+sah_suffix_costs7_opt-returns-clause-c5 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_suffix_cnt7-cnt_v.result known.mul.result 5 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 5 omega in
+    grind_qf only (hm, ha, known.scan_suffix_min7-min_x.ensures.value.5, known.scan_suffix_min7-min_y.ensures.value.5, known.scan_suffix_min7-min_z.ensures.value.5, known.scan_suffix_max7-max_x.ensures.value.5, known.scan_suffix_max7-max_y.ensures.value.5, known.scan_suffix_max7-max_z.ensures.value.5, known.scan_suffix_cnt7-cnt_v.ensures.value.5)
+
+pub sah_suffix_costs7_opt-returns-clause-c6 {𝓁} : needs.sah_suffix_costs7_opt-returns-clause-c6-goal {𝓁}
+sah_suffix_costs7_opt-returns-clause-c6 known =
+    let hm = simd_mul_cr known.bbox_half_area_f32x8-area_v.result known.scan_suffix_cnt7-cnt_v.result known.mul.result 6 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 6 omega in
+    grind_qf only (hm, ha, known.scan_suffix_min7-min_x.ensures.value.6, known.scan_suffix_min7-min_y.ensures.value.6, known.scan_suffix_min7-min_z.ensures.value.6, known.scan_suffix_max7-max_x.ensures.value.6, known.scan_suffix_max7-max_y.ensures.value.6, known.scan_suffix_max7-max_z.ensures.value.6, known.scan_suffix_cnt7-cnt_v.ensures.value.6)
+
+pub sah_prefix_costs7_opt-returns-clause-c0 {𝓁} : needs.sah_prefix_costs7_opt-returns-clause-c0-goal {𝓁}
+sah_prefix_costs7_opt-returns-clause-c0 known =
+    let hm = simd_mul_cr known.bbox_half_area_f32x8-area_v.result known.scan_prefix_cnt7-cnt_v.result known.mul.result 0 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 0 omega in
+    grind_qf only (hm, ha, known.scan_prefix_min7-min_x.ensures.value.0, known.scan_prefix_min7-min_y.ensures.value.0, known.scan_prefix_min7-min_z.ensures.value.0, known.scan_prefix_max7-max_x.ensures.value.0, known.scan_prefix_max7-max_y.ensures.value.0, known.scan_prefix_max7-max_z.ensures.value.0, known.scan_prefix_cnt7-cnt_v.ensures.value.0)
+
+pub sah_prefix_costs7_opt-returns-clause-c1 {𝓁} : needs.sah_prefix_costs7_opt-returns-clause-c1-goal {𝓁}
+sah_prefix_costs7_opt-returns-clause-c1 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_prefix_cnt7-cnt_v.result known.mul.result 1 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 1 omega in
+    grind_qf only (hm, ha, known.scan_prefix_min7-min_x.ensures.value.1, known.scan_prefix_min7-min_y.ensures.value.1, known.scan_prefix_min7-min_z.ensures.value.1, known.scan_prefix_max7-max_x.ensures.value.1, known.scan_prefix_max7-max_y.ensures.value.1, known.scan_prefix_max7-max_z.ensures.value.1, known.scan_prefix_cnt7-cnt_v.ensures.value.1)
+
+pub sah_prefix_costs7_opt-returns-clause-c2 {𝓁} : needs.sah_prefix_costs7_opt-returns-clause-c2-goal {𝓁}
+sah_prefix_costs7_opt-returns-clause-c2 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_prefix_cnt7-cnt_v.result known.mul.result 2 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 2 omega in
+    grind_qf only (hm, ha, known.scan_prefix_min7-min_x.ensures.value.2, known.scan_prefix_min7-min_y.ensures.value.2, known.scan_prefix_min7-min_z.ensures.value.2, known.scan_prefix_max7-max_x.ensures.value.2, known.scan_prefix_max7-max_y.ensures.value.2, known.scan_prefix_max7-max_z.ensures.value.2, known.scan_prefix_cnt7-cnt_v.ensures.value.2)
+
+pub sah_prefix_costs7_opt-returns-clause-c3 {𝓁} : needs.sah_prefix_costs7_opt-returns-clause-c3-goal {𝓁}
+sah_prefix_costs7_opt-returns-clause-c3 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_prefix_cnt7-cnt_v.result known.mul.result 3 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 3 omega in
+    grind_qf only (hm, ha, known.scan_prefix_min7-min_x.ensures.value.3, known.scan_prefix_min7-min_y.ensures.value.3, known.scan_prefix_min7-min_z.ensures.value.3, known.scan_prefix_max7-max_x.ensures.value.3, known.scan_prefix_max7-max_y.ensures.value.3, known.scan_prefix_max7-max_z.ensures.value.3, known.scan_prefix_cnt7-cnt_v.ensures.value.3)
+
+pub sah_prefix_costs7_opt-returns-clause-c4 {𝓁} : needs.sah_prefix_costs7_opt-returns-clause-c4-goal {𝓁}
+sah_prefix_costs7_opt-returns-clause-c4 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_prefix_cnt7-cnt_v.result known.mul.result 4 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 4 omega in
+    grind_qf only (hm, ha, known.scan_prefix_min7-min_x.ensures.value.4, known.scan_prefix_min7-min_y.ensures.value.4, known.scan_prefix_min7-min_z.ensures.value.4, known.scan_prefix_max7-max_x.ensures.value.4, known.scan_prefix_max7-max_y.ensures.value.4, known.scan_prefix_max7-max_z.ensures.value.4, known.scan_prefix_cnt7-cnt_v.ensures.value.4)
+
+pub sah_prefix_costs7_opt-returns-clause-c5 {𝓁} : needs.sah_prefix_costs7_opt-returns-clause-c5-goal {𝓁}
+sah_prefix_costs7_opt-returns-clause-c5 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_prefix_cnt7-cnt_v.result known.mul.result 5 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 5 omega in
+    grind_qf only (hm, ha, known.scan_prefix_min7-min_x.ensures.value.5, known.scan_prefix_min7-min_y.ensures.value.5, known.scan_prefix_min7-min_z.ensures.value.5, known.scan_prefix_max7-max_x.ensures.value.5, known.scan_prefix_max7-max_y.ensures.value.5, known.scan_prefix_max7-max_z.ensures.value.5, known.scan_prefix_cnt7-cnt_v.ensures.value.5)
+
+pub sah_prefix_costs7_opt-returns-clause-c6 {𝓁} : needs.sah_prefix_costs7_opt-returns-clause-c6-goal {𝓁}
+sah_prefix_costs7_opt-returns-clause-c6 known =
+    let hm = simd_mul_cc known.bbox_half_area_f32x8-area_v.result known.scan_prefix_cnt7-cnt_v.result known.mul.result 6 known.mul.ensures.value omega omega in
+    let ha = known.bbox_half_area_f32x8-area_v.ensures.value 6 omega in
+    grind_qf only (hm, ha, known.scan_prefix_min7-min_x.ensures.value.6, known.scan_prefix_min7-min_y.ensures.value.6, known.scan_prefix_min7-min_z.ensures.value.6, known.scan_prefix_max7-max_x.ensures.value.6, known.scan_prefix_max7-max_y.ensures.value.6, known.scan_prefix_max7-max_z.ensures.value.6, known.scan_prefix_cnt7-cnt_v.ensures.value.6)
+
+pub sah_eval_splits8_f32_opt-returns-clause-c0 {𝓁} : needs.sah_eval_splits8_f32_opt-returns-clause-c0-goal {𝓁}
+sah_eval_splits8_f32_opt-returns-clause-c0 known =
+    let hadd = simd_add_cc known.sah_prefix_costs7_opt-lc.result known.sah_suffix_costs7_opt-rc.result known.add.result 0 known.add.ensures.value omega omega in
+    let he = elem_lane_f32 known.to_array-tot.result 0 0 known.element-tot.value omega known.element-tot.is in
+    grind only (elements, hadd, he, known.to_array-tot.ensures.value, known.sah_prefix_costs7_opt-lc.ensures.c0, known.sah_suffix_costs7_opt-rc.ensures.c0, known.chunk_at_mut.ensures.after, known.end-value, known.end-costs)
+
+pub sah_eval_splits8_f32_opt-returns-clause-c1 {𝓁} : needs.sah_eval_splits8_f32_opt-returns-clause-c1-goal {𝓁}
+sah_eval_splits8_f32_opt-returns-clause-c1 known =
+    let hadd = simd_add_cc known.sah_prefix_costs7_opt-lc.result known.sah_suffix_costs7_opt-rc.result known.add.result 1 known.add.ensures.value omega omega in
+    let he = elem_lane_f32 known.to_array-tot.result 1 1 known.element-tot-2.value omega known.element-tot-2.is in
+    grind only (elements, hadd, he, known.to_array-tot.ensures.value, known.sah_prefix_costs7_opt-lc.ensures.c1, known.sah_suffix_costs7_opt-rc.ensures.c1, known.chunk_at_mut.ensures.after, known.end-value, known.end-costs)
+
+pub sah_eval_splits8_f32_opt-returns-clause-c2 {𝓁} : needs.sah_eval_splits8_f32_opt-returns-clause-c2-goal {𝓁}
+sah_eval_splits8_f32_opt-returns-clause-c2 known =
+    let hadd = simd_add_cc known.sah_prefix_costs7_opt-lc.result known.sah_suffix_costs7_opt-rc.result known.add.result 2 known.add.ensures.value omega omega in
+    let he = elem_lane_f32 known.to_array-tot.result 2 2 known.element-tot-3.value omega known.element-tot-3.is in
+    grind only (elements, hadd, he, known.to_array-tot.ensures.value, known.sah_prefix_costs7_opt-lc.ensures.c2, known.sah_suffix_costs7_opt-rc.ensures.c2, known.chunk_at_mut.ensures.after, known.end-value, known.end-costs)
+
+pub sah_eval_splits8_f32_opt-returns-clause-c3 {𝓁} : needs.sah_eval_splits8_f32_opt-returns-clause-c3-goal {𝓁}
+sah_eval_splits8_f32_opt-returns-clause-c3 known =
+    let hadd = simd_add_cc known.sah_prefix_costs7_opt-lc.result known.sah_suffix_costs7_opt-rc.result known.add.result 3 known.add.ensures.value omega omega in
+    let he = elem_lane_f32 known.to_array-tot.result 3 3 known.element-tot-4.value omega known.element-tot-4.is in
+    grind only (elements, hadd, he, known.to_array-tot.ensures.value, known.sah_prefix_costs7_opt-lc.ensures.c3, known.sah_suffix_costs7_opt-rc.ensures.c3, known.chunk_at_mut.ensures.after, known.end-value, known.end-costs)
+
+pub sah_eval_splits8_f32_opt-returns-clause-c4 {𝓁} : needs.sah_eval_splits8_f32_opt-returns-clause-c4-goal {𝓁}
+sah_eval_splits8_f32_opt-returns-clause-c4 known =
+    let hadd = simd_add_cc known.sah_prefix_costs7_opt-lc.result known.sah_suffix_costs7_opt-rc.result known.add.result 4 known.add.ensures.value omega omega in
+    let he = elem_lane_f32 known.to_array-tot.result 4 4 known.element-tot-5.value omega known.element-tot-5.is in
+    grind only (elements, hadd, he, known.to_array-tot.ensures.value, known.sah_prefix_costs7_opt-lc.ensures.c4, known.sah_suffix_costs7_opt-rc.ensures.c4, known.chunk_at_mut.ensures.after, known.end-value, known.end-costs)
+
+pub sah_eval_splits8_f32_opt-returns-clause-c5 {𝓁} : needs.sah_eval_splits8_f32_opt-returns-clause-c5-goal {𝓁}
+sah_eval_splits8_f32_opt-returns-clause-c5 known =
+    let hadd = simd_add_cc known.sah_prefix_costs7_opt-lc.result known.sah_suffix_costs7_opt-rc.result known.add.result 5 known.add.ensures.value omega omega in
+    let he = elem_lane_f32 known.to_array-tot.result 5 5 known.element-tot-6.value omega known.element-tot-6.is in
+    grind only (elements, hadd, he, known.to_array-tot.ensures.value, known.sah_prefix_costs7_opt-lc.ensures.c5, known.sah_suffix_costs7_opt-rc.ensures.c5, known.chunk_at_mut.ensures.after, known.end-value, known.end-costs)
+
+pub sah_eval_splits8_f32_opt-returns-clause-c6 {𝓁} : needs.sah_eval_splits8_f32_opt-returns-clause-c6-goal {𝓁}
+sah_eval_splits8_f32_opt-returns-clause-c6 known =
+    let hadd = simd_add_cc known.sah_prefix_costs7_opt-lc.result known.sah_suffix_costs7_opt-rc.result known.add.result 6 known.add.ensures.value omega omega in
+    let he = elem_lane_f32 known.to_array-tot.result 6 6 known.element-tot-7.value omega known.element-tot-7.is in
+    grind only (elements, hadd, he, known.to_array-tot.ensures.value, known.sah_prefix_costs7_opt-lc.ensures.c6, known.sah_suffix_costs7_opt-rc.ensures.c6, known.chunk_at_mut.ensures.after, known.end-value, known.end-costs)
+
+-- ============================================================================
+-- 4. Regime B: Ray-Node slab intersection (`node.h:68-88`, fast & robust)
+-- ============================================================================
+
+pub node_intersect_fast_f32x8-returns {𝓁} : needs.node_intersect_fast_f32x8-returns-goal {𝓁}
+node_intersect_fast_f32x8-returns known l lt =
+    let hx0 = simd_fma known.args.bmin_x known.args.vidx known.args.viox known.mul_add-tmin_x.result l known.mul_add-tmin_x.ensures.value omega omega omega in
+    let hy0 = simd_fma known.args.bmin_y known.args.vidy known.args.vioy known.mul_add-tmin_y.result l known.mul_add-tmin_y.ensures.value omega omega omega in
+    let hz0 = simd_fma known.args.bmin_z known.args.vidz known.args.vioz known.mul_add-tmin_z.result l known.mul_add-tmin_z.ensures.value omega omega omega in
+    let hx1 = simd_fma known.args.bmax_x known.args.vidx known.args.viox known.mul_add-tmax_x.result l known.mul_add-tmax_x.ensures.value omega omega omega in
+    let hy1 = simd_fma known.args.bmax_y known.args.vidy known.args.vioy known.mul_add-tmax_y.result l known.mul_add-tmax_y.ensures.value omega omega omega in
+    let hz1 = simd_fma known.args.bmax_z known.args.vidz known.args.vioz known.mul_add-tmax_z.result l known.mul_add-tmax_z.ensures.value omega omega omega in
+    ( grind only (canon, hx0, hy0, hz0,
+        known.robust_max_f32x8.ensures.value l lt,
+        known.robust_max_f32x8-2.ensures.value l lt,
+        known.robust_max_f32x8-t0.ensures.value l lt)
+    , grind only (canon, hx1, hy1, hz1,
+        known.robust_min_f32x8.ensures.value l lt,
+        known.robust_min_f32x8-2.ensures.value l lt,
+        known.robust_min_f32x8-t1.ensures.value l lt)
+    )
+
+pub node_intersect_fast_f32_batch_opt-nf_opt_main-preserved {𝓁} : needs.node_intersect_fast_f32_batch_opt-nf_opt_main-preserved-goal {𝓁}
+node_intersect_fast_f32_batch_opt-nf_opt_main-preserved known =
+    let i = known.nf_opt_main.i in
+    let prev = known.nf_opt_main.invariant.3 in
+    (omega, omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              ( ap canonicalize (known.store_f32x8.ensures.before k lt_i) ∙ p.0
+              , ap canonicalize (known.store_f32x8-2.ensures.before k lt_i) ∙ p.1
+              )
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 8 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst0 = ap (λ idx. clane_f32 known.borrow-store_f32x8.new idx) (sym hk) ∙ ap canonicalize (known.store_f32x8.ensures.inside l hl) in
+              let hst1 = ap (λ idx. clane_f32 known.borrow-store_f32x8-2.new idx) (sym hk) ∙ ap canonicalize (known.store_f32x8-2.ensures.inside l hl) in
+              let hres = known.node_intersect_fast_f32x8-vt0.ensures.value l hl in
+              let l1 = known.load_f32x8.ensures.value l hl ∙ ap (lane_f32 known.args.bmin_x.now) hk in
+              let l2 = known.load_f32x8-2.ensures.value l hl ∙ ap (lane_f32 known.args.bmin_y.now) hk in
+              let l3 = known.load_f32x8-3.ensures.value l hl ∙ ap (lane_f32 known.args.bmin_z.now) hk in
+              let l4 = known.load_f32x8-4.ensures.value l hl ∙ ap (lane_f32 known.args.bmax_x.now) hk in
+              let l5 = known.load_f32x8-5.ensures.value l hl ∙ ap (lane_f32 known.args.bmax_y.now) hk in
+              let l6 = known.load_f32x8-6.ensures.value l hl ∙ ap (lane_f32 known.args.bmax_z.now) hk in
+              let s1 = splat_lane_eq 8 known.args.idx known.splat-vidx.result l known.splat-vidx.ensures.value hl in
+              let s2 = splat_lane_eq 8 known.args.idy known.splat-vidy.result l known.splat-vidy.ensures.value hl in
+              let s3 = splat_lane_eq 8 known.args.idz known.splat-vidz.result l known.splat-vidz.ensures.value hl in
+              let s4 = splat_lane_eq 8 known.args.iox known.splat-viox.result l known.splat-viox.ensures.value hl in
+              let s5 = splat_lane_eq 8 known.args.ioy known.splat-vioy.result l known.splat-vioy.ensures.value hl in
+              let s6 = splat_lane_eq 8 known.args.ioz known.splat-vioz.result l known.splat-vioz.ensures.value hl in
+              let s7 = splat_lane_eq 8 known.args.ray_tmin known.splat-vtmin.result l known.splat-vtmin.ensures.value hl in
+              let s8 = splat_lane_eq 8 known.args.ray_tmax known.splat-vtmax.result l known.splat-vtmax.ensures.value hl in
+              ( grind_qf only (hst0, hres.0, l1, l2, l3, s1, s2, s3, s4, s5, s6, s7)
+              , grind_qf only (hst1, hres.1, l4, l5, l6, s1, s2, s3, s4, s5, s6, s8)
+              )
+        ])
+
+pub node_intersect_robust_f32x8-returns {𝓁} : needs.node_intersect_robust_f32x8-returns-goal {𝓁}
+node_intersect_robust_f32x8-returns known l lt =
+    let ds1 = simd_f32_op (sub binary32) known.args.bmin_x known.args.vox known.sub.result l known.sub.ensures.value omega omega in
+    let ds2 = simd_f32_op (sub binary32) known.args.bmin_y known.args.voy known.sub-2.result l known.sub-2.ensures.value omega omega in
+    let ds3 = simd_f32_op (sub binary32) known.args.bmin_z known.args.voz known.sub-3.result l known.sub-3.ensures.value omega omega in
+    let ds4 = simd_f32_op (sub binary32) known.args.bmax_x known.args.vox known.sub-4.result l known.sub-4.ensures.value omega omega in
+    let ds5 = simd_f32_op (sub binary32) known.args.bmax_y known.args.voy known.sub-5.result l known.sub-5.ensures.value omega omega in
+    let ds6 = simd_f32_op (sub binary32) known.args.bmax_z known.args.voz known.sub-6.result l known.sub-6.ensures.value omega omega in
+    let hx0 = simd_mul_cr known.sub.result known.args.vidx known.mul-tmin_x.result l known.mul-tmin_x.ensures.value omega omega in
+    let hy0 = simd_mul_cr known.sub-2.result known.args.vidy known.mul-tmin_y.result l known.mul-tmin_y.ensures.value omega omega in
+    let hz0 = simd_mul_cr known.sub-3.result known.args.vidz known.mul-tmin_z.result l known.mul-tmin_z.ensures.value omega omega in
+    let hx1 = simd_mul_cr known.sub-4.result known.args.vipx known.mul-tmax_x.result l known.mul-tmax_x.ensures.value omega omega in
+    let hy1 = simd_mul_cr known.sub-5.result known.args.vipy known.mul-tmax_y.result l known.mul-tmax_y.ensures.value omega omega in
+    let hz1 = simd_mul_cr known.sub-6.result known.args.vipz known.mul-tmax_z.result l known.mul-tmax_z.ensures.value omega omega in
+    ( grind only (canon, ds1, ds2, ds3, hx0, hy0, hz0,
+        known.robust_max_f32x8.ensures.value l lt,
+        known.robust_max_f32x8-2.ensures.value l lt,
+        known.robust_max_f32x8-t0.ensures.value l lt)
+    , grind only (canon, ds4, ds5, ds6, hx1, hy1, hz1,
+        known.robust_min_f32x8.ensures.value l lt,
+        known.robust_min_f32x8-2.ensures.value l lt,
+        known.robust_min_f32x8-t1.ensures.value l lt)
+    )
+
+pub node_intersect_robust_f32_batch_opt-nr_opt_main-preserved {𝓁} : needs.node_intersect_robust_f32_batch_opt-nr_opt_main-preserved-goal {𝓁}
+node_intersect_robust_f32_batch_opt-nr_opt_main-preserved known =
+    let i = known.nr_opt_main.i in
+    let prev = known.nr_opt_main.invariant.3 in
+    (omega, omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              ( ap canonicalize (known.store_f32x8.ensures.before k lt_i) ∙ p.0
+              , ap canonicalize (known.store_f32x8-2.ensures.before k lt_i) ∙ p.1
+              )
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 8 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst0 = ap (λ idx. clane_f32 known.borrow-store_f32x8.new idx) (sym hk) ∙ ap canonicalize (known.store_f32x8.ensures.inside l hl) in
+              let hst1 = ap (λ idx. clane_f32 known.borrow-store_f32x8-2.new idx) (sym hk) ∙ ap canonicalize (known.store_f32x8-2.ensures.inside l hl) in
+              let hres = known.node_intersect_robust_f32x8-vt0.ensures.value l hl in
+              let l1 = known.load_f32x8.ensures.value l hl ∙ ap (lane_f32 known.args.bmin_x.now) hk in
+              let l2 = known.load_f32x8-2.ensures.value l hl ∙ ap (lane_f32 known.args.bmin_y.now) hk in
+              let l3 = known.load_f32x8-3.ensures.value l hl ∙ ap (lane_f32 known.args.bmin_z.now) hk in
+              let l4 = known.load_f32x8-4.ensures.value l hl ∙ ap (lane_f32 known.args.bmax_x.now) hk in
+              let l5 = known.load_f32x8-5.ensures.value l hl ∙ ap (lane_f32 known.args.bmax_y.now) hk in
+              let l6 = known.load_f32x8-6.ensures.value l hl ∙ ap (lane_f32 known.args.bmax_z.now) hk in
+              let o1 = splat_lane_eq 8 known.args.ox known.splat-vox.result l known.splat-vox.ensures.value hl in
+              let o2 = splat_lane_eq 8 known.args.oy known.splat-voy.result l known.splat-voy.ensures.value hl in
+              let o3 = splat_lane_eq 8 known.args.oz known.splat-voz.result l known.splat-voz.ensures.value hl in
+              let s1 = splat_lane_eq 8 known.args.idx known.splat-vidx.result l known.splat-vidx.ensures.value hl in
+              let s2 = splat_lane_eq 8 known.args.idy known.splat-vidy.result l known.splat-vidy.ensures.value hl in
+              let s3 = splat_lane_eq 8 known.args.idz known.splat-vidz.result l known.splat-vidz.ensures.value hl in
+              let p1 = splat_lane_eq 8 known.args.ipx known.splat-vipx.result l known.splat-vipx.ensures.value hl in
+              let p2 = splat_lane_eq 8 known.args.ipy known.splat-vipy.result l known.splat-vipy.ensures.value hl in
+              let p3 = splat_lane_eq 8 known.args.ipz known.splat-vipz.result l known.splat-vipz.ensures.value hl in
+              let s7 = splat_lane_eq 8 known.args.ray_tmin known.splat-vtmin.result l known.splat-vtmin.ensures.value hl in
+              let s8 = splat_lane_eq 8 known.args.ray_tmax known.splat-vtmax.result l known.splat-vtmax.ensures.value hl in
+              ( grind_qf only (hst0, hres.0, l1, l2, l3, o1, o2, o3, s1, s2, s3, s7)
+              , grind_qf only (hst1, hres.1, l4, l5, l6, o1, o2, o3, p1, p2, p3, s8)
+              )
+        ])
+
+-- ============================================================================
+-- 5. Regime B: PrecomputedTri Möller-Trumbore (`tri.h:56-74`, `f32x8`)
+-- ============================================================================
+
+pub cross_comp_fma_f32x8-returns {𝓁} : needs.cross_comp_fma_f32x8-returns-goal {𝓁}
+cross_comp_fma_f32x8-returns known l lt =
+    let hp = simd_mul known.args.a2 known.args.b1 known.mul-prod.result l known.mul-prod.ensures.value omega omega in
+    let hn = simd_neg known.mul-prod.result known.neg.result l known.neg.ensures.value omega in
+    let hf = simd_fma known.args.a1 known.args.b2 known.neg.result known.mul_add.result l known.mul_add.ensures.value omega omega omega in
+    grind only (canon, hp, hn, hf)
+
+pub tri_intersect_fma_f32x8-returns {𝓁} : needs.tri_intersect_fma_f32x8-returns-goal {𝓁}
+tri_intersect_fma_f32x8-returns known l lt =
+    let hcx = simd_f32_op (sub binary32) known.args.p0x known.args.vox known.sub-cx.result l known.sub-cx.ensures.value omega omega in
+    let hcy = simd_f32_op (sub binary32) known.args.p0y known.args.voy known.sub-cy.result l known.sub-cy.ensures.value omega omega in
+    let hcz = simd_f32_op (sub binary32) known.args.p0z known.args.voz known.sub-cz.result l known.sub-cz.ensures.value omega omega in
+    let hrx : clane_f32 known.cross_comp_fma_f32x8-rx.result l ≡ cross_comp_fma32 (lane_f32 known.args.vdy l) (sub binary32 (lane_f32 known.args.p0z l) (lane_f32 known.args.voz l)) (lane_f32 known.args.vdz l) (sub binary32 (lane_f32 known.args.p0y l) (lane_f32 known.args.voy l)) =
+        grind only (canon, known.cross_comp_fma_f32x8-rx.ensures.value l lt, hcy, hcz) in
+    let hry : clane_f32 known.cross_comp_fma_f32x8-ry.result l ≡ cross_comp_fma32 (lane_f32 known.args.vdz l) (sub binary32 (lane_f32 known.args.p0x l) (lane_f32 known.args.vox l)) (lane_f32 known.args.vdx l) (sub binary32 (lane_f32 known.args.p0z l) (lane_f32 known.args.voz l)) =
+        grind only (canon, known.cross_comp_fma_f32x8-ry.ensures.value l lt, hcx, hcz) in
+    let hrz : clane_f32 known.cross_comp_fma_f32x8-rz.result l ≡ cross_comp_fma32 (lane_f32 known.args.vdx l) (sub binary32 (lane_f32 known.args.p0y l) (lane_f32 known.args.voy l)) (lane_f32 known.args.vdy l) (sub binary32 (lane_f32 known.args.p0x l) (lane_f32 known.args.vox l)) =
+        grind only (canon, known.cross_comp_fma_f32x8-rz.ensures.value l lt, hcx, hcy) in
+    let hdet = known.dot3_fma_f32x8-det.ensures.value l lt in
+    let hone = known.requires.0 l lt in
+    let hinv = simd_div_rc known.args.vone known.dot3_fma_f32x8-det.result known.div-inv_det.result l known.div-inv_det.ensures.value omega omega in
+    let hinv' : clane_f32 known.div-inv_det.result l ≡ div binary32 one32 (dot3_fma32 (lane_f32 known.args.nx l) (lane_f32 known.args.ny l) (lane_f32 known.args.nz l) (lane_f32 known.args.vdx l) (lane_f32 known.args.vdy l) (lane_f32 known.args.vdz l)) =
+        grind_qf only (hinv, hdet, hone) in
+    let hd_u = known.dot3_fma_f32x8.ensures.value l lt in
+    let hd_v = known.dot3_fma_f32x8-2.ensures.value l lt in
+    let hd_t = known.dot3_fma_f32x8-3.ensures.value l lt in
+    let hmu = simd_mul_cc known.dot3_fma_f32x8.result known.div-inv_det.result known.mul-u.result l known.mul-u.ensures.value omega omega in
+    let hmv = simd_mul_cc known.dot3_fma_f32x8-2.result known.div-inv_det.result known.mul-v.result l known.mul-v.ensures.value omega omega in
+    let hmt = simd_mul_cc known.dot3_fma_f32x8-3.result known.div-inv_det.result known.mul-t.result l known.mul-t.ensures.value omega omega in
+    let hu : clane_f32 known.mul-u.result l ≡ (tri_eval_tuv (lane_f32 known.args.p0x l) (lane_f32 known.args.p0y l) (lane_f32 known.args.p0z l) (lane_f32 known.args.e1x l) (lane_f32 known.args.e1y l) (lane_f32 known.args.e1z l) (lane_f32 known.args.e2x l) (lane_f32 known.args.e2y l) (lane_f32 known.args.e2z l) (lane_f32 known.args.nx l) (lane_f32 known.args.ny l) (lane_f32 known.args.nz l) (lane_f32 known.args.vox l) (lane_f32 known.args.voy l) (lane_f32 known.args.voz l) (lane_f32 known.args.vdx l) (lane_f32 known.args.vdy l) (lane_f32 known.args.vdz l)).1 =
+        grind only (canon, hmu, hd_u, hrx, hry, hrz, hinv') in
+    let hv : clane_f32 known.mul-v.result l ≡ (tri_eval_tuv (lane_f32 known.args.p0x l) (lane_f32 known.args.p0y l) (lane_f32 known.args.p0z l) (lane_f32 known.args.e1x l) (lane_f32 known.args.e1y l) (lane_f32 known.args.e1z l) (lane_f32 known.args.e2x l) (lane_f32 known.args.e2y l) (lane_f32 known.args.e2z l) (lane_f32 known.args.nx l) (lane_f32 known.args.ny l) (lane_f32 known.args.nz l) (lane_f32 known.args.vox l) (lane_f32 known.args.voy l) (lane_f32 known.args.voz l) (lane_f32 known.args.vdx l) (lane_f32 known.args.vdy l) (lane_f32 known.args.vdz l)).2 =
+        grind only (canon, hmv, hd_v, hrx, hry, hrz, hinv') in
+    let ht : clane_f32 known.mul-t.result l ≡ (tri_eval_tuv (lane_f32 known.args.p0x l) (lane_f32 known.args.p0y l) (lane_f32 known.args.p0z l) (lane_f32 known.args.e1x l) (lane_f32 known.args.e1y l) (lane_f32 known.args.e1z l) (lane_f32 known.args.e2x l) (lane_f32 known.args.e2y l) (lane_f32 known.args.e2z l) (lane_f32 known.args.nx l) (lane_f32 known.args.ny l) (lane_f32 known.args.nz l) (lane_f32 known.args.vox l) (lane_f32 known.args.voy l) (lane_f32 known.args.voz l) (lane_f32 known.args.vdx l) (lane_f32 known.args.vdy l) (lane_f32 known.args.vdz l)).0 =
+        grind only (canon, hmt, hd_t, hcx, hcy, hcz, hinv') in
+    let hw1 = simd_sub_rc known.args.vone known.mul-u.result known.sub.result l known.sub.ensures.value omega omega in
+    let hw2 = simd_sub_cc known.sub.result known.mul-v.result known.sub-w.result l known.sub-w.ensures.value omega omega in
+    let hw : clane_f32 known.sub-w.result l ≡ (tri_eval_tuv (lane_f32 known.args.p0x l) (lane_f32 known.args.p0y l) (lane_f32 known.args.p0z l) (lane_f32 known.args.e1x l) (lane_f32 known.args.e1y l) (lane_f32 known.args.e1z l) (lane_f32 known.args.e2x l) (lane_f32 known.args.e2y l) (lane_f32 known.args.e2z l) (lane_f32 known.args.nx l) (lane_f32 known.args.ny l) (lane_f32 known.args.nz l) (lane_f32 known.args.vox l) (lane_f32 known.args.voy l) (lane_f32 known.args.voz l) (lane_f32 known.args.vdx l) (lane_f32 known.args.vdy l) (lane_f32 known.args.vdz l)).3 =
+        grind_qf only (hw2, hw1, hone, hu, hv) in
+    let hle1 = simd_le known.args.vtol known.mul-u.result known.simd_le.result l known.simd_le.ensures.value omega omega in
+    let hle2 = simd_le known.args.vtol known.mul-v.result known.simd_le-2.result l known.simd_le-2.ensures.value omega omega in
+    let hle3 = simd_le known.args.vtol known.sub-w.result known.simd_le-3.result l known.simd_le-3.ensures.value omega omega in
+    let hle4 = simd_le known.args.vtmin known.mul-t.result known.simd_le-4.result l known.simd_le-4.ensures.value omega omega in
+    let hle5 = simd_le known.mul-t.result known.args.vtmax known.simd_le-5.result l known.simd_le-5.ensures.value omega omega in
+    let ln1 = ap length known.simd_le.ensures.value ∙ length-zip_with fle known.args.vtol known.mul-u.result in
+    let ln2 = ap length known.simd_le-2.ensures.value ∙ length-zip_with fle known.args.vtol known.mul-v.result in
+    let ln3 = ap length known.simd_le-3.ensures.value ∙ length-zip_with fle known.args.vtol known.sub-w.result in
+    let ln4 = ap length known.simd_le-4.ensures.value ∙ length-zip_with fle known.args.vtmin known.mul-t.result in
+    let ln5 = ap length known.simd_le-5.ensures.value ∙ length-zip_with fle known.mul-t.result known.args.vtmax in
+    let hm0 = simd_mask_bin (◌&&◌) known.simd_le.result known.simd_le-2.result known.bitand-m0.result l known.bitand-m0.ensures.value (omega ln1) (omega ln2) in
+    let lnm0 = ap length known.bitand-m0.ensures.value ∙ length-zip_with (◌&&◌) (bools known.simd_le.result) (bools known.simd_le-2.result) in
+    let hm1 = simd_mask_bin (◌&&◌) known.bitand-m0.result known.simd_le-3.result known.bitand-m1.result l known.bitand-m1.ensures.value (omega (lnm0, ln1, ln2)) (omega ln3) in
+    let lnm1 = ap length known.bitand-m1.ensures.value ∙ length-zip_with (◌&&◌) (bools known.bitand-m0.result) (bools known.simd_le-3.result) in
+    let hm2 = simd_mask_bin (◌&&◌) known.bitand-m1.result known.simd_le-4.result known.bitand-m2.result l known.bitand-m2.ensures.value (omega (lnm1, lnm0, ln1, ln2, ln3)) (omega ln4) in
+    let lnm2 = ap length known.bitand-m2.ensures.value ∙ length-zip_with (◌&&◌) (bools known.bitand-m1.result) (bools known.simd_le-4.result) in
+    let hm3 = simd_mask_bin (◌&&◌) known.bitand-m2.result known.simd_le-5.result known.bitand-m3.result l known.bitand-m3.ensures.value (omega (lnm2, lnm1, lnm0, ln1, ln2, ln3, ln4)) (omega ln5) in
+    let lnm3 = ap length known.bitand-m3.ensures.value ∙ length-zip_with (◌&&◌) (bools known.bitand-m2.result) (bools known.simd_le-5.result) in
+    let hsel = u_select_lane known.bitand-m3.result known.args.u_one known.args.u_zero known.select-hit.result l known.select-hit.ensures.value (omega (lnm3, lnm2, lnm1, lnm0, ln1, ln2, ln3, ln4, ln5)) omega omega in
+    ( grind only (canon, hsel, hm3, hm2, hm1, hm0, hle1, hle2, hle3, hle4, hle5, hu, hv, hw, ht, known.requires.1 l lt, known.requires.2 l lt)
+    , ht, hu, hv
+    )
+
+pub tri_intersect_fma_f32_batch_opt-tri_opt_main-preserved {𝓁} : needs.tri_intersect_fma_f32_batch_opt-tri_opt_main-preserved-goal {𝓁}
+tri_intersect_fma_f32_batch_opt-tri_opt_main-preserved known =
+    let i = known.tri_opt_main.i in
+    let prev = known.tri_opt_main.invariant.5 in
+    (omega, omega, omega, omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              ( known.store_u32x8.ensures.before k lt_i ∙ p.0
+              , ap canonicalize (known.store_f32x8.ensures.before k lt_i) ∙ p.1
+              , ap canonicalize (known.store_f32x8-2.ensures.before k lt_i) ∙ p.2
+              , ap canonicalize (known.store_f32x8-3.ensures.before k lt_i) ∙ p.3
+              )
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 8 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hsth = ap (λ idx. get_or known.borrow-store_u32x8.new idx 0) (sym hk) ∙ known.store_u32x8.ensures.inside l hl in
+              let hstt = ap (λ idx. clane_f32 known.borrow-store_f32x8.new idx) (sym hk) ∙ ap canonicalize (known.store_f32x8.ensures.inside l hl) in
+              let hstu = ap (λ idx. clane_f32 known.borrow-store_f32x8-2.new idx) (sym hk) ∙ ap canonicalize (known.store_f32x8-2.ensures.inside l hl) in
+              let hstv = ap (λ idx. clane_f32 known.borrow-store_f32x8-3.new idx) (sym hk) ∙ ap canonicalize (known.store_f32x8-3.ensures.inside l hl) in
+              let hres = known.tri_intersect_fma_f32x8-vh.ensures.value l hl in
+              let l1 = known.load_f32x8.ensures.value l hl ∙ ap (lane_f32 known.args.p0x.now) hk in
+              let l2 = known.load_f32x8-2.ensures.value l hl ∙ ap (lane_f32 known.args.p0y.now) hk in
+              let l3 = known.load_f32x8-3.ensures.value l hl ∙ ap (lane_f32 known.args.p0z.now) hk in
+              let l4 = known.load_f32x8-4.ensures.value l hl ∙ ap (lane_f32 known.args.e1x.now) hk in
+              let l5 = known.load_f32x8-5.ensures.value l hl ∙ ap (lane_f32 known.args.e1y.now) hk in
+              let l6 = known.load_f32x8-6.ensures.value l hl ∙ ap (lane_f32 known.args.e1z.now) hk in
+              let l7 = known.load_f32x8-7.ensures.value l hl ∙ ap (lane_f32 known.args.e2x.now) hk in
+              let l8 = known.load_f32x8-8.ensures.value l hl ∙ ap (lane_f32 known.args.e2y.now) hk in
+              let l9 = known.load_f32x8-9.ensures.value l hl ∙ ap (lane_f32 known.args.e2z.now) hk in
+              let l10 = known.load_f32x8-10.ensures.value l hl ∙ ap (lane_f32 known.args.nx.now) hk in
+              let l11 = known.load_f32x8-11.ensures.value l hl ∙ ap (lane_f32 known.args.ny.now) hk in
+              let l12 = known.load_f32x8-12.ensures.value l hl ∙ ap (lane_f32 known.args.nz.now) hk in
+              let o1 = splat_lane_eq 8 known.args.ox known.splat-vox.result l known.splat-vox.ensures.value hl in
+              let o2 = splat_lane_eq 8 known.args.oy known.splat-voy.result l known.splat-voy.ensures.value hl in
+              let o3 = splat_lane_eq 8 known.args.oz known.splat-voz.result l known.splat-voz.ensures.value hl in
+              let d1 = splat_lane_eq 8 known.args.dx known.splat-vdx.result l known.splat-vdx.ensures.value hl in
+              let d2 = splat_lane_eq 8 known.args.dy known.splat-vdy.result l known.splat-vdy.ensures.value hl in
+              let d3 = splat_lane_eq 8 known.args.dz known.splat-vdz.result l known.splat-vdz.ensures.value hl in
+              let t1 = splat_lane_eq 8 known.args.tmin known.splat-vtmin.result l known.splat-vtmin.ensures.value hl in
+              let t2 = splat_lane_eq 8 known.args.tmax known.splat-vtmax.result l known.splat-vtmax.ensures.value hl in
+              let t3 = splat_lane_eq 8 known.args.tol known.splat-vtol.result l known.splat-vtol.ensures.value hl in
+              ( grind_qf only (hsth, hres.0, l1, l2, l3, l4, l5, l6, l7, l8, l9, l10, l11, l12, o1, o2, o3, d1, d2, d3, t1, t2, t3)
+              , grind_qf only (hstt, hres.1, l1, l2, l3, l4, l5, l6, l7, l8, l9, l10, l11, l12, o1, o2, o3, d1, d2, d3)
+              , grind_qf only (hstu, hres.2, l1, l2, l3, l4, l5, l6, l7, l8, l9, l10, l11, l12, o1, o2, o3, d1, d2, d3)
+              , grind_qf only (hstv, hres.3, l1, l2, l3, l4, l5, l6, l7, l8, l9, l10, l11, l12, o1, o2, o3, d1, d2, d3)
+              )
+        ])
+
+pub tri_intersect_fma_f32_batch_opt-tri_opt_tail-preserved {𝓁} : needs.tri_intersect_fma_f32_batch_opt-tri_opt_tail-preserved-goal {𝓁}
+tri_intersect_fma_f32_batch_opt-tri_opt_tail-preserved known =
+    let i = known.tri_opt_tail.i in
+    let prev = known.tri_opt_tail.invariant.5 in
+    let r = known.tri_intersect_fma_f32_scalar-h.result in
+    ( omega
+    , omega (length-set known.tri_opt_tail.hit_out i r.0)
+    , omega (length-set known.tri_opt_tail.t_out i r.1)
+    , omega (length-set known.tri_opt_tail.u_out i r.2)
+    , omega (length-set known.tri_opt_tail.v_out i r.3)
+    , λ k hlt.
+        let c : (k < i) ⊎ (k ≡ i) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              ( grind only (elements, p.0, lt_i)
+              , grind only (elements, p.1, lt_i)
+              , grind only (elements, p.2, lt_i)
+              , grind only (elements, p.3, lt_i)
+              )
+          | inr eq_i ↦
+              let hs = known.tri_intersect_fma_f32_scalar-h.ensures.value in
+              let hh : get_or (set known.tri_opt_tail.hit_out i r.0) k 0 ≡ r.0 =
+                  grind only (elements, eq_i, known.tri_opt_tail.invariant.1, known.tri_opt_tail-test.is) in
+              let ht : lane_f32 (set known.tri_opt_tail.t_out i r.1) k ≡ r.1 =
+                  grind only (elements, eq_i, known.tri_opt_tail.invariant.2, known.tri_opt_tail-test.is) in
+              let hu : lane_f32 (set known.tri_opt_tail.u_out i r.2) k ≡ r.2 =
+                  grind only (elements, eq_i, known.tri_opt_tail.invariant.3, known.tri_opt_tail-test.is) in
+              let hv : lane_f32 (set known.tri_opt_tail.v_out i r.3) k ≡ r.3 =
+                  grind only (elements, eq_i, known.tri_opt_tail.invariant.4, known.tri_opt_tail-test.is) in
+              let ep0x = elem_lane_f32 known.args.p0x.now i k known.element-p0x.value eq_i known.element-p0x.is in
+              let ep0y = elem_lane_f32 known.args.p0y.now i k known.element-p0y.value eq_i known.element-p0y.is in
+              let ep0z = elem_lane_f32 known.args.p0z.now i k known.element-p0z.value eq_i known.element-p0z.is in
+              let ee1x = elem_lane_f32 known.args.e1x.now i k known.element-e1x.value eq_i known.element-e1x.is in
+              let ee1y = elem_lane_f32 known.args.e1y.now i k known.element-e1y.value eq_i known.element-e1y.is in
+              let ee1z = elem_lane_f32 known.args.e1z.now i k known.element-e1z.value eq_i known.element-e1z.is in
+              let ee2x = elem_lane_f32 known.args.e2x.now i k known.element-e2x.value eq_i known.element-e2x.is in
+              let ee2y = elem_lane_f32 known.args.e2y.now i k known.element-e2y.value eq_i known.element-e2y.is in
+              let ee2z = elem_lane_f32 known.args.e2z.now i k known.element-e2z.value eq_i known.element-e2z.is in
+              let enx = elem_lane_f32 known.args.nx.now i k known.element-nx.value eq_i known.element-nx.is in
+              let eny = elem_lane_f32 known.args.ny.now i k known.element-ny.value eq_i known.element-ny.is in
+              let enz = elem_lane_f32 known.args.nz.now i k known.element-nz.value eq_i known.element-nz.is in
+              ( grind_qf only (hh, hs.0, ep0x, ep0y, ep0z, ee1x, ee1y, ee1z, ee2x, ee2y, ee2z, enx, eny, enz)
+              , grind_qf only (ap canonicalize ht, hs.1, ep0x, ep0y, ep0z, ee1x, ee1y, ee1z, ee2x, ee2y, ee2z, enx, eny, enz)
+              , grind_qf only (ap canonicalize hu, hs.2, ep0x, ep0y, ep0z, ee1x, ee1y, ee1z, ee2x, ee2y, ee2z, enx, eny, enz)
+              , grind_qf only (ap canonicalize hv, hs.3, ep0x, ep0y, ep0z, ee1x, ee1y, ee1z, ee2x, ee2y, ee2z, enx, eny, enz)
+              )
+        ]
+    )

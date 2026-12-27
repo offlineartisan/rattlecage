@@ -1,0 +1,92 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use elem_lane_f32
+use Rattle.bvh_base.crate.needs
+from Rattle.bvh_base.specs use tri_eval_tuv, tri_hit_flag
+from RattleIeee.Float use canonicalize
+from native.List use elements, get_or, length-set, set
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, auto, canon, elements, length-set)
+
+-- Loop-preservation and scalar-composition helpers for `bvh_base` (0 axioms).
+-- Reusable cleanroom lemmas live in `Rattle.dsp_core.specs.Lemmas.{FloatMinMax,GeometryBounds}`.
+
+pub sah_bin_project_f32_scalar-returns {𝓁} : needs.sah_bin_project_f32_scalar-returns-goal {𝓁}
+sah_bin_project_f32_scalar-returns known =
+    grind only (canon, known.mul_add-pos.ensures.value, known.robust_max32.ensures.value, known.robust_min32.ensures.value)
+
+pub node_intersect_fast_f32_scalar-returns {𝓁} : needs.node_intersect_fast_f32_scalar-returns-goal {𝓁}
+node_intersect_fast_f32_scalar-returns known =
+    ( grind only (canon, known.mul_add-tmin_x.ensures.value, known.mul_add-tmin_y.ensures.value, known.mul_add-tmin_z.ensures.value,
+                  known.robust_max32.ensures.value, known.robust_max32-2.ensures.value, known.robust_max32-t0.ensures.value)
+    , grind only (canon, known.mul_add-tmax_x.ensures.value, known.mul_add-tmax_y.ensures.value, known.mul_add-tmax_z.ensures.value,
+                  known.robust_min32.ensures.value, known.robust_min32-2.ensures.value, known.robust_min32-t1.ensures.value)
+    )
+
+pub node_intersect_robust_f32_scalar-returns {𝓁} : needs.node_intersect_robust_f32_scalar-returns-goal {𝓁}
+node_intersect_robust_f32_scalar-returns known =
+    ( grind only (canon, known.sub32.ensures.value, known.sub32-2.ensures.value, known.sub32-3.ensures.value,
+                  known.mul32-tmin_x.ensures.value, known.mul32-tmin_y.ensures.value, known.mul32-tmin_z.ensures.value,
+                  known.robust_max32.ensures.value, known.robust_max32-2.ensures.value, known.robust_max32-t0.ensures.value)
+    , grind only (canon, known.sub32-4.ensures.value, known.sub32-5.ensures.value, known.sub32-6.ensures.value,
+                  known.mul32-tmax_x.ensures.value, known.mul32-tmax_y.ensures.value, known.mul32-tmax_z.ensures.value,
+                  known.robust_min32.ensures.value, known.robust_min32-2.ensures.value, known.robust_min32-t1.ensures.value)
+    )
+
+pub tri_intersect_fma_f32_batch_base-tri_base-preserved {𝓁} : needs.tri_intersect_fma_f32_batch_base-tri_base-preserved-goal {𝓁}
+tri_intersect_fma_f32_batch_base-tri_base-preserved known =
+    let i = known.tri_base.i in
+    let prev = known.tri_base.invariant.5 in
+    let r = known.tri_intersect_fma_f32_scalar-h.result in
+    ( omega
+    , omega (length-set known.tri_base.hit_out i r.0)
+    , omega (length-set known.tri_base.t_out i r.1)
+    , omega (length-set known.tri_base.u_out i r.2)
+    , omega (length-set known.tri_base.v_out i r.3)
+    , λ k hlt.
+        let c : (k < i) ⊎ (k ≡ i) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              ( grind only (elements, p.0, lt_i)
+              , grind only (elements, p.1, lt_i)
+              , grind only (elements, p.2, lt_i)
+              , grind only (elements, p.3, lt_i)
+              )
+          | inr eq_i ↦
+              let hs = known.tri_intersect_fma_f32_scalar-h.ensures.value in
+              let hh : get_or (set known.tri_base.hit_out i r.0) k 0 ≡ r.0 =
+                  grind only (elements, eq_i, known.tri_base.invariant.1, known.tri_base-test.is) in
+              let ht : lane_f32 (set known.tri_base.t_out i r.1) k ≡ r.1 =
+                  grind only (elements, eq_i, known.tri_base.invariant.2, known.tri_base-test.is) in
+              let hu : lane_f32 (set known.tri_base.u_out i r.2) k ≡ r.2 =
+                  grind only (elements, eq_i, known.tri_base.invariant.3, known.tri_base-test.is) in
+              let hv : lane_f32 (set known.tri_base.v_out i r.3) k ≡ r.3 =
+                  grind only (elements, eq_i, known.tri_base.invariant.4, known.tri_base-test.is) in
+              let ep0x = elem_lane_f32 known.args.p0x.now i k known.element-p0x.value eq_i known.element-p0x.is in
+              let ep0y = elem_lane_f32 known.args.p0y.now i k known.element-p0y.value eq_i known.element-p0y.is in
+              let ep0z = elem_lane_f32 known.args.p0z.now i k known.element-p0z.value eq_i known.element-p0z.is in
+              let ee1x = elem_lane_f32 known.args.e1x.now i k known.element-e1x.value eq_i known.element-e1x.is in
+              let ee1y = elem_lane_f32 known.args.e1y.now i k known.element-e1y.value eq_i known.element-e1y.is in
+              let ee1z = elem_lane_f32 known.args.e1z.now i k known.element-e1z.value eq_i known.element-e1z.is in
+              let ee2x = elem_lane_f32 known.args.e2x.now i k known.element-e2x.value eq_i known.element-e2x.is in
+              let ee2y = elem_lane_f32 known.args.e2y.now i k known.element-e2y.value eq_i known.element-e2y.is in
+              let ee2z = elem_lane_f32 known.args.e2z.now i k known.element-e2z.value eq_i known.element-e2z.is in
+              let enx = elem_lane_f32 known.args.nx.now i k known.element-nx.value eq_i known.element-nx.is in
+              let eny = elem_lane_f32 known.args.ny.now i k known.element-ny.value eq_i known.element-ny.is in
+              let enz = elem_lane_f32 known.args.nz.now i k known.element-nz.value eq_i known.element-nz.is in
+              ( grind_qf only (hh, hs.0, ep0x, ep0y, ep0z, ee1x, ee1y, ee1z, ee2x, ee2y, ee2z, enx, eny, enz)
+              , grind_qf only (ap canonicalize ht, hs.1, ep0x, ep0y, ep0z, ee1x, ee1y, ee1z, ee2x, ee2y, ee2z, enx, eny, enz)
+              , grind_qf only (ap canonicalize hu, hs.2, ep0x, ep0y, ep0z, ee1x, ee1y, ee1z, ee2x, ee2y, ee2z, enx, eny, enz)
+              , grind_qf only (ap canonicalize hv, hs.3, ep0x, ep0y, ep0z, ee1x, ee1y, ee1z, ee2x, ee2y, ee2z, enx, eny, enz)
+              )
+        ]
+    )

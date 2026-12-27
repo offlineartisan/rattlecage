@@ -1,0 +1,173 @@
+-- SPDX-License-Identifier: MIT
+-- Specifications for madmann91/bvh proved kernels (Regime A, B, C).
+-- Re-exports shared primitives from `@rattle_dsp_proofs//dsp_core` without duplication.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌
+pub from Rattle.dsp_core.specs.Dot use dot3_fma32, dot3_q
+pub from Rattle.dsp_core.specs.Geom use
+    bbox_half_area32, bbox_half_area_q, cross_q_x, cross_q_y, cross_q_z,
+    robust_max_spec, robust_min_spec
+pub from Rattle.dsp_core.specs.Lanes use U32_MOD, U64_MOD, clane_f32, lane_f32, zero32
+pub from Rattle.dsp_core.specs.Morton use
+    expand2_u32, expand2_u64, morton32_spec, morton64_spec, shl32, shl64
+from RattleIeee.Arithmetic use add, div, mul, mul_add, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use le, lt
+from RattleIeee.Convert use of_int
+pub from RattleIeee.Float use Float, binary32, canonicalize, neg
+from RattleIntegers.Integer use pos
+from native.List use get_or
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List
+
+-- 1. Regime A: Full-width bvh::v2::morton_encode (x at bit 0, y at bit 1, z at bit 2)
+--    Reuses `dsp_core`'s `morton32_spec`/`morton64_spec` with (z, y, x) + top bits 30/31 (u32) & 63 (u64).
+abbrev pub bvh_morton32_full_spec : ℕ → ℕ → ℕ → ℕ
+bvh_morton32_full_spec x y z =
+    bit_or
+        (bit_or (morton32_spec z y x) (shl32 (bit_and (x / 1024) 1) 30))
+        (shl32 (bit_and (y / 1024) 1) 31)
+
+abbrev pub bvh_morton64_full_spec : ℕ → ℕ → ℕ → ℕ
+bvh_morton64_full_spec x y z =
+    bit_or (morton64_spec z y x) (shl64 (bit_and (x / 2097152) 1) 63)
+
+-- 2 & 3. Robust min/max & BBox half area are re-exported from `Rattle.dsp_core.specs.Geom`.
+
+-- 4. Regime B: SAH bin coordinate projection (`binned_sah_builder.h:92-95`), clamped to `[0, max_bin]`
+abbrev pub sah_bin_project32 : Float → Float → Float → Float → Float
+sah_bin_project32 c scale offset max_bin =
+    let pos_v = mul_add binary32 c scale offset in
+    robust_min_spec (robust_max_spec pos_v zero32) max_bin
+
+-- 5. Regime B: 8-bin SAH suffix/prefix split cost evaluation (`binned_sah_builder.h:101-116`)
+abbrev pub add32_spec : Float → Float → Float
+add32_spec a b = add binary32 a b
+
+abbrev pub mul32_spec : Float → Float → Float
+mul32_spec a b = mul binary32 a b
+
+abbrev pub suffix_min_step : List Float → ℕ → Float
+suffix_min_step xs zero = lane_f32 xs 7
+suffix_min_step xs (suc k) = robust_min_spec (suffix_min_step xs k) (lane_f32 xs (7 - suc k))
+
+abbrev pub suffix_min : List Float → ℕ → Float
+suffix_min xs j = suffix_min_step xs (7 - j)
+
+abbrev pub suffix_max_step : List Float → ℕ → Float
+suffix_max_step xs zero = lane_f32 xs 7
+suffix_max_step xs (suc k) = robust_max_spec (suffix_max_step xs k) (lane_f32 xs (7 - suc k))
+
+abbrev pub suffix_max : List Float → ℕ → Float
+suffix_max xs j = suffix_max_step xs (7 - j)
+
+abbrev pub prefix_min : List Float → ℕ → Float
+prefix_min xs zero = lane_f32 xs 0
+prefix_min xs (suc k) = robust_min_spec (prefix_min xs k) (lane_f32 xs (suc k))
+
+abbrev pub prefix_max : List Float → ℕ → Float
+prefix_max xs zero = lane_f32 xs 0
+prefix_max xs (suc k) = robust_max_spec (prefix_max xs k) (lane_f32 xs (suc k))
+
+abbrev pub suffix_cnt_step : List Float → ℕ → Float
+suffix_cnt_step cs zero = lane_f32 cs 7
+suffix_cnt_step cs (suc k) = add binary32 (suffix_cnt_step cs k) (lane_f32 cs (7 - suc k))
+
+abbrev pub suffix_cnt : List Float → ℕ → Float
+suffix_cnt cs j = suffix_cnt_step cs (7 - j)
+
+abbrev pub prefix_cnt : List Float → ℕ → Float
+prefix_cnt cs zero = lane_f32 cs 0
+prefix_cnt cs (suc k) = add binary32 (prefix_cnt cs k) (lane_f32 cs (suc k))
+
+abbrev pub sah_left_cost_at :
+    List Float → List Float → List Float → List Float → List Float → List Float → List Float → ℕ → Float
+sah_left_cost_at bx0 by0 bz0 bx1 by1 bz1 cs i =
+    mul binary32
+        (bbox_half_area32
+            (prefix_min bx0 i) (prefix_min by0 i) (prefix_min bz0 i)
+            (prefix_max bx1 i) (prefix_max by1 i) (prefix_max bz1 i))
+        (prefix_cnt cs i)
+
+abbrev pub sah_right_cost_at :
+    List Float → List Float → List Float → List Float → List Float → List Float → List Float → ℕ → Float
+sah_right_cost_at bx0 by0 bz0 bx1 by1 bz1 cs j =
+    mul binary32
+        (bbox_half_area32
+            (suffix_min bx0 j) (suffix_min by0 j) (suffix_min bz0 j)
+            (suffix_max bx1 j) (suffix_max by1 j) (suffix_max bz1 j))
+        (suffix_cnt cs j)
+
+abbrev pub sah_split_cost_at :
+    List Float → List Float → List Float → List Float → List Float → List Float → List Float → ℕ → Float
+sah_split_cost_at bx0 by0 bz0 bx1 by1 bz1 cs i =
+    add binary32
+        (sah_left_cost_at bx0 by0 bz0 bx1 by1 bz1 cs i)
+        (sah_right_cost_at bx0 by0 bz0 bx1 by1 bz1 cs (i + 1))
+
+-- 6. Regime B: Ray-Node slab intersection (`node.h:68-88`, fast FMA & T. Ize robust)
+abbrev pub node_intersect_fast_t0 :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+node_intersect_fast_t0 bmin_x bmin_y bmin_z idx idy idz iox ioy ioz ray_tmin =
+    let tx = mul_add binary32 bmin_x idx iox in
+    let ty = mul_add binary32 bmin_y idy ioy in
+    let tz = mul_add binary32 bmin_z idz ioz in
+    robust_max_spec tz (robust_max_spec ty (robust_max_spec tx ray_tmin))
+
+abbrev pub node_intersect_fast_t1 :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+node_intersect_fast_t1 bmax_x bmax_y bmax_z idx idy idz iox ioy ioz ray_tmax =
+    let tx = mul_add binary32 bmax_x idx iox in
+    let ty = mul_add binary32 bmax_y idy ioy in
+    let tz = mul_add binary32 bmax_z idz ioz in
+    robust_min_spec tz (robust_min_spec ty (robust_min_spec tx ray_tmax))
+
+abbrev pub node_intersect_robust_t0 :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+node_intersect_robust_t0 bmin_x bmin_y bmin_z ox oy oz idx idy idz ray_tmin =
+    let tx = mul binary32 (sub binary32 bmin_x ox) idx in
+    let ty = mul binary32 (sub binary32 bmin_y oy) idy in
+    let tz = mul binary32 (sub binary32 bmin_z oz) idz in
+    robust_max_spec tz (robust_max_spec ty (robust_max_spec tx ray_tmin))
+
+abbrev pub node_intersect_robust_t1 :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+node_intersect_robust_t1 bmax_x bmax_y bmax_z ox oy oz ipx ipy ipz ray_tmax =
+    let tx = mul binary32 (sub binary32 bmax_x ox) ipx in
+    let ty = mul binary32 (sub binary32 bmax_y oy) ipy in
+    let tz = mul binary32 (sub binary32 bmax_z oz) ipz in
+    robust_min_spec tz (robust_min_spec ty (robust_min_spec tx ray_tmax))
+
+-- 7. Regime B & C: PrecomputedTri Möller-Trumbore intersection (`tri.h:56-74`) using `dsp_core::dot3_fma32`
+abbrev pub one32 : Float
+one32 = of_bits binary32 0x3f800000
+
+abbrev pub cross_comp_fma32 : Float → Float → Float → Float → Float
+cross_comp_fma32 a1 b2 a2 b1 = mul_add binary32 a1 b2 (neg (mul binary32 a2 b1))
+
+abbrev pub tri_eval_tuv :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float →
+    Float → Float → Float → Float → Float → Float →
+    Float × Float × Float × Float
+tri_eval_tuv p0x p0y p0z e1x e1y e1z e2x e2y e2z nx ny nz ox oy oz dx dy dz =
+    let cx = sub binary32 p0x ox in
+    let cy = sub binary32 p0y oy in
+    let cz = sub binary32 p0z oz in
+    let rx = cross_comp_fma32 dy cz dz cy in
+    let ry = cross_comp_fma32 dz cx dx cz in
+    let rz = cross_comp_fma32 dx cy dy cx in
+    let det = dot3_fma32 nx ny nz dx dy dz in
+    let inv_det = div binary32 one32 det in
+    let u = mul binary32 (dot3_fma32 rx ry rz e2x e2y e2z) inv_det in
+    let v = mul binary32 (dot3_fma32 rx ry rz e1x e1y e1z) inv_det in
+    let w = sub binary32 (sub binary32 one32 u) v in
+    let t = mul binary32 (dot3_fma32 nx ny nz cx cy cz) inv_det in
+    (t, u, v, w)
+
+abbrev pub tri_hit_flag : Float → Float → Float → Float → Float → Float → Float → ℕ
+tri_hit_flag t u v w tmin tmax tol =
+    let ok = ((((le tol u && le tol v) && le tol w) && le tmin t) && le t tmax) in
+    cond ok 1 0
+
+-- Exact ℚ 3D cross product re-exported from `Rattle.dsp_core.specs.Geom`.

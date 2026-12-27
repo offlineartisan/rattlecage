@@ -1,0 +1,11 @@
+-- SPDX-License-Identifier: MIT
+-- Re-export all specifications from `bvh_base` (which re-exports `dsp_core`) — zero duplicates.
+
+pub from Rattle.bvh_base.specs use
+    Float, U32_MOD, U64_MOD, add32_spec, bbox_half_area32, binary32, bvh_morton32_full_spec,
+    bvh_morton64_full_spec, canonicalize, clane_f32, cross_comp_fma32, dot3_fma32, expand2_u32,
+    expand2_u64, lane_f32, morton32_spec, morton64_spec, mul32_spec, neg,
+    node_intersect_fast_t0, node_intersect_fast_t1, node_intersect_robust_t0,
+    node_intersect_robust_t1, one32, prefix_cnt, prefix_max, prefix_min, robust_max_spec,
+    robust_min_spec, sah_bin_project32, sah_left_cost_at, sah_right_cost_at, sah_split_cost_at,
+    shl32, shl64, suffix_cnt, suffix_max, suffix_min, tri_eval_tuv, tri_hit_flag, zero32

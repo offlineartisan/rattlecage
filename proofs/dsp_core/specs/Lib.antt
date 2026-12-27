@@ -23,6 +23,7 @@ pub mod CellHash
 pub mod XorShift64
 pub mod BlockQuant
 pub mod GridIndex
+pub mod Geom
 pub mod Lemmas
 
 pub from Rattle.dsp_core.specs.Lanes use
@@ -84,3 +85,6 @@ pub from Rattle.dsp_core.specs.XorShift64 use
     xorshift64_step_state, xorshift64_step_vec
 pub from Rattle.dsp_core.specs.BlockQuant use abs_diff_nat, lerp6_nat, list_sum_nat, sq_diff_nat, sum_upto
 pub from Rattle.dsp_core.specs.GridIndex use box3d_out_idx, box3d_src_idx
+pub from Rattle.dsp_core.specs.Geom use
+    bbox_half_area32, bbox_half_area_q, cross_q_x, cross_q_y, cross_q_z,
+    robust_max_spec, robust_min_spec

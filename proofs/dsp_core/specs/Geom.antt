@@ -1,0 +1,40 @@
+-- Cleanroom IEEE-754 robust min/max & 3D bounding-box/cross-product geometry specs.
+-- Promoted from madmann91/bvh (`MIT`).
+
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary32
+from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Bool use cond
+
+-- Robust NaN-propagating min/max: returns second argument when first argument is NaN.
+abbrev pub robust_min_spec : Float → Float → Float
+robust_min_spec a b = cond (lt a b) a b
+
+abbrev pub robust_max_spec : Float → Float → Float
+robust_max_spec a b = cond (lt b a) a b
+
+-- 3D BBox half surface area `(dx + dy) * dz + dx * dy` (binary32 & exact ℚ)
+abbrev pub bbox_half_area32 : Float → Float → Float → Float → Float → Float → Float
+bbox_half_area32 min_x min_y min_z max_x max_y max_z =
+    let dx = sub binary32 max_x min_x in
+    let dy = sub binary32 max_y min_y in
+    let dz = sub binary32 max_z min_z in
+    add binary32 (mul binary32 (add binary32 dx dy) dz) (mul binary32 dx dy)
+
+abbrev pub bbox_half_area_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+bbox_half_area_q min_x min_y min_z max_x max_y max_z =
+    let dx = max_x -ℚ min_x in
+    let dy = max_y -ℚ min_y in
+    let dz = max_z -ℚ min_z in
+    (dx +ℚ dy) *ℚ dz +ℚ dx *ℚ dy
+
+-- Exact ℚ 3D cross product components
+abbrev pub cross_q_x : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+cross_q_x _ ay az _ by bz = ay *ℚ bz -ℚ az *ℚ by
+
+abbrev pub cross_q_y : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+cross_q_y ax _ az bx _ bz = az *ℚ bx -ℚ ax *ℚ bz
+
+abbrev pub cross_q_z : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+cross_q_z ax ay _ bx by _ = ax *ℚ by -ℚ ay *ℚ bx

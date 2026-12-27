@@ -1,0 +1,51 @@
+-- Cleanroom 0-axiom IEEE-754 sign-flip duality for robust min/max:
+--   `-robust_min(-a, -b) ≡ robust_max(a, b)`
+-- Holds for ALL IEEE-754 floats (finite, ±0, ±inf, and NaN payloads).
+-- Justifies single-instruction SIMD `[min, -max]` BBox union (`vminps`).
+-- Promoted from madmann91/bvh (`MIT`).
+
+from Prim.Native.Nat use ℕ
+from Rattle.dsp_core.specs.Geom use robust_max_spec, robust_min_spec
+from RattleIeee.Compare use below, lt as flt
+from RattleIeee.Float use Float, fin, inf, nan, neg
+from std.Bool use Bool, cond, false, not, true
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub neg_neg_float : (x : Float) → neg (neg x) ≡ x
+neg_neg_float (nan false _ _) = refl
+neg_neg_float (nan true _ _) = refl
+neg_neg_float (inf false) = refl
+neg_neg_float (inf true) = refl
+neg_neg_float (fin false _ _) = refl
+neg_neg_float (fin true _ _) = refl
+
+pub below_neg : (s : Bool) (a : ℕ) (t : Bool) (b : ℕ) → below (not s) a (not t) b ≡ below t b s a
+below_neg false a false b = refl
+below_neg false a true b = grind
+below_neg true a false b = refl
+below_neg true a true b = refl
+
+pub lt_neg_swap : (a b : Float) → flt (neg a) (neg b) ≡ flt b a
+lt_neg_swap (nan _ _ _) (nan _ _ _) = refl
+lt_neg_swap (nan _ _ _) (inf _) = refl
+lt_neg_swap (nan _ _ _) (fin _ _ _) = refl
+lt_neg_swap (inf _) (nan _ _ _) = refl
+lt_neg_swap (inf false) (inf false) = refl
+lt_neg_swap (inf false) (inf true) = refl
+lt_neg_swap (inf true) (inf false) = refl
+lt_neg_swap (inf true) (inf true) = refl
+lt_neg_swap (inf false) (fin _ _ _) = refl
+lt_neg_swap (inf true) (fin _ _ _) = refl
+lt_neg_swap (fin _ _ _) (nan _ _ _) = refl
+lt_neg_swap (fin _ _ _) (inf false) = refl
+lt_neg_swap (fin _ _ _) (inf true) = refl
+lt_neg_swap (fin s m e) (fin t n d) = below_neg s _ t _
+
+pub neg_robust_min_neg : (a b : Float) → neg (robust_min_spec (neg a) (neg b)) ≡ robust_max_spec a b
+neg_robust_min_neg a b =
+    let hcmp = lt_neg_swap a b in
+    let hdist : (c : Bool) → neg (cond c (neg a) (neg b)) ≡ cond c a b = elim [
+      | true ↦ neg_neg_float a
+      | false ↦ neg_neg_float b
+    ] in
+    hdist (flt (neg a) (neg b)) ∙ ap (λ c. cond c a b) hcmp
