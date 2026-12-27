@@ -48,54 +48,161 @@ RULES = [
 ]
 
 
-def candidates() -> dict:
+_CONTRACT_KWS = ("requires", "ensures", "panics_only_if", "decreases")
+
+
+def _skip_ws_and_comments(text: str, pos: int) -> int:
+    n = len(text)
+    while pos < n:
+        if text[pos].isspace():
+            pos += 1
+        elif text.startswith("//", pos):
+            nl = text.find("\n", pos)
+            pos = n if nl == -1 else nl + 1
+        elif text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            pos = n if end == -1 else end + 2
+        else:
+            break
+    return pos
+
+
+def _find_matching_brace(text: str, open_idx: int) -> int:
+    n = len(text)
+    depth = 0
+    pos = open_idx
+    while pos < n:
+        if text.startswith("//", pos):
+            nl = text.find("\n", pos)
+            pos = n if nl == -1 else nl + 1
+            continue
+        if text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            pos = n if end == -1 else end + 2
+            continue
+        ch = text[pos]
+        if ch == '"':
+            pos += 1
+            while pos < n and text[pos] != '"':
+                pos += 2 if text[pos] == "\\" else 1
+            pos += 1
+            continue
+        if ch == "'" and pos + 2 < n:
+            if text[pos + 1] == "\\" and pos + 3 < n and text[pos + 3] == "'":
+                pos += 4
+                continue
+            if text[pos + 1] != "\\" and text[pos + 2] == "'":
+                pos += 3
+                continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return pos
+        pos += 1
+    raise ValueError(f"unmatched '{{' at offset {open_idx}")
+
+
+def _match_contract_kw(text: str, pos: int):
+    n = len(text)
+    if pos > 0 and (text[pos - 1].isalnum() or text[pos - 1] == "_"):
+        return None
+    for kw in _CONTRACT_KWS:
+        end = pos + len(kw)
+        if text.startswith(kw, pos) and (end == n or not (text[end].isalnum() or text[end] == "_")):
+            return kw
+    return None
+
+
+def candidates(source_path: pathlib.Path = DSP_CORE) -> dict:
     """Each `pub fn` of dsp_core, described by its doc comment, signature and body."""
-    lines = DSP_CORE.read_text().splitlines()
+    text = source_path.read_text()
+    n = len(text)
     out = {}
-    i = 0
-    while i < len(lines):
-        m = re.match(r"pub fn (\w+)(.*)", lines[i])
-        if not m:
-            i += 1
+    cursor = 0
+    for m in re.finditer(r"^pub fn (\w+)", text, re.MULTILINE):
+        if m.start() < cursor:
             continue
         name = m.group(1)
-        j = i - 1
-        while j >= 0 and lines[j].startswith("#["):
-            j -= 1
+        prefix_lines = text[:m.start()].splitlines()
+        j = len(prefix_lines) - 1
         doc = []
-        while j >= 0 and lines[j].startswith("///"):
-            doc.insert(0, lines[j][3:].strip())
-            j -= 1
-        sig = [m.group(2)]
-        k = i + 1
-        while k < len(lines) and not lines[k].lstrip().startswith(("ensures", "requires")) and lines[k] != "{":
-            sig.append(lines[k])
-            k += 1
-        sig_text = " ".join(" ".join(sig).split())
-        while k < len(lines) and lines[k] != "{":  # skip the contract, up to the body's `{`
-            k += 1
-        body = []
-        k += 1
-        while k < len(lines) and lines[k] != "}":
-            body.append(lines[k])
-            k += 1
-        out[name] = (" ".join(doc) + " " if doc else "") + \
-            f"fn {name}{sig_text} {{ {' '.join(' '.join(body).split())} }}"
-        i = k + 1
+        while j >= 0:
+            s = prefix_lines[j].strip()
+            if s.startswith("#["):
+                j -= 1
+            elif s.startswith("///"):
+                doc.insert(0, s[3:].strip())
+                j -= 1
+            else:
+                break
+
+        sig_start = m.end()
+        pos = sig_start
+        paren = 0
+        sig_end = None
+        body_open = None
+        while pos < n:
+            if text.startswith("//", pos):
+                nl = text.find("\n", pos)
+                pos = n if nl == -1 else nl + 1
+                continue
+            if text.startswith("/*", pos):
+                end = text.find("*/", pos + 2)
+                pos = n if end == -1 else end + 2
+                continue
+            ch = text[pos]
+            if ch == "(":
+                paren += 1
+                pos += 1
+            elif ch == ")":
+                paren -= 1
+                pos += 1
+            elif paren == 0 and ch == "{":
+                sig_end = body_open = pos
+                break
+            elif paren == 0 and _match_contract_kw(text, pos):
+                sig_end = pos
+                while True:
+                    pos = _skip_ws_and_comments(text, pos)
+                    kw = _match_contract_kw(text, pos)
+                    if not kw:
+                        break
+                    pos = _skip_ws_and_comments(text, pos + len(kw))
+                    if pos < n and text[pos] == "{":
+                        pos = _find_matching_brace(text, pos) + 1
+                    else:
+                        break
+                pos = _skip_ws_and_comments(text, pos)
+                if pos < n and text[pos] == "{":
+                    body_open = pos
+                break
+            else:
+                pos += 1
+
+        if body_open is None:
+            sys.exit(f"failed to locate body for `pub fn {name}` in {source_path}")
+        body_close = _find_matching_brace(text, body_open)
+        sig_text = " ".join(text[sig_start:sig_end].split())
+        body_text = " ".join(text[body_open + 1:body_close].split())
+        out[name] = (" ".join(doc) + " " if doc else "") + f"fn {name}{sig_text} {{ {body_text} }}"
+        cursor = body_close + 1
     if not out:
-        sys.exit(f"no `pub fn` found in {DSP_CORE}")
+        sys.exit(f"no `pub fn` found in {source_path}")
     out["none"] = NONE
     return out
 
 
 def request(code: str, source: str, cands: dict) -> dict:
+    # Keep the catalog only in match.criteria; duplicating it in state exceeds
+    # TypeSafe's 32k per-question input-token limit once dsp_core has ~100 kernels.
     return {
         "model": "typesafe/jev-1.13",
         "state": {
             "goal": "Find the proved library kernel whose bit-exact IEEE-754 contract this hot kernel "
                     "can reuse, so its proof need not be rewritten.",
             "rules": RULES,
-            "library_entries": cands,
             "kernel_source": source,
             "kernel_code": code,
         },
@@ -105,17 +212,6 @@ def request(code: str, source: str, cands: dict) -> dict:
                 "instructions": "Which library entry performs exactly the computation in kernel_code, "
                                 "under the rules? Choose none if no entry matches exactly.",
                 "criteria": cands,
-            },
-            "reusable": {
-                "type": "noul",
-                "instructions": "Does at least one library entry other than none perform exactly the "
-                                "computation in kernel_code, under the rules?",
-                "criteria": {
-                    "true": "Some entry has the same operations, order, rounding points, FMA use, "
-                            "precision and lane width.",
-                    "false": "Every entry differs in at least one of operations, order, rounding, FMA "
-                             "use, precision or lane width.",
-                },
             },
         },
     }
@@ -134,7 +230,7 @@ def ask(req: dict, args, trace: pathlib.Path):
     try:
         resp = json.loads(p.stdout)
         answers = resp["response"]["answers"]
-        answers["match"]["probabilities"], answers["reusable"]["noul"]
+        answers["match"]["probabilities"]
     except (json.JSONDecodeError, KeyError, TypeError):
         msg = (p.stdout + p.stderr).strip().splitlines()
         raise RuntimeError(msg[-1] if msg else f"jev exited {p.returncode}")
@@ -150,11 +246,14 @@ def shortlist(answers: dict) -> dict:
         tries = [] if p >= TRY_ONE else [name for name, _ in ranked[1:2]]
     else:
         tries = [top] if p >= TRY_ONE else [n for n, _ in ranked[:2] if n != "none"]
+    reusable = (answers["reusable"]["noul"]
+                if isinstance(answers.get("reusable"), dict) and "noul" in answers["reusable"]
+                else max(0.0, 1.0 - probs.get("none", 0.0)))
     return {
         "choice": top,
         "probability": round(p, 3),
         "ranked": [[n, round(q, 3)] for n, q in ranked[:3]],
-        "reusable": round(answers["reusable"]["noul"], 3),
+        "reusable": round(reusable, 3),
         "try": tries,
         "advice": ("prove locally; no dsp_core entry fits" if not tries else
                    f"call {tries[0]} and build" if len(tries) == 1 else
