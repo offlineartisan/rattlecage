@@ -1,0 +1,744 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f32, lane_f64, lane_z
+from Rattle.dsp_core.specs.Lemmas.BlockQuant use astc_lerp_i32_exact
+from Rattle.dsp_core.specs.Lemmas.Canon use canon, le_canon_r
+from Rattle.dsp_core.specs.Lemmas.GridIndex use
+    box3d_out_inj, box3d_out_lt, box3d_row_idx_eq, box3d_src_max_lt
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use
+    cast_u8_to_u16_lane, each_item_nat_lt, get_elem_to_get_or, u16_add_nowrap,
+    u16_narrow_u8_lane, u16_shr3_lane, z_splat_lane
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use
+    get_or-map-lt, simd_z_op, u_splat_lane
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
+    elem_lane_f64, simd_add64_cc, simd_mul64_cc, simd_op64
+from Rattle.rusty_dds_base.specs use
+    astc_lerp, box3d_out_idx, box3d_src_idx, box3d_voxel, chan_sq_err, endpoint_err_spec,
+    ep_chan_err, nat_at, step_dn_count, step_level_spec, step_up_from, texel_err_from,
+    texel_err_idx_from, texel_err_idx_spec, texel_err_spec, texel_step_err
+from Rattle.rusty_dds_base.specs.Lemmas.Common use
+    texel_err_from_canon, texel_err_from_step, texel_err_idx_from_canon, texel_err_idx_from_step
+from Rattle.rusty_dds_opt.crate.needs use
+    box3d_4px_simd-returns-clause-pixels-goal, build_step_luts-cast-dn_lut-goal,
+    build_step_luts-cast-up_lut-goal, build_step_luts-loop_x-preserved-goal,
+    downsample_3d_opt-box3d_4px_simd-v-requires-goal,
+    downsample_3d_opt-box3d_scalar_pixel-out-2-requires-goal,
+    downsample_3d_opt-box3d_scalar_pixel-out-3-requires-goal,
+    downsample_3d_opt-box3d_scalar_pixel-out-4-requires-goal,
+    downsample_3d_opt-box3d_scalar_pixel-out-requires-goal, downsample_3d_opt-in_bounds-out-2-goal,
+    downsample_3d_opt-in_bounds-out-3-goal, downsample_3d_opt-in_bounds-out-4-goal,
+    downsample_3d_opt-in_bounds-out-goal, downsample_3d_opt-loop_x4-preserved-goal,
+    downsample_3d_opt-loop_xtail-preserved-goal, downsample_3d_opt-overflow_add-r10-goal,
+    downsample_3d_opt-overflow_add-r11-2-goal, downsample_3d_opt-overflow_mul-z0-2-goal,
+    downsample_3d_opt-store_u8x16-requires-goal, hdr_endpoint_err_opt-returns-goal,
+    hdr_texel_err_idx_opt-loop_k-preserved-goal,
+    hdr_texel_err_idx_opt-returns-then-bound-err-goal, hdr_texel_err_opt-loop_t-preserved-goal,
+    hdr_texel_err_opt-returns-then-bound-err-goal, texel_step_simd-returns-goal
+from Rattle.rusty_dds_opt.specs use box3d_row_voxel, step_lut_decode
+from Rattle.rusty_dds_opt.specs.Lemmas.OptLemmas use
+    box3d_row_eq_voxel, step_dn_count_range, step_up_from_range
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Compare use le
+from RattleIeee.Convert use of_int, rounded
+from RattleIeee.Float use Float, binary64, canonical_nan, canonicalize
+from RattleIntegers.Integer use floor_div, modulo, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use IntTy
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_or, get_or-append, get_or-append_right, length,
+    lengths, set
+from native.Nat use mul-le-mul_right
+from std.Bool use cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, elements, lengths, canon)
+
+-- ============================================================================
+-- Kernel 1: box3d_4px_simd & downsample_3d_opt
+-- ============================================================================
+
+pub box3d_4px_simd-returns-clause-pixels {𝓁} : box3d_4px_simd-returns-clause-pixels-goal {𝓁}
+box3d_4px_simd-returns-clause-pixels known p c hp hc =
+    let src = known.args.src.now in
+    let r00 = known.args.r00 in
+    let r01 = known.args.r01 in
+    let r10 = known.args.r10 in
+    let r11 = known.args.r11 in
+    let bx = known.args.bx in
+    let src_lt = each_item_nat_lt 256 src known.ranges.src-items in
+    let s0_at : (l : ℕ) → l < 16
+                → (nat_at known.add-s0.result l
+                   ≡ nat_at src (r00 + bx + l) + nat_at src (r01 + bx + l)
+                     + nat_at src (r10 + bx + l) + nat_at src (r11 + bx + l))
+                  × (nat_at known.add-s0.result l ≤ 1020) =
+        λ l hl.
+            let la = known.load_u8x16.ensures.value l hl in
+            let lb = known.load_u8x16-2.ensures.value l hl in
+            let lc = known.load_u8x16-3.ensures.value l hl in
+            let ld = known.load_u8x16-4.ensures.value l hl in
+            let ba : nat_at known.load_u8x16.result l < 256 = omega (la, src_lt (r00 + bx + l) omega) in
+            let bb : nat_at known.load_u8x16-2.result l < 256 = omega (lb, src_lt (r01 + bx + l) omega) in
+            let bc : nat_at known.load_u8x16-3.result l < 256 = omega (lc, src_lt (r10 + bx + l) omega) in
+            let bd : nat_at known.load_u8x16-4.result l < 256 = omega (ld, src_lt (r11 + bx + l) omega) in
+            let wa = cast_u8_to_u16_lane known.load_u8x16.result known.cast-a0.result l known.cast-a0.ensures.value omega ba ∙ la in
+            let wb = cast_u8_to_u16_lane known.load_u8x16-2.result known.cast-b0.result l known.cast-b0.ensures.value omega bb ∙ lb in
+            let wc = cast_u8_to_u16_lane known.load_u8x16-3.result known.cast-c0.result l known.cast-c0.ensures.value omega bc ∙ lc in
+            let wd = cast_u8_to_u16_lane known.load_u8x16-4.result known.cast-d0.result l known.cast-d0.ensures.value omega bd ∙ ld in
+            let ab = u16_add_nowrap known.cast-a0.result known.cast-b0.result known.add.result l known.add.ensures.value omega omega (omega (wa, wb, la, lb, ba, bb)) in
+            let cd = u16_add_nowrap known.cast-c0.result known.cast-d0.result known.add-2.result l known.add-2.ensures.value omega omega (omega (wc, wd, lc, ld, bc, bd)) in
+            let all = u16_add_nowrap known.add.result known.add-2.result known.add-s0.result l known.add-s0.ensures.value omega omega (omega (ab, cd, wa, wb, wc, wd, la, lb, lc, ld, ba, bb, bc, bd)) in
+            (omega (all, ab, cd, wa, wb, wc, wd), omega (all, ab, cd, wa, wb, wc, wd, la, lb, lc, ld, ba, bb, bc, bd)) in
+    let s1_at : (l : ℕ) → l < 16
+                → (nat_at known.add-s1.result l
+                   ≡ nat_at src (r00 + bx + 16 + l) + nat_at src (r01 + bx + 16 + l)
+                     + nat_at src (r10 + bx + 16 + l) + nat_at src (r11 + bx + 16 + l))
+                  × (nat_at known.add-s1.result l ≤ 1020) =
+        λ l hl.
+            let la = known.load_u8x16-5.ensures.value l hl in
+            let lb = known.load_u8x16-6.ensures.value l hl in
+            let lc = known.load_u8x16-7.ensures.value l hl in
+            let ld = known.load_u8x16-8.ensures.value l hl in
+            let ba : nat_at known.load_u8x16-5.result l < 256 = omega (la, src_lt (r00 + bx + 16 + l) omega) in
+            let bb : nat_at known.load_u8x16-6.result l < 256 = omega (lb, src_lt (r01 + bx + 16 + l) omega) in
+            let bc : nat_at known.load_u8x16-7.result l < 256 = omega (lc, src_lt (r10 + bx + 16 + l) omega) in
+            let bd : nat_at known.load_u8x16-8.result l < 256 = omega (ld, src_lt (r11 + bx + 16 + l) omega) in
+            let wa = cast_u8_to_u16_lane known.load_u8x16-5.result known.cast-a1.result l known.cast-a1.ensures.value omega ba ∙ la in
+            let wb = cast_u8_to_u16_lane known.load_u8x16-6.result known.cast-b1.result l known.cast-b1.ensures.value omega bb ∙ lb in
+            let wc = cast_u8_to_u16_lane known.load_u8x16-7.result known.cast-c1.result l known.cast-c1.ensures.value omega bc ∙ lc in
+            let wd = cast_u8_to_u16_lane known.load_u8x16-8.result known.cast-d1.result l known.cast-d1.ensures.value omega bd ∙ ld in
+            let ab = u16_add_nowrap known.cast-a1.result known.cast-b1.result known.add-3.result l known.add-3.ensures.value omega omega (omega (wa, wb, la, lb, ba, bb)) in
+            let cd = u16_add_nowrap known.cast-c1.result known.cast-d1.result known.add-4.result l known.add-4.ensures.value omega omega (omega (wc, wd, lc, ld, bc, bd)) in
+            let all = u16_add_nowrap known.add-3.result known.add-4.result known.add-s1.result l known.add-s1.ensures.value omega omega (omega (ab, cd, wa, wb, wc, wd, la, lb, lc, ld, ba, bb, bc, bd)) in
+            (omega (all, ab, cd, wa, wb, wc, wd), omega (all, ab, cd, wa, wb, wc, wd, la, lb, lc, ld, ba, bb, bc, bd)) in
+    let finish : (k : ℕ) → k ≡ p * 4 + c
+                 → (nat_at known.even.result k
+                    ≡ nat_at src (r00 + (bx + p * 8 + c)) + nat_at src (r01 + (bx + p * 8 + c))
+                      + nat_at src (r10 + (bx + p * 8 + c)) + nat_at src (r11 + (bx + p * 8 + c)))
+                 → nat_at known.even.result k ≤ 1020
+                 → (nat_at known.odd.result k
+                    ≡ nat_at src (r00 + (bx + p * 8 + 4 + c)) + nat_at src (r01 + (bx + p * 8 + 4 + c))
+                      + nat_at src (r10 + (bx + p * 8 + 4 + c)) + nat_at src (r11 + (bx + p * 8 + 4 + c)))
+                 → nat_at known.odd.result k ≤ 1020
+                 → nat_at known.cast.result (p * 4 + c) ≡ box3d_row_voxel src r00 r01 r10 r11 bx p c =
+        λ k hk hev hbev hod hbod.
+            let hsum = u16_add_nowrap known.even.result known.odd.result known.add-5.result k known.add-5.ensures.value omega omega (omega (hbev, hbod)) in
+            let h4 = u_splat_lane 16 4 k known.splat.result known.splat.ensures.value omega in
+            let hbias = u16_add_nowrap known.add-5.result known.splat.result known.add-6.result k known.add-6.ensures.value omega omega (omega (hsum, h4, hbev, hbod)) in
+            let h3 = u_splat_lane 16 3 k known.splat-2.result known.splat-2.ensures.value omega in
+            let hshr = u16_shr3_lane known.add-6.result known.splat-2.result known.shr.result k known.shr.ensures.value omega omega h3 in
+            let hshr_lt : nat_at known.shr.result k < 256 = omega (hshr, hbias, hsum, h4, hbev, hbod) in
+            let hnar = u16_narrow_u8_lane known.shr.result known.cast.result k known.cast.ensures.value omega hshr_lt in
+            let htot : nat_at known.add-6.result k
+                       ≡ nat_at src (r00 + (bx + p * 8 + c))
+                         + nat_at src (r01 + (bx + p * 8 + c))
+                         + nat_at src (r10 + (bx + p * 8 + c))
+                         + nat_at src (r11 + (bx + p * 8 + c))
+                         + nat_at src (r00 + (bx + p * 8 + 4 + c))
+                         + nat_at src (r01 + (bx + p * 8 + 4 + c))
+                         + nat_at src (r10 + (bx + p * 8 + 4 + c))
+                         + nat_at src (r11 + (bx + p * 8 + 4 + c)) + 4 =
+                omega (hbias, hsum, h4, hev, hod) in
+            ap (nat_at known.cast.result) (sym hk) ∙ hnar ∙ hshr ∙ ap (λ n. n / 8) htot in
+    let even_idx : List ℕ = 0 ∷ 1 ∷ 2 ∷ 3 ∷ 8 ∷ 9 ∷ 10 ∷ 11 ∷ 16 ∷ 17 ∷ 18 ∷ 19 ∷ 24 ∷ 25 ∷ 26 ∷ 27 ∷ [] in
+    let odd_idx : List ℕ = 4 ∷ 5 ∷ 6 ∷ 7 ∷ 12 ∷ 13 ∷ 14 ∷ 15 ∷ 20 ∷ 21 ∷ 22 ∷ 23 ∷ 28 ∷ 29 ∷ 30 ∷ 31 ∷ [] in
+    let pick_lane : ℕ → ℕ = λ j. get_or (known.add-s0.result ++ known.add-s1.result) j 0 in
+    let shuf_lo : (k l0 l1 : ℕ)
+                  → k ≡ p * 4 + c → l0 ≡ p * 8 + c → l1 ≡ p * 8 + 4 + c → k < 16 → l0 < 16 → l1 < 16
+                  → get_or even_idx k 0 ≡ l0 → get_or odd_idx k 0 ≡ l1
+                  → nat_at known.cast.result (p * 4 + c) ≡ box3d_row_voxel src r00 r01 r10 r11 bx p c =
+        λ k l0 l1 hk hl0 hl1 hkb hb0 hb1 hei hoi.
+            let he0 = ap (λ xs. get_or xs k 0) known.even.is
+                      ∙ get_or-map-lt pick_lane even_idx k 0 0 hkb
+                      ∙ ap pick_lane hei
+                      ∙ get_or-append known.add-s0.result known.add-s1.result 0 l0 (omega only (known.add-s0.range-length, hb0)) in
+            let ho0 = ap (λ xs. get_or xs k 0) known.odd.is
+                      ∙ get_or-map-lt pick_lane odd_idx k 0 0 hkb
+                      ∙ ap pick_lane hoi
+                      ∙ get_or-append known.add-s0.result known.add-s1.result 0 l1 (omega only (known.add-s0.range-length, hb1)) in
+            let p0 = s0_at l0 hb0 in
+            let p1 = s0_at l1 hb1 in
+            let ev_eq = he0 ∙ p0.0 ∙ grind_qf only hl0 in
+            let od_eq = ho0 ∙ p1.0 ∙ grind_qf only hl1 in
+            finish k hk ev_eq (omega (he0, p0.1)) od_eq (omega (ho0, p1.1)) in
+    let shuf_hi : (k l0 l1 : ℕ)
+                  → k ≡ p * 4 + c → l0 + 16 ≡ p * 8 + c → l1 + 16 ≡ p * 8 + 4 + c → k < 16 → l0 < 16 → l1 < 16
+                  → get_or even_idx k 0 ≡ l0 + 16 → get_or odd_idx k 0 ≡ l1 + 16
+                  → nat_at known.cast.result (p * 4 + c) ≡ box3d_row_voxel src r00 r01 r10 r11 bx p c =
+        λ k l0 l1 hk hl0 hl1 hkb hb0 hb1 hei hoi.
+            let sub0 : l0 + 16 - length known.add-s0.result ≡ l0 = omega only known.add-s0.range-length in
+            let sub1 : l1 + 16 - length known.add-s0.result ≡ l1 = omega only known.add-s0.range-length in
+            let he0 = ap (λ xs. get_or xs k 0) known.even.is
+                      ∙ get_or-map-lt pick_lane even_idx k 0 0 hkb
+                      ∙ ap pick_lane hei
+                      ∙ get_or-append_right known.add-s0.result known.add-s1.result 0 (l0 + 16) (omega only known.add-s0.range-length)
+                      ∙ ap (λ d. get_or known.add-s1.result d 0) sub0 in
+            let ho0 = ap (λ xs. get_or xs k 0) known.odd.is
+                      ∙ get_or-map-lt pick_lane odd_idx k 0 0 hkb
+                      ∙ ap pick_lane hoi
+                      ∙ get_or-append_right known.add-s0.result known.add-s1.result 0 (l1 + 16) (omega only known.add-s0.range-length)
+                      ∙ ap (λ d. get_or known.add-s1.result d 0) sub1 in
+            let p0 = s1_at l0 hb0 in
+            let p1 = s1_at l1 hb1 in
+            let ev_eq = he0 ∙ p0.0 ∙ grind_qf only hl0 in
+            let od_eq = ho0 ∙ p1.0 ∙ grind_qf only hl1 in
+            finish k hk ev_eq (omega (he0, p0.1)) od_eq (omega (ho0, p1.1)) in
+    let pc : (p ≡ 0) ⊎ (p ≡ 1) ⊎ (p ≡ 2) ⊎ (p ≡ 3) = omega in
+    let cc : (c ≡ 0) ⊎ (c ≡ 1) ⊎ (c ≡ 2) ⊎ (c ≡ 3) = omega in
+    elim pc [
+      inl p0 ↦ elim cc [
+        inl c0 ↦ shuf_lo 0 0 4 omega omega omega omega omega omega refl refl
+      | inr (inl c1) ↦ shuf_lo 1 1 5 omega omega omega omega omega omega refl refl
+      | inr (inr (inl c2)) ↦ shuf_lo 2 2 6 omega omega omega omega omega omega refl refl
+      | inr (inr (inr c3)) ↦ shuf_lo 3 3 7 omega omega omega omega omega omega refl refl
+      ]
+    | inr (inl p1) ↦ elim cc [
+        inl c0 ↦ shuf_lo 4 8 12 omega omega omega omega omega omega refl refl
+      | inr (inl c1) ↦ shuf_lo 5 9 13 omega omega omega omega omega omega refl refl
+      | inr (inr (inl c2)) ↦ shuf_lo 6 10 14 omega omega omega omega omega omega refl refl
+      | inr (inr (inr c3)) ↦ shuf_lo 7 11 15 omega omega omega omega omega omega refl refl
+      ]
+    | inr (inr (inl p2)) ↦ elim cc [
+        inl c0 ↦ shuf_hi 8 0 4 omega omega omega omega omega omega refl refl
+      | inr (inl c1) ↦ shuf_hi 9 1 5 omega omega omega omega omega omega refl refl
+      | inr (inr (inl c2)) ↦ shuf_hi 10 2 6 omega omega omega omega omega omega refl refl
+      | inr (inr (inr c3)) ↦ shuf_hi 11 3 7 omega omega omega omega omega omega refl refl
+      ]
+    | inr (inr (inr p3)) ↦ elim cc [
+        inl c0 ↦ shuf_hi 12 8 12 omega omega omega omega omega omega refl refl
+      | inr (inl c1) ↦ shuf_hi 13 9 13 omega omega omega omega omega omega refl refl
+      | inr (inr (inl c2)) ↦ shuf_hi 14 10 14 omega omega omega omega omega omega refl refl
+      | inr (inr (inr c3)) ↦ shuf_hi 15 11 15 omega omega omega omega omega omega refl refl
+      ]
+    ]
+
+pub downsample_3d_opt-overflow_mul-z0-2 {𝓁} : downsample_3d_opt-overflow_mul-z0-2-goal {𝓁}
+downsample_3d_opt-overflow_mul-z0-2 known =
+    let h1 : known.args.sw * known.args.sh ≤ 4096 * 4096 =
+        let a : known.args.sw * known.args.sh ≤ 4096 * known.args.sh = mul-le-mul_right known.args.sh omega in omega in
+    let h2 : (known.loop_z.z * 2) * known.slice.result ≤ 8192 * (4096 * 4096 * 4) =
+        let a : (known.loop_z.z * 2) * known.slice.result ≤ 8192 * known.slice.result = mul-le-mul_right known.slice.result omega in omega in
+    omega (h1, h2, known.slice.is, known.wide_words.address_space)
+
+pub downsample_3d_opt-overflow_add-r10 {𝓁} : downsample_3d_opt-overflow_add-r10-goal {𝓁}
+downsample_3d_opt-overflow_add-r10 known =
+    let h1 : known.args.sw * known.args.sh ≤ 4096 * 4096 =
+        let a : known.args.sw * known.args.sh ≤ 4096 * known.args.sh = mul-le-mul_right known.args.sh omega in omega in
+    let h2 : (known.loop_z.z * 2 + 1) * known.slice.result ≤ 8192 * (4096 * 4096 * 4) =
+        let a : (known.loop_z.z * 2 + 1) * known.slice.result ≤ 8192 * known.slice.result = mul-le-mul_right known.slice.result omega in omega in
+    let h3 : (known.loop_y.y * 2) * known.row.result ≤ 8192 * (4096 * 4) =
+        let a : (known.loop_y.y * 2) * known.row.result ≤ 8192 * known.row.result = mul-le-mul_right known.row.result omega in omega in
+    omega (h1, h2, h3, known.z1.is, known.slice.is, known.row.is, known.wide_words.address_space)
+
+pub downsample_3d_opt-overflow_add-r11-2 {𝓁} : downsample_3d_opt-overflow_add-r11-2-goal {𝓁}
+downsample_3d_opt-overflow_add-r11-2 known =
+    let h1 : known.args.sw * known.args.sh ≤ 4096 * 4096 =
+        let a : known.args.sw * known.args.sh ≤ 4096 * known.args.sh = mul-le-mul_right known.args.sh omega in omega in
+    let h2 : (known.loop_z.z * 2 + 1) * known.slice.result ≤ 8192 * (4096 * 4096 * 4) =
+        let a : (known.loop_z.z * 2 + 1) * known.slice.result ≤ 8192 * known.slice.result = mul-le-mul_right known.slice.result omega in omega in
+    let h3 : (known.loop_y.y * 2 + 1) * known.row.result ≤ 8192 * (4096 * 4) =
+        let a : (known.loop_y.y * 2 + 1) * known.row.result ≤ 8192 * known.row.result = mul-le-mul_right known.row.result omega in omega in
+    omega (h1, h2, h3, known.z1.is, known.slice.is, known.row.is, known.wide_words.address_space)
+
+pub downsample_3d_opt-box3d_4px_simd-v-requires {𝓁} : downsample_3d_opt-box3d_4px_simd-v-requires-goal {𝓁}
+downsample_3d_opt-box3d_4px_simd-v-requires known =
+    let sw = known.args.sw in
+    let sh = known.args.sh in
+    let sd = known.args.sd in
+    let x = known.loop_x4.x in
+    let y = known.loop_y.y in
+    let z = known.loop_z.z in
+    let bmax = box3d_src_max_lt sw sh sd (x + 3) y z omega omega omega in
+    let hx31 : x * 8 + 31 ≡ ((x + 3) * 2 + 1) * 4 + 3 = omega in
+    let eq_max =
+        ap (λ t. (z * 2 + 1) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4) + t) hx31
+        ∙ box3d_row_idx_eq sw sh (z * 2 + 1) (y * 2 + 1) ((x + 3) * 2 + 1) 3 in
+    let hmono_z : (z * 2) * (sw * sh * 4) ≤ (z * 2 + 1) * (sw * sh * 4) =
+        mul-le-mul_right (sw * sh * 4) omega in
+    let hmono_y : (y * 2) * (sw * 4) ≤ (y * 2 + 1) * (sw * 4) =
+        mul-le-mul_right (sw * 4) omega in
+    grind (bmax, eq_max, hmono_z, hmono_y, known.r00.is, known.r01.is, known.r10.is, known.r11.is,
+           known.z0.is, known.z1.is, known.row.is, known.slice.is, known.requires)
+
+pub downsample_3d_opt-store_u8x16-requires {𝓁} : downsample_3d_opt-store_u8x16-requires-goal {𝓁}
+downsample_3d_opt-store_u8x16-requires known =
+    let b = box3d_out_lt known.dw.result known.dh.result known.dd.result
+                (known.loop_x4.x + 3) known.loop_y.y known.loop_z.z 3 omega omega omega omega in
+    grind (b, known.out_row.is, known.loop_x4.invariant.1, known.requires)
+
+pub downsample_3d_opt-loop_x4-preserved {𝓁} : downsample_3d_opt-loop_x4-preserved-goal {𝓁}
+downsample_3d_opt-loop_x4-preserved known =
+    let dw = known.dw.result in
+    let dh = known.dh.result in
+    let sw = known.args.sw in
+    let sh = known.args.sh in
+    let x = known.loop_x4.x in
+    let y = known.loop_y.y in
+    let z = known.loop_z.z in
+    let off = known.out_row.result + x * 4 in
+    let out_base_eq : (p c : ℕ) → off + (p * 4 + c) ≡ box3d_out_idx dw dh (x + p) y z c =
+        λ p c. omega (known.out_row.is) in
+    let out_oob_z : (zz yy xx cc : ℕ) → zz < z → yy < dh → xx < dw → cc < 4
+                    → box3d_out_idx dw dh xx yy zz cc < off =
+        λ zz yy xx cc hz hy hx hc.
+            let h1 : zz * dh + yy < z * dh + y =
+                let m : (zz + 1) * dh ≤ z * dh = mul-le-mul_right dh omega in omega in
+            let h2 : (zz * dh + yy) * dw + xx < (z * dh + y) * dw =
+                let m : (zz * dh + yy + 1) * dw ≤ (z * dh + y) * dw = mul-le-mul_right dw omega in omega in
+            omega (h2, known.out_row.is) in
+    let out_oob_y : (yy xx cc : ℕ) → yy < y → xx < dw → cc < 4
+                    → box3d_out_idx dw dh xx yy z cc < off =
+        λ yy xx cc hy hx hc.
+            let h2 : (z * dh + yy) * dw + xx < (z * dh + y) * dw =
+                let m : (z * dh + yy + 1) * dw ≤ (z * dh + y) * dw = mul-le-mul_right dw omega in omega in
+            omega (h2, known.out_row.is) in
+    ( omega
+    , known.store_u8x16.ensures.len ∙ known.loop_x4.invariant.1
+    , λ zz yy xx cc hz hy hx hc.
+        known.store_u8x16.ensures.before (box3d_out_idx dw dh xx yy zz cc) (out_oob_z zz yy xx cc hz hy hx hc)
+        ∙ known.loop_x4.invariant.2 zz yy xx cc hz hy hx hc
+    , λ yy xx cc hy hx hc.
+        known.store_u8x16.ensures.before (box3d_out_idx dw dh xx yy z cc) (out_oob_y yy xx cc hy hx hc)
+        ∙ known.loop_x4.invariant.3 yy xx cc hy hx hc
+    , λ xx cc hx hc.
+        let split : (xx < x) ⊎ (x ≤ xx) = omega in
+        elim split [
+          inl prev ↦
+            let hlt : box3d_out_idx dw dh xx y z cc < off = omega (prev, hc, known.out_row.is) in
+            known.store_u8x16.ensures.before (box3d_out_idx dw dh xx y z cc) hlt
+            ∙ known.loop_x4.invariant.4 xx cc prev hc
+        | inr cur ↦
+            let p = xx - x in
+            let hp : p < 4 = omega (cur, hx, known.x.is) in
+            let l = p * 4 + cc in
+            let hxp1 : xx ≡ x + p = omega in
+            let hxp2 : x + p ≡ xx = omega in
+            let idx_eq : box3d_out_idx dw dh xx y z cc ≡ off + l =
+                ap (λ t. box3d_out_idx dw dh t y z cc) hxp1 ∙ sym (out_base_eq p cc) in
+            let r_eq : box3d_row_voxel known.args.src.now known.r00.result known.r01.result known.r10.result known.r11.result (x * 8) p cc
+                       ≡ box3d_voxel known.args.src.now sw sh xx y z cc =
+                grind_qf only (known.r00.is, known.r01.is, known.r10.is, known.r11.is,
+                               known.z0.is, known.z1.is, known.row.is, known.slice.is)
+                ∙ box3d_row_eq_voxel known.args.src.now sw sh x y z p cc
+                ∙ ap (λ t. box3d_voxel known.args.src.now sw sh t y z cc) hxp2 in
+            ap (nat_at known.borrow-store_u8x16.new) idx_eq
+            ∙ known.store_u8x16.ensures.inside l omega
+            ∙ known.box3d_4px_simd-v.ensures.pixels p cc hp hc
+            ∙ r_eq
+        ]
+    )
+
+pub downsample_3d_opt-box3d_scalar_pixel-out-requires {𝓁} : downsample_3d_opt-box3d_scalar_pixel-out-requires-goal {𝓁}
+downsample_3d_opt-box3d_scalar_pixel-out-requires known =
+    let b = box3d_src_max_lt known.args.sw known.args.sh known.args.sd known.loop_xtail.x known.loop_y.y known.loop_z.z
+                omega omega omega in
+    grind (b, known.requires)
+
+pub downsample_3d_opt-box3d_scalar_pixel-out-2-requires {𝓁} : downsample_3d_opt-box3d_scalar_pixel-out-2-requires-goal {𝓁}
+downsample_3d_opt-box3d_scalar_pixel-out-2-requires known =
+    let b = box3d_src_max_lt known.args.sw known.args.sh known.args.sd known.loop_xtail.x known.loop_y.y known.loop_z.z
+                omega omega omega in
+    grind (b, known.requires)
+
+pub downsample_3d_opt-box3d_scalar_pixel-out-3-requires {𝓁} : downsample_3d_opt-box3d_scalar_pixel-out-3-requires-goal {𝓁}
+downsample_3d_opt-box3d_scalar_pixel-out-3-requires known =
+    let b = box3d_src_max_lt known.args.sw known.args.sh known.args.sd known.loop_xtail.x known.loop_y.y known.loop_z.z
+                omega omega omega in
+    grind (b, known.requires)
+
+pub downsample_3d_opt-box3d_scalar_pixel-out-4-requires {𝓁} : downsample_3d_opt-box3d_scalar_pixel-out-4-requires-goal {𝓁}
+downsample_3d_opt-box3d_scalar_pixel-out-4-requires known =
+    let b = box3d_src_max_lt known.args.sw known.args.sh known.args.sd known.loop_xtail.x known.loop_y.y known.loop_z.z
+                omega omega omega in
+    grind (b, known.requires)
+
+pub downsample_3d_opt-in_bounds-out {𝓁} : downsample_3d_opt-in_bounds-out-goal {𝓁}
+downsample_3d_opt-in_bounds-out known =
+    let b = box3d_out_lt known.dw.result known.dh.result known.dd.result known.loop_xtail.x known.loop_y.y known.loop_z.z 0
+                omega omega omega omega in
+    grind (b, known.o.is, known.out_row.is, known.loop_xtail.invariant.1, known.requires)
+
+pub downsample_3d_opt-in_bounds-out-2 {𝓁} : downsample_3d_opt-in_bounds-out-2-goal {𝓁}
+downsample_3d_opt-in_bounds-out-2 known =
+    let b = box3d_out_lt known.dw.result known.dh.result known.dd.result known.loop_xtail.x known.loop_y.y known.loop_z.z 1
+                omega omega omega omega in
+    grind (b, lengths, known.o.is, known.out_row.is, known.loop_xtail.invariant.1, known.requires)
+
+pub downsample_3d_opt-in_bounds-out-3 {𝓁} : downsample_3d_opt-in_bounds-out-3-goal {𝓁}
+downsample_3d_opt-in_bounds-out-3 known =
+    let b = box3d_out_lt known.dw.result known.dh.result known.dd.result known.loop_xtail.x known.loop_y.y known.loop_z.z 2
+                omega omega omega omega in
+    grind (b, lengths, known.o.is, known.out_row.is, known.loop_xtail.invariant.1, known.requires)
+
+pub downsample_3d_opt-in_bounds-out-4 {𝓁} : downsample_3d_opt-in_bounds-out-4-goal {𝓁}
+downsample_3d_opt-in_bounds-out-4 known =
+    let b = box3d_out_lt known.dw.result known.dh.result known.dd.result known.loop_xtail.x known.loop_y.y known.loop_z.z 3
+                omega omega omega omega in
+    grind (b, lengths, known.o.is, known.out_row.is, known.loop_xtail.invariant.1, known.requires)
+
+pub downsample_3d_opt-loop_xtail-preserved {𝓁} : downsample_3d_opt-loop_xtail-preserved-goal {𝓁}
+downsample_3d_opt-loop_xtail-preserved known =
+    let b3 = box3d_out_lt known.dw.result known.dh.result known.dd.result known.loop_xtail.x known.loop_y.y known.loop_z.z 3
+                 omega omega omega omega in
+    ( omega
+    , grind (lengths, known.loop_xtail.invariant)
+    , λ zz yy xx cc hz hy hx hc.
+        let ne : (c : ℕ) → c < 4 → box3d_out_idx known.dw.result known.dh.result xx yy zz cc ≡ known.o.result + c → ⊥ =
+            λ c hcb eq.
+                let inj = box3d_out_inj known.dw.result known.dh.result xx yy zz cc
+                              known.loop_xtail.x known.loop_y.y known.loop_z.z c hx hy hc omega omega hcb
+                              (grind (eq, known.o.is, known.out_row.is)) in
+                omega inj.0 in
+        grind (elements, lengths, b3, known.loop_xtail.invariant.2 zz yy xx cc hz hy hx hc,
+               ne 0 omega, ne 1 omega, ne 2 omega, ne 3 omega)
+    , λ yy xx cc hy hx hc.
+        let ne : (c : ℕ) → c < 4 → box3d_out_idx known.dw.result known.dh.result xx yy known.loop_z.z cc ≡ known.o.result + c → ⊥ =
+            λ c hcb eq.
+                let inj = box3d_out_inj known.dw.result known.dh.result xx yy known.loop_z.z cc
+                              known.loop_xtail.x known.loop_y.y known.loop_z.z c hx omega hc omega omega hcb
+                              (grind (eq, known.o.is, known.out_row.is)) in
+                omega inj.1 in
+        grind (elements, lengths, b3, known.loop_xtail.invariant.3 yy xx cc hy hx hc,
+               ne 0 omega, ne 1 omega, ne 2 omega, ne 3 omega)
+    , λ xx cc hx hc.
+        let split : (xx < known.loop_xtail.x) ⊎ (xx ≡ known.loop_xtail.x) = omega in
+        elim split [
+          inl prev ↦
+            let ne : (c : ℕ) → c < 4 → box3d_out_idx known.dw.result known.dh.result xx known.loop_y.y known.loop_z.z cc ≡ known.o.result + c → ⊥ =
+                λ c hcb eq.
+                    let inj = box3d_out_inj known.dw.result known.dh.result xx known.loop_y.y known.loop_z.z cc
+                                  known.loop_xtail.x known.loop_y.y known.loop_z.z c omega omega hc omega omega hcb
+                                  (grind (eq, known.o.is, known.out_row.is)) in
+                    omega inj.2 in
+            grind (elements, lengths, b3, known.loop_xtail.invariant.4 xx cc prev hc,
+                   ne 0 omega, ne 1 omega, ne 2 omega, ne 3 omega)
+        | inr cur ↦
+            let c_cases : (cc ≡ 0) ⊎ (cc ≡ 1) ⊎ (cc ≡ 2) ⊎ (cc ≡ 3) = omega in
+            grind (elements, lengths, b3, cur, c_cases,
+                   known.box3d_scalar_pixel-out.ensures,
+                   known.box3d_scalar_pixel-out-2.ensures,
+                   known.box3d_scalar_pixel-out-3.ensures,
+                   known.box3d_scalar_pixel-out-4.ensures,
+                   known.o.is, known.out_row.is)
+        ]
+    )
+
+-- ============================================================================
+-- Kernel 2: texel_step_simd & hdr_texel_err_opt & hdr_texel_err_idx_opt
+-- ============================================================================
+
+pub texel_step_simd-returns {𝓁} : texel_step_simd-returns-goal {𝓁}
+texel_step_simd-returns known =
+    let e0 = known.args.e0.now in
+    let e1 = known.args.e1.now in
+    let w = known.args.w in
+    let t = known.args.t.now in
+    let base = known.args.base in
+    let e0_lt = each_item_nat_lt 65536 e0 known.ranges.e0-items in
+    let e1_lt = each_item_nat_lt 65536 e1 known.ranges.e1-items in
+    let sq_lane : (c : ℕ) → c < 4
+                  → clane_f64 known.mul-2.result c
+                    ≡ chan_sq_err (nat_at e0 c) (nat_at e1 c) w (lane_f32 t (base + c)) =
+        λ c hc.
+            let hw_lane : lane_z known.splat-w_v.result c ≡ pos w =
+                z_splat_lane 4 (pos w) c known.splat-w_v.result known.splat-w_v.ensures.value hc in
+            let h6_lane : lane_z known.splat.result c ≡ pos 6 =
+                z_splat_lane 4 (pos 6) c known.splat.result known.splat.ensures.value hc in
+            let hmul =
+                simd_z_op (λ x y. wrap IntTy.i32 (x *ℤ y)) known.args.delta_v known.splat-w_v.result known.mul.result c
+                    known.mul.ensures.value omega omega
+                ∙ ap (λ a. wrap IntTy.i32 (a *ℤ lane_z known.splat-w_v.result c)) (known.requires.6 c hc)
+                ∙ ap (λ b. wrap IntTy.i32 ((pos (nat_at e1 c) -ℤ pos (nat_at e0 c)) *ℤ b)) hw_lane in
+            let hadd =
+                simd_z_op (λ x y. wrap IntTy.i32 (x +ℤ y)) known.args.base_v known.mul.result known.add.result c
+                    known.add.ensures.value omega omega
+                ∙ ap (λ a. wrap IntTy.i32 (a +ℤ lane_z known.mul.result c)) (known.requires.5 c hc)
+                ∙ ap (λ b. wrap IntTy.i32 (pos (nat_at e0 c * 64 + 32) +ℤ b)) hmul in
+            let hshr =
+                simd_z_op (λ x y. floor_div x (2 ^ modulo y 32)) known.add.result known.splat.result known.shr-iv.result c
+                    known.shr-iv.ensures.value omega omega
+                ∙ ap (λ a. floor_div a (2 ^ modulo (lane_z known.splat.result c) 32)) hadd
+                ∙ ap (λ b. floor_div (wrap IntTy.i32 (pos (nat_at e0 c * 64 + 32) +ℤ wrap IntTy.i32 ((pos (nat_at e1 c) -ℤ pos (nat_at e0 c)) *ℤ pos w))) (2 ^ modulo b 32)) h6_lane
+                ∙ astc_lerp_i32_exact (nat_at e0 c) (nat_at e1 c) w (e0_lt c omega) (e1_lt c omega) known.requires.2 in
+            let hvf : lane_f64 known.cast-vf.result c ≡ of_int binary64 (pos (astc_lerp (nat_at e0 c) (nat_at e1 c) w)) =
+                ap (λ xs. get_or xs c canonical_nan) known.cast-vf.ensures.value
+                ∙ get_or-map-lt (of_int binary64) known.shr-iv.result c (pos 0) canonical_nan omega
+                ∙ ap (of_int binary64) hshr in
+            let htf : lane_f64 known.cast-tf.result c ≡ rounded binary64 (lane_f32 t (base + c)) =
+                ap (λ xs. get_or xs c canonical_nan) known.cast-tf.ensures.value
+                ∙ get_or-map-lt (rounded binary64) known.load_f32x4.result c canonical_nan canonical_nan omega
+                ∙ ap (rounded binary64) (known.load_f32x4.ensures.value c hc) in
+            let hdiff : clane_f64 known.sub-diff.result c
+                        ≡ sub binary64 (of_int binary64 (pos (astc_lerp (nat_at e0 c) (nat_at e1 c) w)))
+                              (rounded binary64 (lane_f32 t (base + c))) =
+                simd_op64 (sub binary64) known.cast-vf.result known.cast-tf.result known.sub-diff.result c
+                    known.sub-diff.ensures.value omega omega
+                ∙ ap (λ a. sub binary64 a (lane_f64 known.cast-tf.result c)) hvf
+                ∙ ap (sub binary64 (of_int binary64 (pos (astc_lerp (nat_at e0 c) (nat_at e1 c) w)))) htf in
+            simd_mul64_cc known.sub-diff.result known.sub-diff.result known.mul-2.result c
+                known.mul-2.ensures.value omega omega
+            ∙ ap (λ d. mul binary64 d d) hdiff in
+    let q0 = elem_lane_f64 known.to_array-sq.result 0 0 known.element-sq.value refl known.element-sq.is
+             ∙ ap (λ xs. lane_f64 xs 0) known.to_array-sq.ensures.value in
+    let q1 = elem_lane_f64 known.to_array-sq.result 1 1 known.element-sq-2.value refl known.element-sq-2.is
+             ∙ ap (λ xs. lane_f64 xs 1) known.to_array-sq.ensures.value in
+    let q2 = elem_lane_f64 known.to_array-sq.result 2 2 known.element-sq-3.value refl known.element-sq-3.is
+             ∙ ap (λ xs. lane_f64 xs 2) known.to_array-sq.ensures.value in
+    let s2 : canonicalize known.add64-err-3.result
+             ≡ canonicalize (texel_step_err known.args.acc e0 e1 w t base 3) =
+        grind only
+            ( canon, q0, q1, q2, sq_lane 0 omega, sq_lane 1 omega, sq_lane 2 omega
+            , known.add64-err.ensures, known.add64-err-2.ensures, known.add64-err-3.ensures ) in
+    elim known.if-chans-eq4.branch [
+      inl way ↦
+        let q3 = elem_lane_f64 known.to_array-sq.result 3 3 way.element-sq-4.value refl way.element-sq-4.is
+                 ∙ ap (λ xs. lane_f64 xs 3) known.to_array-sq.ensures.value in
+        grind only
+            ( canon, s2, q3, sq_lane 3 omega, way.if-chans-eq4.is, way.err-is
+            , way.add64-err-then-chans-eq4.ensures )
+    | inr way ↦
+        grind only (canon, s2, way.if-chans-eq4.is, way.err-is)
+    ]
+
+pub hdr_texel_err_opt-returns-then-bound-err {𝓁} : hdr_texel_err_opt-returns-then-bound-err-goal {𝓁}
+hdr_texel_err_opt-returns-then-bound-err known =
+    let step = texel_err_from_step known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                   known.args.chans known.args.bound known.loop_t.err known.loop_t.i known.args.n omega in
+    let w_eq = get_elem_to_get_or known.args.eff.now known.loop_t.i known.element-eff.value known.element-eff.is in
+    let next_eq : canonicalize known.texel_step_simd-err.result
+                  ≡ canonicalize (texel_step_err known.loop_t.err known.args.e0.now known.args.e1.now
+                                     (nat_at known.args.eff.now known.loop_t.i) known.args.t.now
+                                     (known.loop_t.i * 4) known.args.chans) =
+        grind_qf only (w_eq, known.texel_step_simd-err.ensures) in
+    grind only (canon, step, next_eq, known.if-bound-err.is, known.loop_t.invariant.1)
+
+pub hdr_texel_err_opt-loop_t-preserved {𝓁} : hdr_texel_err_opt-loop_t-preserved-goal {𝓁}
+hdr_texel_err_opt-loop_t-preserved known =
+    let step = texel_err_from_step known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                   known.args.chans known.args.bound known.loop_t.err known.loop_t.i known.args.n omega in
+    let w_eq = get_elem_to_get_or known.args.eff.now known.loop_t.i known.element-eff.value known.element-eff.is in
+    let next = texel_step_err known.loop_t.err known.args.e0.now known.args.e1.now
+                   (nat_at known.args.eff.now known.loop_t.i) known.args.t.now
+                   (known.loop_t.i * 4) known.args.chans in
+    let next_eq : canonicalize known.texel_step_simd-err.result ≡ canonicalize next =
+        grind_qf only (w_eq, known.texel_step_simd-err.ensures) in
+    let le_eq : le known.args.bound next ≡ false =
+        sym (le_canon_r known.args.bound next)
+        ∙ ap (le known.args.bound) (sym next_eq)
+        ∙ le_canon_r known.args.bound known.texel_step_simd-err.result
+        ∙ known.if-bound-err.is in
+    let tail_eq = texel_err_from_canon known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                      known.args.chans known.args.bound known.texel_step_simd-err.result next
+                      (known.loop_t.i + 1) (known.args.n - (known.loop_t.i + 1)) next_eq in
+    let idx_rw : canonicalize (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.chans known.args.bound known.texel_step_simd-err.result
+                                  known.i.result (known.args.n - known.i.result))
+                 ≡ canonicalize (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.chans known.args.bound known.texel_step_simd-err.result
+                                  (known.loop_t.i + 1) (known.args.n - (known.loop_t.i + 1))) =
+        ap (λ j. canonicalize (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.chans known.args.bound known.texel_step_simd-err.result
+                                  j (known.args.n - j))) known.i.is in
+    let cond_rw : canonicalize (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                   known.args.chans known.args.bound next
+                                   (known.loop_t.i + 1) (known.args.n - (known.loop_t.i + 1)))
+                  ≡ canonicalize (cond (le known.args.bound next) next
+                                     (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                        known.args.chans known.args.bound next
+                                        (known.loop_t.i + 1) (known.args.n - (known.loop_t.i + 1)))) =
+        sym (ap (λ b. canonicalize (cond b next
+                                     (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                        known.args.chans known.args.bound next
+                                        (known.loop_t.i + 1) (known.args.n - (known.loop_t.i + 1))))) le_eq) in
+    ( omega
+    , idx_rw ∙ tail_eq ∙ cond_rw ∙ sym (ap canonicalize step) ∙ known.loop_t.invariant.1
+    )
+
+pub hdr_texel_err_idx_opt-returns-then-bound-err {𝓁} : hdr_texel_err_idx_opt-returns-then-bound-err-goal {𝓁}
+hdr_texel_err_idx_opt-returns-then-bound-err known =
+    let step = texel_err_idx_from_step known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                   known.args.idx.now known.args.chans known.args.bound known.loop_k.err known.loop_k.k known.len-m.result omega in
+    let ti = nat_at known.args.idx.now known.loop_k.k in
+    let idx_eq = get_elem_to_get_or known.args.idx.now known.loop_k.k known.element-idx.value known.element-idx.is in
+    let ti_eq : known.i.result ≡ ti = grind_qf only (known.i.is, idx_eq) in
+    let w_eq = get_elem_to_get_or known.args.eff.now known.i.result known.element-eff.value known.element-eff.is in
+    let next_eq : canonicalize known.texel_step_simd-err.result
+                  ≡ canonicalize (texel_step_err known.loop_k.err known.args.e0.now known.args.e1.now
+                                     (nat_at known.args.eff.now ti) known.args.t.now (ti * 4) known.args.chans) =
+        grind_qf only (ti_eq, w_eq, known.texel_step_simd-err.ensures) in
+    grind only (canon, step, next_eq, known.if-bound-err.is, known.loop_k.invariant.1)
+
+pub hdr_texel_err_idx_opt-loop_k-preserved {𝓁} : hdr_texel_err_idx_opt-loop_k-preserved-goal {𝓁}
+hdr_texel_err_idx_opt-loop_k-preserved known =
+    let step = texel_err_idx_from_step known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                   known.args.idx.now known.args.chans known.args.bound known.loop_k.err known.loop_k.k known.len-m.result omega in
+    let ti = nat_at known.args.idx.now known.loop_k.k in
+    let idx_eq = get_elem_to_get_or known.args.idx.now known.loop_k.k known.element-idx.value known.element-idx.is in
+    let ti_eq : known.i.result ≡ ti = grind_qf only (known.i.is, idx_eq) in
+    let w_eq = get_elem_to_get_or known.args.eff.now known.i.result known.element-eff.value known.element-eff.is in
+    let next = texel_step_err known.loop_k.err known.args.e0.now known.args.e1.now
+                   (nat_at known.args.eff.now ti) known.args.t.now (ti * 4) known.args.chans in
+    let next_eq : canonicalize known.texel_step_simd-err.result ≡ canonicalize next =
+        grind_qf only (ti_eq, w_eq, known.texel_step_simd-err.ensures) in
+    let le_eq : le known.args.bound next ≡ false =
+        sym (le_canon_r known.args.bound next)
+        ∙ ap (le known.args.bound) (sym next_eq)
+        ∙ le_canon_r known.args.bound known.texel_step_simd-err.result
+        ∙ known.if-bound-err.is in
+    let tail_eq = texel_err_idx_from_canon known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                      known.args.idx.now known.args.chans known.args.bound known.texel_step_simd-err.result next
+                      (known.loop_k.k + 1) (known.len-m.result - (known.loop_k.k + 1)) next_eq in
+    let idx_rw : canonicalize (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.idx.now known.args.chans known.args.bound known.texel_step_simd-err.result
+                                  known.k.result (known.len-m.result - known.k.result))
+                 ≡ canonicalize (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.idx.now known.args.chans known.args.bound known.texel_step_simd-err.result
+                                  (known.loop_k.k + 1) (known.len-m.result - (known.loop_k.k + 1))) =
+        ap (λ j. canonicalize (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.idx.now known.args.chans known.args.bound known.texel_step_simd-err.result
+                                  j (known.len-m.result - j))) known.k.is in
+    let cond_rw : canonicalize (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                   known.args.idx.now known.args.chans known.args.bound next
+                                   (known.loop_k.k + 1) (known.len-m.result - (known.loop_k.k + 1)))
+                  ≡ canonicalize (cond (le known.args.bound next) next
+                                     (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                        known.args.idx.now known.args.chans known.args.bound next
+                                        (known.loop_k.k + 1) (known.len-m.result - (known.loop_k.k + 1)))) =
+        sym (ap (λ b. canonicalize (cond b next
+                                     (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                        known.args.idx.now known.args.chans known.args.bound next
+                                        (known.loop_k.k + 1) (known.len-m.result - (known.loop_k.k + 1))))) le_eq) in
+    ( omega
+    , idx_rw ∙ tail_eq ∙ cond_rw ∙ sym (ap canonicalize step) ∙ known.loop_k.invariant.1
+    )
+
+-- ============================================================================
+-- Kernel 3: hdr_endpoint_err_opt
+-- ============================================================================
+
+pub hdr_endpoint_err_opt-returns {𝓁} : hdr_endpoint_err_opt-returns-goal {𝓁}
+hdr_endpoint_err_opt-returns known =
+    let e0 = known.args.e0.now in
+    let e1 = known.args.e1.now in
+    let t0 = known.args.t0.now in
+    let t1 = known.args.t1.now in
+    let e00 = get_elem_to_get_or e0 0 known.element-e0.value known.element-e0.is in
+    let e01 = get_elem_to_get_or e0 1 known.element-e0-2.value known.element-e0-2.is in
+    let e02 = get_elem_to_get_or e0 2 known.element-e0-3.value known.element-e0-3.is in
+    let e03 = get_elem_to_get_or e0 3 known.element-e0-4.value known.element-e0-4.is in
+    let e10 = get_elem_to_get_or e1 0 known.element-e1.value known.element-e1.is in
+    let e11 = get_elem_to_get_or e1 1 known.element-e1-2.value known.element-e1-2.is in
+    let e12 = get_elem_to_get_or e1 2 known.element-e1-3.value known.element-e1-3.is in
+    let e13 = get_elem_to_get_or e1 3 known.element-e1-4.value known.element-e1-4.is in
+    let lane_ep : (c : ℕ) → c < 4
+                  → lane_f64 known.from_array-e0_v.result c ≡ of_int binary64 (pos (nat_at e0 c))
+                  → lane_f64 known.from_array-e1_v.result c ≡ of_int binary64 (pos (nat_at e1 c))
+                  → clane_f64 known.add.result c
+                    ≡ ep_chan_err (nat_at e0 c) (nat_at e1 c) (lane_f64 t0 c) (lane_f64 t1 c) =
+        λ c hc he0 he1.
+            let zc : 0 + c ≡ c = omega in
+            let ht0 = known.load_f64x4-t0_v.ensures.value c hc ∙ ap (lane_f64 t0) zc in
+            let ht1 = known.load_f64x4-t1_v.ensures.value c hc ∙ ap (lane_f64 t1) zc in
+            let hda = simd_op64 (sub binary64) known.from_array-e0_v.result known.load_f64x4-t0_v.result known.sub-da.result c
+                          known.sub-da.ensures.value omega omega
+                      ∙ ap (λ a. sub binary64 a (lane_f64 known.load_f64x4-t0_v.result c)) he0
+                      ∙ ap (sub binary64 (of_int binary64 (pos (nat_at e0 c)))) ht0 in
+            let hdb = simd_op64 (sub binary64) known.from_array-e1_v.result known.load_f64x4-t1_v.result known.sub-db.result c
+                          known.sub-db.ensures.value omega omega
+                      ∙ ap (λ a. sub binary64 a (lane_f64 known.load_f64x4-t1_v.result c)) he1
+                      ∙ ap (sub binary64 (of_int binary64 (pos (nat_at e1 c)))) ht1 in
+            let hm0 = simd_mul64_cc known.sub-da.result known.sub-da.result known.mul.result c
+                          known.mul.ensures.value omega omega
+                      ∙ ap (λ d. mul binary64 d d) hda in
+            let hm1 = simd_mul64_cc known.sub-db.result known.sub-db.result known.mul-2.result c
+                          known.mul-2.ensures.value omega omega
+                      ∙ ap (λ d. mul binary64 d d) hdb in
+            simd_add64_cc known.mul.result known.mul-2.result known.add.result c
+                known.add.ensures.value omega omega
+            ∙ ap (λ a. add binary64 a (clane_f64 known.mul-2.result c)) hm0
+            ∙ ap (add binary64 (mul binary64 (sub binary64 (of_int binary64 (pos (nat_at e0 c))) (lane_f64 t0 c))
+                                             (sub binary64 (of_int binary64 (pos (nat_at e0 c))) (lane_f64 t0 c)))) hm1 in
+    let ep0 = lane_ep 0 omega (grind only (known.from_array-e0_v.ensures.value, e00)) (grind only (known.from_array-e1_v.ensures.value, e10)) in
+    let ep1 = lane_ep 1 omega (grind only (known.from_array-e0_v.ensures.value, e01)) (grind only (known.from_array-e1_v.ensures.value, e11)) in
+    let ep2 = lane_ep 2 omega (grind only (known.from_array-e0_v.ensures.value, e02)) (grind only (known.from_array-e1_v.ensures.value, e12)) in
+    let ep3 = lane_ep 3 omega (grind only (known.from_array-e0_v.ensures.value, e03)) (grind only (known.from_array-e1_v.ensures.value, e13)) in
+    let q0 = elem_lane_f64 known.to_array-sq.result 0 0 known.element-sq.value refl known.element-sq.is
+             ∙ ap (λ xs. lane_f64 xs 0) known.to_array-sq.ensures.value in
+    let q1 = elem_lane_f64 known.to_array-sq.result 1 1 known.element-sq-2.value refl known.element-sq-2.is
+             ∙ ap (λ xs. lane_f64 xs 1) known.to_array-sq.ensures.value in
+    let q2 = elem_lane_f64 known.to_array-sq.result 2 2 known.element-sq-3.value refl known.element-sq-3.is
+             ∙ ap (λ xs. lane_f64 xs 2) known.to_array-sq.ensures.value in
+    let s2 : canonicalize known.add64-e-3.result ≡ canonicalize (endpoint_err_spec e0 e1 t0 t1 3) =
+        grind only
+            ( canon, q0, q1, q2, ep0, ep1, ep2
+            , known.add64-e.ensures, known.add64-e-2.ensures, known.add64-e-3.ensures ) in
+    elim known.if-chans-eq4.branch [
+      inl way ↦
+        let q3 = elem_lane_f64 known.to_array-sq.result 3 3 way.element-sq-4.value refl way.element-sq-4.is
+                 ∙ ap (λ xs. lane_f64 xs 3) known.to_array-sq.ensures.value in
+        grind only
+            ( canon, s2, q3, ep3, way.if-chans-eq4.is, way.e-is
+            , way.add64-e-then-chans-eq4.ensures )
+    | inr way ↦
+        grind only (canon, s2, way.if-chans-eq4.is, way.e-is)
+    ]
+
+-- ============================================================================
+-- Kernel 4: build_step_luts
+-- ============================================================================
+
+pub build_step_luts-cast-up_lut {𝓁} : build_step_luts-cast-up_lut-goal {𝓁}
+build_step_luts-cast-up_lut known =
+    let hrow = each_item_nat_lt 256 known.args.row.now known.ranges.row-items in
+    let rng = step_up_from_range known.args.row.now known.xb.result (suc known.xb.result) (255 - known.xb.result) hrow in
+    grind only (rng, known.step_level_base-u.ensures.value, known.if-u-eq65535.is)
+
+pub build_step_luts-cast-dn_lut {𝓁} : build_step_luts-cast-dn_lut-goal {𝓁}
+build_step_luts-cast-dn_lut known =
+    let rng = step_dn_count_range known.args.row.now known.xb.result known.xb.result omega in
+    grind only (rng, known.step_level_base-d.ensures.value, known.if-d-eq65535.is)
+
+pub build_step_luts-loop_x-preserved {𝓁} : build_step_luts-loop_x-preserved-goal {𝓁}
+build_step_luts-loop_x-preserved known =
+    let hrow = each_item_nat_lt 256 known.args.row.now known.ranges.row-items in
+    let rng_u = step_up_from_range known.args.row.now known.xb.result (suc known.xb.result) (255 - known.xb.result) hrow in
+    let rng_d = step_dn_count_range known.args.row.now known.xb.result known.xb.result omega in
+    ( omega
+    , grind (lengths, known.loop_x.invariant)
+    , grind (lengths, known.loop_x.invariant)
+    , λ k up hk.
+        let split : (k < known.loop_x.x) ⊎ (k ≡ known.loop_x.x) = omega in
+        elim split [
+          inl prev ↦
+            grind (elements, lengths, prev, known.loop_x.invariant.1, known.loop_x.invariant.2,
+                   known.loop_x.invariant.3 k up prev, known.requires)
+        | inr cur ↦
+            let up_z : (up ≡ 0) ⊎ (¬ (up ≡ 0)) = omega in
+            elim up_z [
+              inl z ↦
+                elim known.if-d-eq65535.branch [
+                  inl w ↦
+                    grind (elements, lengths, cur, z, known.xb.is, w.if-d-eq65535.is, w.value-is,
+                           known.step_level_base-d.ensures.value, known.loop_x.invariant.2, known.requires)
+                | inr w ↦
+                    grind (elements, lengths, cur, z, rng_d, known.xb.is, w.if-d-eq65535.is, w.value-is,
+                           known.step_level_base-d.ensures.value, known.loop_x.invariant.2, known.requires)
+                ]
+            | inr nz ↦
+                elim known.if-u-eq65535.branch [
+                  inl w ↦
+                    grind (elements, lengths, cur, nz, known.xb.is, w.if-u-eq65535.is, w.value-is,
+                           known.step_level_base-u.ensures.value, known.loop_x.invariant.1, known.requires)
+                | inr w ↦
+                    grind (elements, lengths, cur, nz, rng_u, known.xb.is, w.if-u-eq65535.is, w.value-is,
+                           known.step_level_base-u.ensures.value, known.loop_x.invariant.1, known.requires)
+                ]
+            ]
+        ]
+    )

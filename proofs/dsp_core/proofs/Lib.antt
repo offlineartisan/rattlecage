@@ -1177,6 +1177,52 @@ store_u64x4-returns-clause-after known k hge =
     slice_store_after 4 0 known.args.s.old known.args.s.new known.args.v known.args.off k
       known.requires known.ranges.v-length hsnew hge
 
+pub load_u8x16-returns {𝓁} : needs.load_u8x16-returns-goal {𝓁}
+load_u8x16-returns known l lt =
+    slice_load_lane 16 0 known.args.s.now known.from_array.result known.args.off l
+      (known.from_array.ensures.value ∙ known.copy_chunk_at.ensures.value) lt
+
+pub store_u8x16-returns-clause-len {𝓁} : needs.store_u8x16-returns-clause-len-goal {𝓁}
+store_u8x16-returns-clause-len known =
+    let hlen : length known.chunk_at_mut.result.new ≡ 16 =
+        ap length (known.end-value ∙ known.to_array-chunk_at_mut.ensures.value) ∙ known.ranges.v-length in
+    let hsnew : known.args.s.new ≡ take known.args.off known.args.s.old ++ known.args.v ++ drop (known.args.off + 16) known.args.s.old =
+        grind_qf (known.chunk_at_mut.ensures.after hlen) in
+    slice_store_len 16 known.args.s.old known.args.s.new known.args.v known.args.off
+      known.requires known.ranges.v-length hsnew
+
+pub store_u8x16-returns-clause-inside {𝓁} : needs.store_u8x16-returns-clause-inside-goal {𝓁}
+store_u8x16-returns-clause-inside known l lt =
+    let hlen : length known.chunk_at_mut.result.new ≡ 16 =
+        ap length (known.end-value ∙ known.to_array-chunk_at_mut.ensures.value) ∙ known.ranges.v-length in
+    let hsnew : known.args.s.new ≡ take known.args.off known.args.s.old ++ known.args.v ++ drop (known.args.off + 16) known.args.s.old =
+        grind_qf (known.chunk_at_mut.ensures.after hlen) in
+    slice_store_inside 16 0 known.args.s.old known.args.s.new known.args.v known.args.off l
+      known.requires known.ranges.v-length hsnew lt
+
+pub store_u8x16-returns-clause-before {𝓁} : needs.store_u8x16-returns-clause-before-goal {𝓁}
+store_u8x16-returns-clause-before known k hlt =
+    let hlen : length known.chunk_at_mut.result.new ≡ 16 =
+        ap length (known.end-value ∙ known.to_array-chunk_at_mut.ensures.value) ∙ known.ranges.v-length in
+    let hsnew : known.args.s.new ≡ take known.args.off known.args.s.old ++ known.args.v ++ drop (known.args.off + 16) known.args.s.old =
+        grind_qf (known.chunk_at_mut.ensures.after hlen) in
+    slice_store_before 16 0 known.args.s.old known.args.s.new known.args.v known.args.off k
+      known.requires known.ranges.v-length hsnew hlt
+
+pub store_u8x16-returns-clause-after {𝓁} : needs.store_u8x16-returns-clause-after-goal {𝓁}
+store_u8x16-returns-clause-after known k hge =
+    let hlen : length known.chunk_at_mut.result.new ≡ 16 =
+        ap length (known.end-value ∙ known.to_array-chunk_at_mut.ensures.value) ∙ known.ranges.v-length in
+    let hsnew : known.args.s.new ≡ take known.args.off known.args.s.old ++ known.args.v ++ drop (known.args.off + 16) known.args.s.old =
+        grind_qf (known.chunk_at_mut.ensures.after hlen) in
+    slice_store_after 16 0 known.args.s.old known.args.s.new known.args.v known.args.off k
+      known.requires known.ranges.v-length hsnew hge
+
+pub load_f32x4-returns {𝓁} : needs.load_f32x4-returns-goal {𝓁}
+load_f32x4-returns known l lt =
+    slice_load_lane 4 canonical_nan known.args.s.now known.from_array.result known.args.off l
+      (known.from_array.ensures.value ∙ known.copy_chunk_at.ensures.value) lt
+
 -- ============================================================================
 -- Total binary64 sqrt & fused 4D dot product proofs
 -- ============================================================================

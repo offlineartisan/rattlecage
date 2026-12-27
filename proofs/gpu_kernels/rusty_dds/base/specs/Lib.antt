@@ -1,0 +1,134 @@
+-- SPDX-License-Identifier: MIT
+-- Specifications for `rusty_dds_base`, re-exporting shared grid-index, lane,
+-- and 6-bit integer lerp specs from `@rattle_dsp_proofs//dsp_core`.
+
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+pub from Rattle.dsp_core.specs.BlockQuant use lerp6_nat as astc_lerp
+pub from Rattle.dsp_core.specs.GridIndex use box3d_out_idx, box3d_src_idx
+pub from Rattle.dsp_core.specs.Lanes use clane_f32, clane_f64, lane_f32, lane_f64, lane_z, zero64
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Compare use le
+from RattleIeee.Convert use of_int, rounded
+from RattleIeee.Float use Float, binary64, canonicalize
+from RattleIntegers.Integer use pos
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List
+
+-- ============================================================================
+-- Shared integer element access (exact ℕ projection)
+-- ============================================================================
+
+abbrev pub nat_at : List ℕ → ℕ → ℕ
+nat_at xs i = get_or xs i 0
+
+-- ============================================================================
+-- Kernel 1: 3D Volume 2x2x2 RGBA8 Box Filter (Regime A, exact integer)
+-- ============================================================================
+
+abbrev pub box3d_sum : List ℕ → (sw sh x y z c : ℕ) → ℕ
+box3d_sum src sw sh x y z c =
+    nat_at src (box3d_src_idx sw sh x y z 0 0 0 c)
+    + nat_at src (box3d_src_idx sw sh x y z 1 0 0 c)
+    + nat_at src (box3d_src_idx sw sh x y z 0 1 0 c)
+    + nat_at src (box3d_src_idx sw sh x y z 1 1 0 c)
+    + nat_at src (box3d_src_idx sw sh x y z 0 0 1 c)
+    + nat_at src (box3d_src_idx sw sh x y z 1 0 1 c)
+    + nat_at src (box3d_src_idx sw sh x y z 0 1 1 c)
+    + nat_at src (box3d_src_idx sw sh x y z 1 1 1 c)
+
+abbrev pub box3d_voxel : List ℕ → (sw sh x y z c : ℕ) → ℕ
+box3d_voxel src sw sh x y z c = (box3d_sum src sw sh x y z c + 4) / 8
+
+-- ============================================================================
+-- Kernel 2: ASTC HDR Exact Texel Error (Regime A lerp + Regime B 0-ULP f64)
+-- ============================================================================
+
+abbrev pub chan_sq_err : (e0 e1 w : ℕ) (t_val : Float) → Float
+chan_sq_err e0 e1 w t_val =
+    let vf = of_int binary64 (pos (astc_lerp e0 e1 w)) in
+    let tf = rounded binary64 t_val in
+    let d = sub binary64 vf tf in
+    mul binary64 d d
+
+abbrev pub texel_step_err : (acc : Float) (e0 e1 : List ℕ) (w : ℕ) (t : List Float) (base chans : ℕ) → Float
+texel_step_err acc e0 e1 w t base chans =
+    let a0 = add binary64 acc (chan_sq_err (nat_at e0 0) (nat_at e1 0) w (lane_f32 t base)) in
+    let a1 = add binary64 a0 (chan_sq_err (nat_at e0 1) (nat_at e1 1) w (lane_f32 t (base + 1))) in
+    let a2 = add binary64 a1 (chan_sq_err (nat_at e0 2) (nat_at e1 2) w (lane_f32 t (base + 2))) in
+    cond (eqb chans 4)
+        (add binary64 a2 (chan_sq_err (nat_at e0 3) (nat_at e1 3) w (lane_f32 t (base + 3))))
+        a2
+
+-- Remaining-steps walk starting at index `i` with `rem` texels left.
+abbrev pub texel_err_from :
+    (e0 e1 eff : List ℕ) (t : List Float) (chans : ℕ) (bound acc : Float) (i rem : ℕ) → Float
+texel_err_from _ _ _ _ _ _ acc _ zero = acc
+texel_err_from e0 e1 eff t chans bound acc i (suc rem) =
+    let next = texel_step_err acc e0 e1 (nat_at eff i) t (i * 4) chans in
+    cond (le bound next) next (texel_err_from e0 e1 eff t chans bound next (suc i) rem)
+
+abbrev pub texel_err_spec :
+    (e0 e1 eff : List ℕ) (t : List Float) (n chans : ℕ) (bound : Float) → Float
+texel_err_spec e0 e1 eff t n chans bound =
+    texel_err_from e0 e1 eff t chans bound zero64 0 n
+
+-- Indexed-partition walk starting at `k` with `rem` entries left in `idx`.
+abbrev pub texel_err_idx_from :
+    (e0 e1 eff : List ℕ) (t : List Float) (idx : List ℕ) (chans : ℕ) (bound acc : Float) (k rem : ℕ) → Float
+texel_err_idx_from _ _ _ _ _ _ _ acc _ zero = acc
+texel_err_idx_from e0 e1 eff t idx chans bound acc k (suc rem) =
+    let ti = nat_at idx k in
+    let next = texel_step_err acc e0 e1 (nat_at eff ti) t (ti * 4) chans in
+    cond (le bound next) next (texel_err_idx_from e0 e1 eff t idx chans bound next (suc k) rem)
+
+abbrev pub texel_err_idx_spec :
+    (e0 e1 eff : List ℕ) (t : List Float) (idx : List ℕ) (chans : ℕ) (bound : Float) → Float
+texel_err_idx_spec e0 e1 eff t idx chans bound =
+    texel_err_idx_from e0 e1 eff t idx chans bound zero64 0 (length idx)
+
+-- ============================================================================
+-- Kernel 3: ASTC HDR Endpoint Distance (Regime B 0-ULP f64)
+-- ============================================================================
+
+abbrev pub ep_chan_err : (e0 e1 : ℕ) (t0 t1 : Float) → Float
+ep_chan_err e0 e1 t0 t1 =
+    let a = sub binary64 (of_int binary64 (pos e0)) t0 in
+    let b = sub binary64 (of_int binary64 (pos e1)) t1 in
+    add binary64 (mul binary64 a a) (mul binary64 b b)
+
+abbrev pub endpoint_err_spec : (e0 e1 : List ℕ) (t0 t1 : List Float) (chans : ℕ) → Float
+endpoint_err_spec e0 e1 t0 t1 chans =
+    let a0 = add binary64 zero64 (ep_chan_err (nat_at e0 0) (nat_at e1 0) (lane_f64 t0 0) (lane_f64 t1 0)) in
+    let a1 = add binary64 a0 (ep_chan_err (nat_at e0 1) (nat_at e1 1) (lane_f64 t0 1) (lane_f64 t1 1)) in
+    let a2 = add binary64 a1 (ep_chan_err (nat_at e0 2) (nat_at e1 2) (lane_f64 t0 2) (lane_f64 t1 2)) in
+    cond (eqb chans 4)
+        (add binary64 a2 (ep_chan_err (nat_at e0 3) (nat_at e1 3) (lane_f64 t0 3) (lane_f64 t1 3)))
+        a2
+
+-- ============================================================================
+-- Kernel 4: ASTC Quantization Step-Level Scan (Regime A, exact integer)
+-- ============================================================================
+
+-- Scan upward from `y` for `rem` positions looking for first `row[y] > x`; 65535 = None.
+abbrev pub step_up_from : List ℕ → (x y rem : ℕ) → ℕ
+step_up_from _ _ _ zero = 65535
+step_up_from row x y (suc rem) =
+    let q = nat_at row y in
+    cond (ltb x q) q (step_up_from row x (suc y) rem)
+
+-- Scan downward from `rem - 1` down to `0` looking for first `row[y] < x`; 65535 = None.
+abbrev pub step_dn_count : List ℕ → (x rem : ℕ) → ℕ
+step_dn_count _ _ zero = 65535
+step_dn_count row x (suc rem) =
+    let q = nat_at row rem in
+    cond (ltb q x) q (step_dn_count row x rem)
+
+abbrev pub step_level_spec : List ℕ → (x up : ℕ) → ℕ
+step_level_spec row x up =
+    cond (eqb up 0)
+        (step_dn_count row x x)
+        (step_up_from row x (suc x) (255 - x))

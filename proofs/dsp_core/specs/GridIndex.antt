@@ -1,0 +1,13 @@
+-- Cleanroom 2D/3D row-major grid indexing specifications for 4-channel RGBA volumes.
+-- Promoted from Remade-With-Rust/rusty_dds (`MIT`).
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+
+-- 3D 2x2x2 RGBA source voxel index at (2*x + dx, 2*y + dy, 2*z + dz), channel c.
+abbrev pub box3d_src_idx : (sw sh x y z dx dy dz c : ℕ) → ℕ
+box3d_src_idx sw sh x y z dx dy dz c =
+    (((z * 2 + dz) * sh + (y * 2 + dy)) * sw + (x * 2 + dx)) * 4 + c
+
+-- 3D RGBA output voxel index at (x, y, z), channel c.
+abbrev pub box3d_out_idx : (dw dh x y z c : ℕ) → ℕ
+box3d_out_idx dw dh x y z c = ((z * dh + y) * dw + x) * 4 + c

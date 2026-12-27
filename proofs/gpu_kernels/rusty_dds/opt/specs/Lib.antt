@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: MIT
+-- Specifications for `rusty_dds_opt`, re-exporting `rusty_dds_base` specs with zero duplicates.
+
+pub mod Lemmas
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌
+pub from Rattle.rusty_dds_base.specs use
+    astc_lerp, box3d_out_idx, box3d_src_idx, box3d_sum, box3d_voxel, chan_sq_err, endpoint_err_spec,
+    ep_chan_err, lane_f32, lane_f64, nat_at, step_dn_count, step_level_spec, step_up_from,
+    texel_err_from, texel_err_idx_from, texel_err_idx_spec, texel_err_spec, texel_step_err
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List
+
+-- Direct row-pointer form of the 2x2x2 RGBA8 box filter for pixel p (0..4), channel c (0..4).
+abbrev pub box3d_row_voxel : List ℕ → (r00 r01 r10 r11 bx p c : ℕ) → ℕ
+box3d_row_voxel src r00 r01 r10 r11 bx p c =
+    let off0 = bx + p * 8 + c in
+    let off1 = bx + p * 8 + 4 + c in
+    (nat_at src (r00 + off0)
+     + nat_at src (r01 + off0)
+     + nat_at src (r10 + off0)
+     + nat_at src (r11 + off0)
+     + nat_at src (r00 + off1)
+     + nat_at src (r01 + off1)
+     + nat_at src (r10 + off1)
+     + nat_at src (r11 + off1)
+     + 4) / 8
+
+-- O(1) LUT decode for step_level (sentinel 0 for up, sentinel 255 for down; 65535 = None).
+abbrev pub step_lut_decode : List ℕ → List ℕ → (x up : ℕ) → ℕ
+step_lut_decode up_lut dn_lut x up =
+    cond (eqb up 0)
+        (let d = nat_at dn_lut x in cond (eqb d 255) 65535 d)
+        (let u = nat_at up_lut x in cond (eqb u 0) 65535 u)

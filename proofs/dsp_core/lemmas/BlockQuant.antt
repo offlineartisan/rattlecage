@@ -1,17 +1,25 @@
--- Cleanroom Regime A integer quantization, squared-error monotonicity, and
--- non-overflowing wrapping-u32 reduction lemmas over ℕ/ℤ (0 axioms).
--- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`).
+-- Cleanroom Regime A integer quantization, squared-error monotonicity,
+-- non-overflowing wrapping-u32 reduction, and 6-bit integer affine lerp lemmas over ℕ/ℤ (0 axioms).
+-- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`) and Remade-With-Rust/rusty_dds (`MIT`).
 
-pub from Rattle.dsp_core.specs.BlockQuant use abs_diff_nat, list_sum_nat, sq_diff_nat, sum_upto
+pub from Rattle.dsp_core.specs.BlockQuant use abs_diff_nat, lerp6_nat, list_sum_nat, sq_diff_nat, sum_upto
 
-from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌-ℤ◌
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.dsp_core.specs.Lemmas.ZRing use
+    to_rat, to_rat_add, to_rat_inj, to_rat_mul, to_rat_pos, to_rat_sub
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleIntegers.Integer use floor_div, modulo, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
 from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use IntTy
 from native.Bool use ltb
 from native.List use get_or, length
+from native.Nat use mul-le-mul_right
+from reals.Rational.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from reals.Rational.RatLaws use nat-add, nat-mul
 from std.List use List, [], foldl, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use refl, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- ============================================================================
 -- Monotonicity of squaring & absolute difference over ℕ
@@ -113,3 +121,85 @@ sum_upto_bound f (suc n) cap hb =
     let ih = sum_upto_bound f n cap (λ i lt. hb i (omega only (lt))) in
     let hn = hb n omega in
     omega only (ih, hn)
+
+-- ============================================================================
+-- 6-bit rounded integer affine interpolation (BC7 / ASTC 64-weight lerp)
+-- ============================================================================
+
+-- 6-bit rounded lerp over u16 endpoints stays strictly below 2^16.
+pub lerp6_lt_65536 :
+    (e0 e1 w : ℕ) → e0 < 2 ^ 16 → e1 < 2 ^ 16 → w ≤ 64
+    → ((e0 * (64 - w) + e1 * w + 32) / (2 ^ 6)) < 2 ^ 16
+lerp6_lt_65536 e0 e1 w h0 h1 hw =
+    let b0 : e0 * (64 - w) ≤ 65535 * (64 - w) = mul-le-mul_right (64 - w) omega in
+    let b1 : e1 * w ≤ 65535 * w = mul-le-mul_right w omega in
+    omega (b0, b1)
+
+-- Exact integer factoring over ℤ (via ZRing):
+--   (e0 * 64 + 32) + (e1 - e0) * w == e0 * (64 - w) + e1 * w + 32.
+pub astc_lerp_factored_z :
+    (e0 e1 w : ℕ) → w ≤ 64
+    → pos (e0 * 64 + 32) +ℤ (pos e1 -ℤ pos e0) *ℤ pos w
+      ≡ pos (e0 * (64 - w) + e1 * w + 32)
+astc_lerp_factored_z e0 e1 w hw =
+    let h64 : nat (64 - w) +ℚ nat w ≡ nat 64 =
+        sym (nat-add (64 - w) w) ∙ ap nat (omega only hw) in
+    let h64_e0 : nat e0 *ℚ (nat (64 - w) +ℚ nat w) ≡ nat e0 *ℚ nat 64 =
+        ap (λ x. nat e0 *ℚ x) h64 in
+    let h_lhs =
+        to_rat_add (pos (e0 * 64 + 32)) ((pos e1 -ℤ pos e0) *ℤ pos w)
+        ∙ ap (λ a. a +ℚ to_rat ((pos e1 -ℤ pos e0) *ℤ pos w)) (to_rat_pos (e0 * 64 + 32))
+        ∙ ap (λ b. nat (e0 * 64 + 32) +ℚ b)
+            (to_rat_mul (pos e1 -ℤ pos e0) (pos w)
+             ∙ ap (λ d. d *ℚ to_rat (pos w))
+                 (to_rat_sub (pos e1) (pos e0)
+                  ∙ ap (λ a. a -ℚ to_rat (pos e0)) (to_rat_pos e1)
+                  ∙ ap (λ b. nat e1 -ℚ b) (to_rat_pos e0))
+             ∙ ap (λ d. (nat e1 -ℚ nat e0) *ℚ d) (to_rat_pos w)) in
+    let h_rhs = to_rat_pos (e0 * (64 - w) + e1 * w + 32) in
+    let h_l_exp : nat (e0 * 64 + 32) ≡ nat e0 *ℚ nat 64 +ℚ nat 32 =
+        nat-add (e0 * 64) 32 ∙ ap (λ x. x +ℚ nat 32) (nat-mul e0 64) in
+    let h_r_exp : nat (e0 * (64 - w) + e1 * w + 32) ≡ nat e0 *ℚ nat (64 - w) +ℚ nat e1 *ℚ nat w +ℚ nat 32 =
+        nat-add (e0 * (64 - w) + e1 * w) 32
+        ∙ ap (λ x. x +ℚ nat 32)
+            (nat-add (e0 * (64 - w)) (e1 * w)
+             ∙ (λ i. nat-mul e0 (64 - w) i +ℚ nat-mul e1 w i)) in
+    let h_eq : to_rat (pos (e0 * 64 + 32) +ℤ (pos e1 -ℤ pos e0) *ℤ pos w)
+               ≡ to_rat (pos (e0 * (64 - w) + e1 * w + 32)) =
+        lin (h_lhs & h_rhs & h_l_exp & h_r_exp & h64_e0) (reify atom) unfold follows in tt in
+    to_rat_inj _ _ h_eq
+
+-- Wrapping i32 arithmetic + arithmetic right shift by 6 computes pos (lerp6_nat e0 e1 w).
+pub astc_lerp_i32_exact :
+    (e0 e1 w : ℕ) → e0 < 65536 → e1 < 65536 → w ≤ 64
+    → floor_div
+          (wrap IntTy.i32 (pos (e0 * 64 + 32) +ℤ wrap IntTy.i32 ((pos e1 -ℤ pos e0) *ℤ pos w)))
+          (2 ^ modulo (pos 6) 32)
+      ≡ pos (lerp6_nat e0 e1 w)
+astc_lerp_i32_exact e0 e1 w h0 h1 hw =
+    let prod = (pos e1 -ℤ pos e0) *ℤ pos w in
+    let b0 : e0 * (64 - w) ≤ 65535 * (64 - w) = mul-le-mul_right (64 - w) omega in
+    let b1 : e1 * w ≤ 65535 * w = mul-le-mul_right w omega in
+    let hw1 : wrap IntTy.i32 prod ≡ prod =
+        let c : (e0 ≤ e1) ⊎ (e1 < e0) = omega in
+        elim c [
+          inl le ↦
+            let d = e1 - e0 in
+            let hd : pos e1 -ℤ pos e0 ≡ pos d = grind integers in
+            let hp : prod ≡ pos (d * w) = ap (λ x. x *ℤ pos w) hd ∙ grind integers in
+            let bd : d * w ≤ 65535 * 64 =
+                let t1 : d * w ≤ 65535 * w = mul-le-mul_right w omega in omega in
+            rw hp (grind integers)
+        | inr lt ↦
+            let d = e0 - e1 in
+            let hd : pos e1 -ℤ pos e0 ≡ negsuc (d - 1) = grind integers in
+            let bd : d * w ≤ 65535 * 64 =
+                let t1 : d * w ≤ 65535 * w = mul-le-mul_right w omega in omega in
+            grind (integers, hd, bd)
+        ] in
+    let sum_eq : pos (e0 * 64 + 32) +ℤ wrap IntTy.i32 prod ≡ pos (e0 * (64 - w) + e1 * w + 32) =
+        ap (λ x. pos (e0 * 64 + 32) +ℤ x) hw1 ∙ astc_lerp_factored_z e0 e1 w hw in
+    let hw2 : wrap IntTy.i32 (pos (e0 * (64 - w) + e1 * w + 32)) ≡ pos (e0 * (64 - w) + e1 * w + 32) =
+        grind (integers, b0, b1) in
+    let inner = ap (wrap IntTy.i32) sum_eq ∙ hw2 in
+    ap (λ x. floor_div x (2 ^ modulo (pos 6) 32)) inner ∙ grind integers

@@ -1,0 +1,123 @@
+-- SPDX-License-Identifier: MIT
+-- Library-specific proof lemmas for `rusty_dds_opt`:
+--   1. Connecting row-pointer 3D box filter (`box3d_row_voxel`) to `box3d_voxel`
+--   2. Sentinel range invariants for `step_level` LUT bijection (up sentinel 0, down sentinel 255)
+-- Generic SIMD lane, shuffle, grid indexing, and 6-bit integer affine lerp lemmas live in
+-- `@rattle_dsp_proofs//dsp_core`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Lemmas.GridIndex use box3d_row_idx_eq
+from Rattle.rusty_dds_base.specs use box3d_src_idx, box3d_voxel, nat_at, step_dn_count, step_up_from
+from Rattle.rusty_dds_opt.specs use box3d_row_voxel
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+nat_at_oob : (xs : List ℕ) (i : ℕ) → length xs ≤ i → nat_at xs i ≡ 0
+nat_at_oob [] _ _ = refl
+nat_at_oob (_ ∷ _) zero h = absurd omega
+nat_at_oob (_ ∷ xs) (suc i) h = nat_at_oob xs i omega
+
+-- Connect box3d_row_voxel with canonical box3d_voxel.
+pub box3d_row_eq_voxel :
+    (src : List ℕ) (sw sh x y z p c : ℕ)
+    → box3d_row_voxel src
+          ((z * 2) * (sw * sh * 4) + (y * 2) * (sw * 4))
+          ((z * 2) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4))
+          ((z * 2 + 1) * (sw * sh * 4) + (y * 2) * (sw * 4))
+          ((z * 2 + 1) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4))
+          (x * 8) p c
+      ≡ box3d_voxel src sw sh (x + p) y z c
+box3d_row_eq_voxel src sw sh x y z p c =
+    let o0 : x * 8 + p * 8 + c ≡ ((x + p) * 2 + 0) * 4 + c = omega in
+    let o1 : x * 8 + p * 8 + 4 + c ≡ ((x + p) * 2 + 1) * 4 + c = omega in
+    let z0 : z * 2 ≡ z * 2 + 0 = omega in
+    let y0 : y * 2 ≡ y * 2 + 0 = omega in
+    let i000 = ap (λ t. (z * 2) * (sw * sh * 4) + (y * 2) * (sw * 4) + t) o0
+               ∙ box3d_row_idx_eq sw sh (z * 2) (y * 2) ((x + p) * 2 + 0) c
+               ∙ ap (λ zz. ((zz * sh + y * 2) * sw + ((x + p) * 2 + 0)) * 4 + c) z0
+               ∙ ap (λ yy. (((z * 2 + 0) * sh + yy) * sw + ((x + p) * 2 + 0)) * 4 + c) y0 in
+    let i100 = ap (λ t. (z * 2) * (sw * sh * 4) + (y * 2) * (sw * 4) + t) o1
+               ∙ box3d_row_idx_eq sw sh (z * 2) (y * 2) ((x + p) * 2 + 1) c
+               ∙ ap (λ zz. ((zz * sh + y * 2) * sw + ((x + p) * 2 + 1)) * 4 + c) z0
+               ∙ ap (λ yy. (((z * 2 + 0) * sh + yy) * sw + ((x + p) * 2 + 1)) * 4 + c) y0 in
+    let i010 = ap (λ t. (z * 2) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4) + t) o0
+               ∙ box3d_row_idx_eq sw sh (z * 2) (y * 2 + 1) ((x + p) * 2 + 0) c
+               ∙ ap (λ zz. ((zz * sh + (y * 2 + 1)) * sw + ((x + p) * 2 + 0)) * 4 + c) z0 in
+    let i110 = ap (λ t. (z * 2) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4) + t) o1
+               ∙ box3d_row_idx_eq sw sh (z * 2) (y * 2 + 1) ((x + p) * 2 + 1) c
+               ∙ ap (λ zz. ((zz * sh + (y * 2 + 1)) * sw + ((x + p) * 2 + 1)) * 4 + c) z0 in
+    let i001 = ap (λ t. (z * 2 + 1) * (sw * sh * 4) + (y * 2) * (sw * 4) + t) o0
+               ∙ box3d_row_idx_eq sw sh (z * 2 + 1) (y * 2) ((x + p) * 2 + 0) c
+               ∙ ap (λ yy. (((z * 2 + 1) * sh + yy) * sw + ((x + p) * 2 + 0)) * 4 + c) y0 in
+    let i101 = ap (λ t. (z * 2 + 1) * (sw * sh * 4) + (y * 2) * (sw * 4) + t) o1
+               ∙ box3d_row_idx_eq sw sh (z * 2 + 1) (y * 2) ((x + p) * 2 + 1) c
+               ∙ ap (λ yy. (((z * 2 + 1) * sh + yy) * sw + ((x + p) * 2 + 1)) * 4 + c) y0 in
+    let i011 = ap (λ t. (z * 2 + 1) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4) + t) o0
+               ∙ box3d_row_idx_eq sw sh (z * 2 + 1) (y * 2 + 1) ((x + p) * 2 + 0) c in
+    let i111 = ap (λ t. (z * 2 + 1) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4) + t) o1
+               ∙ box3d_row_idx_eq sw sh (z * 2 + 1) (y * 2 + 1) ((x + p) * 2 + 1) c in
+    let sum_eq :
+        nat_at src ((z * 2) * (sw * sh * 4) + (y * 2) * (sw * 4) + (x * 8 + p * 8 + c))
+        + nat_at src ((z * 2) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4) + (x * 8 + p * 8 + c))
+        + nat_at src ((z * 2 + 1) * (sw * sh * 4) + (y * 2) * (sw * 4) + (x * 8 + p * 8 + c))
+        + nat_at src ((z * 2 + 1) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4) + (x * 8 + p * 8 + c))
+        + nat_at src ((z * 2) * (sw * sh * 4) + (y * 2) * (sw * 4) + (x * 8 + p * 8 + 4 + c))
+        + nat_at src ((z * 2) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4) + (x * 8 + p * 8 + 4 + c))
+        + nat_at src ((z * 2 + 1) * (sw * sh * 4) + (y * 2) * (sw * 4) + (x * 8 + p * 8 + 4 + c))
+        + nat_at src ((z * 2 + 1) * (sw * sh * 4) + (y * 2 + 1) * (sw * 4) + (x * 8 + p * 8 + 4 + c))
+        ≡ nat_at src (box3d_src_idx sw sh (x + p) y z 0 0 0 c)
+          + nat_at src (box3d_src_idx sw sh (x + p) y z 1 0 0 c)
+          + nat_at src (box3d_src_idx sw sh (x + p) y z 0 1 0 c)
+          + nat_at src (box3d_src_idx sw sh (x + p) y z 1 1 0 c)
+          + nat_at src (box3d_src_idx sw sh (x + p) y z 0 0 1 c)
+          + nat_at src (box3d_src_idx sw sh (x + p) y z 1 0 1 c)
+          + nat_at src (box3d_src_idx sw sh (x + p) y z 0 1 1 c)
+          + nat_at src (box3d_src_idx sw sh (x + p) y z 1 1 1 c) =
+        rw (i000, i100, i010, i110, i001, i101, i011, i111) omega in
+    ap (λ s. (s + 4) / 8) sum_eq
+
+-- Sentinel range proof for step_up_from: result is either 65535 (None) or in 1..255.
+pub step_up_from_range :
+    (row : List ℕ) (x y rem : ℕ)
+    → ((k : ℕ) → k < length row → nat_at row k < 256)
+    → (step_up_from row x y rem ≡ 65535) ⊎ ((0 < step_up_from row x y rem) × (step_up_from row x y rem < 256))
+step_up_from_range _ _ _ zero _ = inl refl
+step_up_from_range row x y (suc rem) hrow =
+    let q = nat_at row y in
+    let hq : q < 256 =
+        let c : (y < length row) ⊎ (length row ≤ y) = omega in
+        elim c [
+          inl lt ↦ hrow y lt
+        | inr ge ↦ omega (nat_at_oob row y ge)
+        ] in
+    let cmp : (x < q) ⊎ (q ≤ x) = omega in
+    elim cmp [
+      inl lt ↦ inr (grind (lt, hq))
+    | inr ge ↦
+        let eq : step_up_from row x y (suc rem) ≡ step_up_from row x (suc y) rem = grind ge in
+        elim (step_up_from_range row x (suc y) rem hrow) [
+          inl none ↦ inl (eq ∙ none)
+        | inr some_v ↦ inr (omega (eq, some_v.0), omega (eq, some_v.1))
+        ]
+    ]
+
+-- Sentinel range proof for step_dn_count: result is either 65535 (None) or in 0..254.
+pub step_dn_count_range :
+    (row : List ℕ) (x rem : ℕ)
+    → x < 256
+    → (step_dn_count row x rem ≡ 65535) ⊎ (step_dn_count row x rem < 255)
+step_dn_count_range _ _ zero _ = inl refl
+step_dn_count_range row x (suc rem) hx =
+    let q = nat_at row rem in
+    let cmp : (q < x) ⊎ (x ≤ q) = omega in
+    elim cmp [
+      inl lt ↦ inr (grind (lt, hx))
+    | inr ge ↦
+        let eq : step_dn_count row x (suc rem) ≡ step_dn_count row x rem = grind ge in
+        elim (step_dn_count_range row x rem hx) [
+          inl none ↦ inl (eq ∙ none)
+        | inr some_v ↦ inr (omega (eq, some_v))
+        ]
+    ]

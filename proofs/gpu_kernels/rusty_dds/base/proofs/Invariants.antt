@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.rusty_dds_base.crate.given use
+    downsample_3d_base-given, hdr_texel_err_base-given, hdr_texel_err_idx_base-given, step_level_base-given
+from Rattle.rusty_dds_base.specs use
+    box3d_out_idx, box3d_voxel, nat_at, step_dn_count, step_up_from, texel_err_from, texel_err_idx_from,
+    texel_err_idx_spec, texel_err_spec
+from RattleIeee.Float use canonicalize
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub downsample_3d_base {𝓁} : downsample_3d_base-given {𝓁, _}
+downsample_3d_base = record {
+  loop_z = λ now.
+    (now.z ≤ now.dd)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((zz yy xx cc : ℕ) → zz < now.z → yy < now.dh → xx < now.dw → cc < 4
+       → nat_at now.out.old (box3d_out_idx now.dw now.dh xx yy zz cc)
+           ≡ box3d_voxel now.src.now now.sw now.sh xx yy zz cc);
+  loop_z-measure = λ now. now.dd - now.z;
+  loop_y = λ now.
+    (now.y ≤ now.dh)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((zz yy xx cc : ℕ) → zz < now.z → yy < now.dh → xx < now.dw → cc < 4
+       → nat_at now.out.old (box3d_out_idx now.dw now.dh xx yy zz cc)
+           ≡ box3d_voxel now.src.now now.sw now.sh xx yy zz cc)
+    × ((yy xx cc : ℕ) → yy < now.y → xx < now.dw → cc < 4
+       → nat_at now.out.old (box3d_out_idx now.dw now.dh xx yy now.z cc)
+           ≡ box3d_voxel now.src.now now.sw now.sh xx yy now.z cc);
+  loop_y-measure = λ now. now.dh - now.y;
+  loop_x = λ now.
+    (now.x ≤ now.dw)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((zz yy xx cc : ℕ) → zz < now.z → yy < now.dh → xx < now.dw → cc < 4
+       → nat_at now.out.old (box3d_out_idx now.dw now.dh xx yy zz cc)
+           ≡ box3d_voxel now.src.now now.sw now.sh xx yy zz cc)
+    × ((yy xx cc : ℕ) → yy < now.y → xx < now.dw → cc < 4
+       → nat_at now.out.old (box3d_out_idx now.dw now.dh xx yy now.z cc)
+           ≡ box3d_voxel now.src.now now.sw now.sh xx yy now.z cc)
+    × ((xx cc : ℕ) → xx < now.x → cc < 4
+       → nat_at now.out.old (box3d_out_idx now.dw now.dh xx now.y now.z cc)
+           ≡ box3d_voxel now.src.now now.sw now.sh xx now.y now.z cc);
+  loop_x-measure = λ now. now.dw - now.x;
+}
+
+abbrev pub hdr_texel_err_base {𝓁} : hdr_texel_err_base-given {𝓁, _}
+hdr_texel_err_base = record {
+  loop_t = λ now.
+    (now.i ≤ now.n)
+    × (canonicalize (texel_err_from now.e0.now now.e1.now now.eff.now now.t.now now.chans now.bound now.err now.i (now.n - now.i))
+       ≡ canonicalize (texel_err_spec now.e0.now now.e1.now now.eff.now now.t.now now.n now.chans now.bound));
+  loop_t-measure = λ now. now.n - now.i;
+}
+
+abbrev pub hdr_texel_err_idx_base {𝓁} : hdr_texel_err_idx_base-given {𝓁, _}
+hdr_texel_err_idx_base = record {
+  loop_k = λ now.
+    (now.k ≤ now.m)
+    × (canonicalize (texel_err_idx_from now.e0.now now.e1.now now.eff.now now.t.now now.idx.now now.chans now.bound now.err now.k (now.m - now.k))
+       ≡ canonicalize (texel_err_idx_spec now.e0.now now.e1.now now.eff.now now.t.now now.idx.now now.chans now.bound));
+  loop_k-measure = λ now. now.m - now.k;
+}
+
+abbrev pub step_level_base {𝓁} : step_level_base-given {𝓁, _}
+step_level_base = record {
+  scan_up = λ now.
+    (suc now.x ≤ now.y) × (now.y ≤ 256)
+    × (step_up_from now.row.now now.x now.y (256 - now.y)
+       ≡ step_up_from now.row.now now.x (suc now.x) (255 - now.x));
+  scan_up-measure = λ now. 256 - now.y;
+  scan_dn = λ now.
+    (now.rem ≤ now.x)
+    × (step_dn_count now.row.now now.x now.rem ≡ step_dn_count now.row.now now.x now.x);
+  scan_dn-measure = λ now. now.rem;
+}

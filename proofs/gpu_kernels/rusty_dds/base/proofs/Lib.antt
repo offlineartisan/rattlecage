@@ -1,0 +1,280 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.dsp_core.specs.Lanes use lane_f32
+from Rattle.dsp_core.specs.Lemmas.BlockQuant use lerp6_lt_65536
+from Rattle.dsp_core.specs.Lemmas.Canon use canon, le_canon_r
+from Rattle.dsp_core.specs.Lemmas.GridIndex use box3d_out_inj, box3d_out_lt, box3d_src_max_lt
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use get_elem_to_get_or
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use elem_lane_f32
+from Rattle.rusty_dds_base.crate.needs use
+    astc_lerp_scalar-cast-result-3-goal, downsample_3d_base-box3d_scalar_pixel-out-2-requires-goal,
+    downsample_3d_base-box3d_scalar_pixel-out-3-requires-goal,
+    downsample_3d_base-box3d_scalar_pixel-out-4-requires-goal,
+    downsample_3d_base-box3d_scalar_pixel-out-requires-goal, downsample_3d_base-in_bounds-out-2-goal,
+    downsample_3d_base-in_bounds-out-3-goal, downsample_3d_base-in_bounds-out-4-goal,
+    downsample_3d_base-in_bounds-out-goal, downsample_3d_base-loop_x-preserved-goal,
+    hdr_texel_err_base-loop_t-preserved-goal, hdr_texel_err_base-returns-then-bound-err-goal,
+    hdr_texel_err_idx_base-loop_k-preserved-goal,
+    hdr_texel_err_idx_base-returns-then-bound-err-goal, texel_step_scalar-returns-goal
+from Rattle.rusty_dds_base.specs use
+    box3d_out_idx, box3d_src_idx, box3d_voxel, nat_at, texel_err_from, texel_err_idx_from,
+    texel_err_idx_spec, texel_err_spec, texel_step_err
+from Rattle.rusty_dds_base.specs.Lemmas.Common use
+    texel_err_from_canon, texel_err_from_step, texel_err_idx_from_canon, texel_err_idx_from_step
+from RattleIeee.Compare use le
+from RattleIeee.Float use canonicalize
+from native.List use elements, get_elem?, get_elem?-eq-get_or, get_or, length, lengths, set
+from std.Bool use cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, elements, lengths, canon)
+
+-- Kernel 1: downsample_3d_base
+pub downsample_3d_base-box3d_scalar_pixel-out-requires {𝓁} : downsample_3d_base-box3d_scalar_pixel-out-requires-goal {𝓁}
+downsample_3d_base-box3d_scalar_pixel-out-requires known =
+    let b = box3d_src_max_lt known.args.sw known.args.sh known.args.sd known.loop_x.x known.loop_y.y known.loop_z.z
+                omega omega omega in
+    grind (b, known.requires)
+
+pub downsample_3d_base-box3d_scalar_pixel-out-2-requires {𝓁} : downsample_3d_base-box3d_scalar_pixel-out-2-requires-goal {𝓁}
+downsample_3d_base-box3d_scalar_pixel-out-2-requires known =
+    let b = box3d_src_max_lt known.args.sw known.args.sh known.args.sd known.loop_x.x known.loop_y.y known.loop_z.z
+                omega omega omega in
+    grind (b, known.requires)
+
+pub downsample_3d_base-box3d_scalar_pixel-out-3-requires {𝓁} : downsample_3d_base-box3d_scalar_pixel-out-3-requires-goal {𝓁}
+downsample_3d_base-box3d_scalar_pixel-out-3-requires known =
+    let b = box3d_src_max_lt known.args.sw known.args.sh known.args.sd known.loop_x.x known.loop_y.y known.loop_z.z
+                omega omega omega in
+    grind (b, known.requires)
+
+pub downsample_3d_base-box3d_scalar_pixel-out-4-requires {𝓁} : downsample_3d_base-box3d_scalar_pixel-out-4-requires-goal {𝓁}
+downsample_3d_base-box3d_scalar_pixel-out-4-requires known =
+    let b = box3d_src_max_lt known.args.sw known.args.sh known.args.sd known.loop_x.x known.loop_y.y known.loop_z.z
+                omega omega omega in
+    grind (b, known.requires)
+
+pub downsample_3d_base-in_bounds-out {𝓁} : downsample_3d_base-in_bounds-out-goal {𝓁}
+downsample_3d_base-in_bounds-out known =
+    let b = box3d_out_lt known.dw.result known.dh.result known.dd.result known.loop_x.x known.loop_y.y known.loop_z.z 0
+                omega omega omega omega in
+    grind (b, known.loop_x.invariant, known.requires)
+
+pub downsample_3d_base-in_bounds-out-2 {𝓁} : downsample_3d_base-in_bounds-out-2-goal {𝓁}
+downsample_3d_base-in_bounds-out-2 known =
+    let b = box3d_out_lt known.dw.result known.dh.result known.dd.result known.loop_x.x known.loop_y.y known.loop_z.z 1
+                omega omega omega omega in
+    grind (b, lengths, known.loop_x.invariant, known.requires)
+
+pub downsample_3d_base-in_bounds-out-3 {𝓁} : downsample_3d_base-in_bounds-out-3-goal {𝓁}
+downsample_3d_base-in_bounds-out-3 known =
+    let b = box3d_out_lt known.dw.result known.dh.result known.dd.result known.loop_x.x known.loop_y.y known.loop_z.z 2
+                omega omega omega omega in
+    grind (b, lengths, known.loop_x.invariant, known.requires)
+
+pub downsample_3d_base-in_bounds-out-4 {𝓁} : downsample_3d_base-in_bounds-out-4-goal {𝓁}
+downsample_3d_base-in_bounds-out-4 known =
+    let b = box3d_out_lt known.dw.result known.dh.result known.dd.result known.loop_x.x known.loop_y.y known.loop_z.z 3
+                omega omega omega omega in
+    grind (b, lengths, known.loop_x.invariant, known.requires)
+
+pub downsample_3d_base-loop_x-preserved {𝓁} : downsample_3d_base-loop_x-preserved-goal {𝓁}
+downsample_3d_base-loop_x-preserved known =
+    let b3 = box3d_out_lt known.dw.result known.dh.result known.dd.result known.loop_x.x known.loop_y.y known.loop_z.z 3
+                 omega omega omega omega in
+    ( omega
+    , grind (lengths, known.loop_x.invariant)
+    , λ zz yy xx cc hz hy hx hc.
+        let ne : (c : ℕ) → c < 4 → box3d_out_idx known.dw.result known.dh.result xx yy zz cc ≡ known.o.result + c → ⊥ =
+            λ c hcb eq.
+                let inj = box3d_out_inj known.dw.result known.dh.result xx yy zz cc
+                              known.loop_x.x known.loop_y.y known.loop_z.z c hx hy hc omega omega hcb (grind (eq, known.o.is)) in
+                omega inj.0 in
+        grind (elements, lengths, b3, known.loop_x.invariant.2 zz yy xx cc hz hy hx hc,
+               ne 0 omega, ne 1 omega, ne 2 omega, ne 3 omega)
+    , λ yy xx cc hy hx hc.
+        let ne : (c : ℕ) → c < 4 → box3d_out_idx known.dw.result known.dh.result xx yy known.loop_z.z cc ≡ known.o.result + c → ⊥ =
+            λ c hcb eq.
+                let inj = box3d_out_inj known.dw.result known.dh.result xx yy known.loop_z.z cc
+                              known.loop_x.x known.loop_y.y known.loop_z.z c hx omega hc omega omega hcb (grind (eq, known.o.is)) in
+                omega inj.1 in
+        grind (elements, lengths, b3, known.loop_x.invariant.3 yy xx cc hy hx hc,
+               ne 0 omega, ne 1 omega, ne 2 omega, ne 3 omega)
+    , λ xx cc hx hc.
+        let split : (xx < known.loop_x.x) ⊎ (xx ≡ known.loop_x.x) = omega in
+        elim split [
+          inl prev ↦
+            let ne : (c : ℕ) → c < 4 → box3d_out_idx known.dw.result known.dh.result xx known.loop_y.y known.loop_z.z cc ≡ known.o.result + c → ⊥ =
+                λ c hcb eq.
+                    let inj = box3d_out_inj known.dw.result known.dh.result xx known.loop_y.y known.loop_z.z cc
+                                  known.loop_x.x known.loop_y.y known.loop_z.z c omega omega hc omega omega hcb (grind (eq, known.o.is)) in
+                    omega inj.2 in
+            grind (elements, lengths, b3, known.loop_x.invariant.4 xx cc prev hc,
+                   ne 0 omega, ne 1 omega, ne 2 omega, ne 3 omega)
+        | inr cur ↦
+            let c_cases : (cc ≡ 0) ⊎ (cc ≡ 1) ⊎ (cc ≡ 2) ⊎ (cc ≡ 3) = omega in
+            grind (elements, lengths, b3, cur, c_cases,
+                   known.box3d_scalar_pixel-out.ensures,
+                   known.box3d_scalar_pixel-out-2.ensures,
+                   known.box3d_scalar_pixel-out-3.ensures,
+                   known.box3d_scalar_pixel-out-4.ensures,
+                   known.o.is)
+        ]
+    )
+
+-- Kernel 2: astc_lerp_scalar & texel_step_scalar & hdr_texel_err_base & hdr_texel_err_idx_base
+pub astc_lerp_scalar-cast-result-3 {𝓁} : astc_lerp_scalar-cast-result-3-goal {𝓁}
+astc_lerp_scalar-cast-result-3 known =
+    lerp6_lt_65536 known.args.e0 known.args.e1 known.wu.result omega omega (grind (known.requires, known.wu.is))
+
+pub texel_step_scalar-returns {𝓁} : texel_step_scalar-returns-goal {𝓁}
+texel_step_scalar-returns known =
+    let e00 = get_elem_to_get_or known.args.e0.now 0 known.element-e0.value known.element-e0.is in
+    let e10 = get_elem_to_get_or known.args.e1.now 0 known.element-e1.value known.element-e1.is in
+    let t0 = elem_lane_f32 known.args.t.now known.args.base known.args.base known.element-t.value refl known.element-t.is in
+    let e01 = get_elem_to_get_or known.args.e0.now 1 known.element-e0-2.value known.element-e0-2.is in
+    let e11 = get_elem_to_get_or known.args.e1.now 1 known.element-e1-2.value known.element-e1-2.is in
+    let t1 = elem_lane_f32 known.args.t.now (known.args.base + 1) (known.args.base + 1) known.element-t-2.value refl known.element-t-2.is in
+    let e02 = get_elem_to_get_or known.args.e0.now 2 known.element-e0-3.value known.element-e0-3.is in
+    let e12 = get_elem_to_get_or known.args.e1.now 2 known.element-e1-3.value known.element-e1-3.is in
+    let t2 = elem_lane_f32 known.args.t.now (known.args.base + 2) (known.args.base + 2) known.element-t-3.value refl known.element-t-3.is in
+    let s2 : canonicalize known.add64-err-3.result
+             ≡ canonicalize (texel_step_err known.args.acc known.args.e0.now known.args.e1.now
+                                known.args.w known.args.t.now known.args.base 3) =
+        grind only
+            ( canon, e00, e10, t0, e01, e11, t1, e02, e12, t2
+            , known.astc_lerp_scalar.ensures, known.f32_to_f64.ensures
+            , known.sub64-d0.ensures, known.mul64.ensures, known.add64-err.ensures
+            , known.astc_lerp_scalar-2.ensures, known.f32_to_f64-2.ensures
+            , known.sub64-d1.ensures, known.mul64-2.ensures, known.add64-err-2.ensures
+            , known.astc_lerp_scalar-3.ensures, known.f32_to_f64-3.ensures
+            , known.sub64-d2.ensures, known.mul64-3.ensures, known.add64-err-3.ensures ) in
+    elim known.if-chans-eq4.branch [
+      inl way ↦
+        let e03 = get_elem_to_get_or known.args.e0.now 3 way.element-e0-4.value way.element-e0-4.is in
+        let e13 = get_elem_to_get_or known.args.e1.now 3 way.element-e1-4.value way.element-e1-4.is in
+        let t3 = elem_lane_f32 known.args.t.now (known.args.base + 3) (known.args.base + 3) way.element-t-4.value refl way.element-t-4.is in
+        grind only
+            ( canon, s2, e03, e13, t3, way.if-chans-eq4.is, way.err-is
+            , way.astc_lerp_scalar-then-chans-eq4.ensures, way.f32_to_f64-then-chans-eq4.ensures
+            , way.sub64-d3.ensures, way.mul64-then-chans-eq4.ensures, way.add64-err-then-chans-eq4.ensures )
+    | inr way ↦
+        grind only (canon, s2, way.if-chans-eq4.is, way.err-is)
+    ]
+
+pub hdr_texel_err_base-returns-then-bound-err {𝓁} : hdr_texel_err_base-returns-then-bound-err-goal {𝓁}
+hdr_texel_err_base-returns-then-bound-err known =
+    let step = texel_err_from_step known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                   known.args.chans known.args.bound known.loop_t.err known.loop_t.i known.args.n omega in
+    let w_eq = get_elem_to_get_or known.args.eff.now known.loop_t.i known.element-eff.value known.element-eff.is in
+    let next_eq : canonicalize known.texel_step_scalar-err.result
+                  ≡ canonicalize (texel_step_err known.loop_t.err known.args.e0.now known.args.e1.now
+                                     (nat_at known.args.eff.now known.loop_t.i) known.args.t.now
+                                     (known.loop_t.i * 4) known.args.chans) =
+        grind_qf only (w_eq, known.texel_step_scalar-err.ensures) in
+    grind only (canon, step, next_eq, known.if-bound-err.is, known.loop_t.invariant.1)
+
+pub hdr_texel_err_base-loop_t-preserved {𝓁} : hdr_texel_err_base-loop_t-preserved-goal {𝓁}
+hdr_texel_err_base-loop_t-preserved known =
+    let step = texel_err_from_step known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                   known.args.chans known.args.bound known.loop_t.err known.loop_t.i known.args.n omega in
+    let w_eq = get_elem_to_get_or known.args.eff.now known.loop_t.i known.element-eff.value known.element-eff.is in
+    let next = texel_step_err known.loop_t.err known.args.e0.now known.args.e1.now
+                   (nat_at known.args.eff.now known.loop_t.i) known.args.t.now
+                   (known.loop_t.i * 4) known.args.chans in
+    let next_eq : canonicalize known.texel_step_scalar-err.result ≡ canonicalize next =
+        grind_qf only (w_eq, known.texel_step_scalar-err.ensures) in
+    let le_eq : le known.args.bound next ≡ false =
+        sym (le_canon_r known.args.bound next)
+        ∙ ap (le known.args.bound) (sym next_eq)
+        ∙ le_canon_r known.args.bound known.texel_step_scalar-err.result
+        ∙ known.if-bound-err.is in
+    let tail_eq = texel_err_from_canon known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                      known.args.chans known.args.bound known.texel_step_scalar-err.result next
+                      (known.loop_t.i + 1) (known.args.n - (known.loop_t.i + 1)) next_eq in
+    let idx_rw : canonicalize (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.chans known.args.bound known.texel_step_scalar-err.result
+                                  known.i.result (known.args.n - known.i.result))
+                 ≡ canonicalize (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.chans known.args.bound known.texel_step_scalar-err.result
+                                  (known.loop_t.i + 1) (known.args.n - (known.loop_t.i + 1))) =
+        ap (λ j. canonicalize (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.chans known.args.bound known.texel_step_scalar-err.result
+                                  j (known.args.n - j))) known.i.is in
+    let cond_rw : canonicalize (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                   known.args.chans known.args.bound next
+                                   (known.loop_t.i + 1) (known.args.n - (known.loop_t.i + 1)))
+                  ≡ canonicalize (cond (le known.args.bound next) next
+                                     (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                        known.args.chans known.args.bound next
+                                        (known.loop_t.i + 1) (known.args.n - (known.loop_t.i + 1)))) =
+        sym (ap (λ b. canonicalize (cond b next
+                                     (texel_err_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                        known.args.chans known.args.bound next
+                                        (known.loop_t.i + 1) (known.args.n - (known.loop_t.i + 1))))) le_eq) in
+    ( omega
+    , idx_rw ∙ tail_eq ∙ cond_rw ∙ sym (ap canonicalize step) ∙ known.loop_t.invariant.1
+    )
+
+pub hdr_texel_err_idx_base-returns-then-bound-err {𝓁} : hdr_texel_err_idx_base-returns-then-bound-err-goal {𝓁}
+hdr_texel_err_idx_base-returns-then-bound-err known =
+    let step = texel_err_idx_from_step known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                   known.args.idx.now known.args.chans known.args.bound known.loop_k.err known.loop_k.k known.len-m.result omega in
+    let ti = nat_at known.args.idx.now known.loop_k.k in
+    let idx_eq = get_elem_to_get_or known.args.idx.now known.loop_k.k known.element-idx.value known.element-idx.is in
+    let ti_eq : known.i.result ≡ ti = grind_qf only (known.i.is, idx_eq) in
+    let w_eq = get_elem_to_get_or known.args.eff.now known.i.result known.element-eff.value known.element-eff.is in
+    let next_eq : canonicalize known.texel_step_scalar-err.result
+                  ≡ canonicalize (texel_step_err known.loop_k.err known.args.e0.now known.args.e1.now
+                                     (nat_at known.args.eff.now ti) known.args.t.now (ti * 4) known.args.chans) =
+        grind_qf only (ti_eq, w_eq, known.texel_step_scalar-err.ensures) in
+    grind only (canon, step, next_eq, known.if-bound-err.is, known.loop_k.invariant.1)
+
+pub hdr_texel_err_idx_base-loop_k-preserved {𝓁} : hdr_texel_err_idx_base-loop_k-preserved-goal {𝓁}
+hdr_texel_err_idx_base-loop_k-preserved known =
+    let step = texel_err_idx_from_step known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                   known.args.idx.now known.args.chans known.args.bound known.loop_k.err known.loop_k.k known.len-m.result omega in
+    let ti = nat_at known.args.idx.now known.loop_k.k in
+    let idx_eq = get_elem_to_get_or known.args.idx.now known.loop_k.k known.element-idx.value known.element-idx.is in
+    let ti_eq : known.i.result ≡ ti = grind_qf only (known.i.is, idx_eq) in
+    let w_eq = get_elem_to_get_or known.args.eff.now known.i.result known.element-eff.value known.element-eff.is in
+    let next = texel_step_err known.loop_k.err known.args.e0.now known.args.e1.now
+                   (nat_at known.args.eff.now ti) known.args.t.now (ti * 4) known.args.chans in
+    let next_eq : canonicalize known.texel_step_scalar-err.result ≡ canonicalize next =
+        grind_qf only (ti_eq, w_eq, known.texel_step_scalar-err.ensures) in
+    let le_eq : le known.args.bound next ≡ false =
+        sym (le_canon_r known.args.bound next)
+        ∙ ap (le known.args.bound) (sym next_eq)
+        ∙ le_canon_r known.args.bound known.texel_step_scalar-err.result
+        ∙ known.if-bound-err.is in
+    let tail_eq = texel_err_idx_from_canon known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                      known.args.idx.now known.args.chans known.args.bound known.texel_step_scalar-err.result next
+                      (known.loop_k.k + 1) (known.len-m.result - (known.loop_k.k + 1)) next_eq in
+    let idx_rw : canonicalize (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.idx.now known.args.chans known.args.bound known.texel_step_scalar-err.result
+                                  known.k.result (known.len-m.result - known.k.result))
+                 ≡ canonicalize (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.idx.now known.args.chans known.args.bound known.texel_step_scalar-err.result
+                                  (known.loop_k.k + 1) (known.len-m.result - (known.loop_k.k + 1))) =
+        ap (λ j. canonicalize (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                  known.args.idx.now known.args.chans known.args.bound known.texel_step_scalar-err.result
+                                  j (known.len-m.result - j))) known.k.is in
+    let cond_rw : canonicalize (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                   known.args.idx.now known.args.chans known.args.bound next
+                                   (known.loop_k.k + 1) (known.len-m.result - (known.loop_k.k + 1)))
+                  ≡ canonicalize (cond (le known.args.bound next) next
+                                     (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                        known.args.idx.now known.args.chans known.args.bound next
+                                        (known.loop_k.k + 1) (known.len-m.result - (known.loop_k.k + 1)))) =
+        sym (ap (λ b. canonicalize (cond b next
+                                     (texel_err_idx_from known.args.e0.now known.args.e1.now known.args.eff.now known.args.t.now
+                                        known.args.idx.now known.args.chans known.args.bound next
+                                        (known.loop_k.k + 1) (known.len-m.result - (known.loop_k.k + 1))))) le_eq) in
+    ( omega
+    , idx_rw ∙ tail_eq ∙ cond_rw ∙ sym (ap canonicalize step) ∙ known.loop_k.invariant.1
+    )

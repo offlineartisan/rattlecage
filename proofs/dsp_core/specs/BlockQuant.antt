@@ -1,7 +1,7 @@
 -- Cleanroom Regime A integer distance and finite-sum specifications over ℕ.
 -- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from native.Bool use ltb
 from std.Bool use cond
 from std.List use List, [], ◌∷◌
@@ -20,3 +20,7 @@ list_sum_nat (x ∷ xs) = x + list_sum_nat xs
 abbrev pub sum_upto : (ℕ → ℕ) → ℕ → ℕ
 sum_upto _ zero = 0
 sum_upto f (suc n) = sum_upto f n + f n
+
+-- 6-bit rounded integer affine interpolation (BC7 / ASTC 64-weight lerp).
+abbrev pub lerp6_nat : (e0 e1 w : ℕ) → ℕ
+lerp6_nat e0 e1 w = (e0 * (64 - w) + e1 * w + 32) / 64

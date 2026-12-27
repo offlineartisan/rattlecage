@@ -1,10 +1,10 @@
--- Generic integer SIMD lane extraction, cast, arithmetic, swizzle-LUT, and
--- `u32x16` horizontal reduction helpers (0 axioms).
--- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`).
+-- Generic integer SIMD lane extraction, cast, arithmetic, swizzle-LUT, shuffle,
+-- and `u32x16` horizontal reduction helpers (0 axioms).
+-- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`) and Remade-With-Rust/rusty_dds (`MIT`).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-select_lanes, get_or-zip_with
-from Rattle.core.specs.Numbers.Simd use bools, i32, select_lanes, u16, u32, u8
+from Rattle.core.specs.Numbers.Simd use Picks, bools, i32, select_lanes, u16, u32, u8
 from Rattle.dsp_core.specs.BlockQuant use abs_diff_nat, list_sum_nat, sum_upto
 from Rattle.dsp_core.specs.Lanes use lane_z
 from Rattle.dsp_core.specs.Lemmas.BlockQuant use
@@ -14,7 +14,10 @@ from Rattle.dsp_core.specs.Lemmas.SimdLanes use
 from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌≤ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from native.Bool use eqb
-from native.List use elements, get_elem?, get_or, length, lengths, replicate, set, take
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_or, get_or-append, get_or-append_right, length,
+    length-append, lengths, replicate, set, take
+from native.Nat use mod-eq_of_lt
 from std.Bool use Bool, cond, false, not
 from std.List use List, [], foldl, map, zip_with, ◌++◌, ◌∷◌
 from std.Option use some
@@ -257,3 +260,82 @@ swizzle_lut4_lane pal lut idx res p0 p1 p2 p3 l hlut hres h0 h1 h2 h3 hl hlt =
         ∙ get_or-map-lt (λ index. get_or lut index 0) idx l 0 0 hl in
     let hlu = ap (λ xs. get_or xs (get_or idx l 0) 0) hlut in
     hm ∙ hlu ∙ lut4_lookup pal p0 p1 p2 p3 (get_or idx l 0) h0 h1 h2 h3 hlt
+
+-- ============================================================================
+-- Unsigned 16-bit (`u16`) SIMD lane arithmetic, narrowing, `EachItem`, & shuffle
+-- ============================================================================
+
+-- Extract lane `l` of wrapping `u16` addition when `a[l] + b[l] < 65536`.
+pub u16_add_nowrap :
+    (a b r : List ℕ) (l : ℕ)
+    → r ≡ zip_with u16.add a b
+    → l < length a → l < length b
+    → get_or a l 0 + get_or b l 0 < 65536
+    → get_or r l 0 ≡ get_or a l 0 + get_or b l 0
+u16_add_nowrap a b r l eq ia ib hsum =
+    u_bin_lane u16.add a b r l eq ia ib
+    ∙ mod-eq_of_lt omega
+
+-- Extract lane `l` of `u16` logical right shift by 3.
+pub u16_shr3_lane :
+    (a b r : List ℕ) (l : ℕ)
+    → r ≡ zip_with u16.shr a b
+    → l < length a → l < length b
+    → get_or b l 0 ≡ 3
+    → get_or r l 0 ≡ get_or a l 0 / 8
+u16_shr3_lane a b r l eq ia ib hb =
+    u_bin_lane u16.shr a b r l eq ia ib
+    ∙ ap (λ sh. get_or a l 0 / 2 ^ (sh % 16)) hb
+
+-- Extract lane `l` of `cast::<u8>()` from `u16` (value < 256 -> exact).
+pub u16_narrow_u8_lane :
+    (a r : List ℕ) (l : ℕ)
+    → r ≡ map (λ x. u8.from_number (u16.to_number x)) a
+    → l < length a → get_or a l 0 < 256
+    → get_or r l 0 ≡ get_or a l 0
+u16_narrow_u8_lane a r l hr hl ha =
+    ap (λ xs. get_or xs l 0) hr
+    ∙ get_or-map-lt (λ x. u8.from_number (u16.to_number x)) a l 0 0 hl
+    ∙ mod-eq_of_lt omega
+
+-- Extract an element upper bound `< b` from `EachItem` on a `List ℕ`.
+pub each_item_nat_lt :
+    (b : ℕ) (xs : List ℕ)
+    → ((i : ℕ) (v : ℕ) → get_elem? xs i ≡ some v → v < b)
+    → (i : ℕ) → i < length xs → get_or xs i 0 < b
+each_item_nat_lt b xs h i hlt =
+    h i (get_or xs i 0) (get_elem?-eq-get_or xs 0 hlt)
+
+-- Extract lane `i` of a 16-lane shuffle from `(a ++ b)` when `idx[i] < 16`.
+pub shuffle16_pick_lo :
+    (a b r idx : List ℕ) (i : ℕ)
+    → Picks 16 r (a ++ b) (λ k. get_or idx k 0)
+    → length a ≡ 16 → length b ≡ 16 → i < 16
+    → get_or idx i 0 < 16
+    → get_or r i 0 ≡ get_or a (get_or idx i 0) 0
+shuffle16_pick_lo a b r idx i hp ha hb hi hk =
+    let k = get_or idx i 0 in
+    let hlen : k < length (a ++ b) = omega (length-append a b, ha, hb, hk) in
+    let h_ab : get_elem? (a ++ b) k ≡ some (get_or a k 0) =
+        get_elem?-eq-get_or (a ++ b) 0 hlen
+        ∙ ap some (get_or-append a b 0 k (omega only (ha, hk))) in
+    let h_r : get_elem? r i ≡ some (get_or a k 0) = hp i hi ∙ h_ab in
+    sym (get_elem_to_get_or r i (get_or a k 0) h_r)
+
+-- Extract lane `i` of a 16-lane shuffle from `(a ++ b)` when `16 ≤ idx[i] < 32`.
+pub shuffle16_pick_hi :
+    (a b r idx : List ℕ) (i : ℕ)
+    → Picks 16 r (a ++ b) (λ k. get_or idx k 0)
+    → length a ≡ 16 → length b ≡ 16 → i < 16
+    → 16 ≤ get_or idx i 0 → get_or idx i 0 < 32
+    → get_or r i 0 ≡ get_or b (get_or idx i 0 - 16) 0
+shuffle16_pick_hi a b r idx i hp ha hb hi hlo hhi =
+    let k = get_or idx i 0 in
+    let hlen : k < length (a ++ b) = omega (length-append a b, ha, hb, hhi) in
+    let hsub : k - length a ≡ k - 16 = omega only ha in
+    let h_ab : get_elem? (a ++ b) k ≡ some (get_or b (k - 16) 0) =
+        get_elem?-eq-get_or (a ++ b) 0 hlen
+        ∙ ap some (get_or-append_right a b 0 k (omega only (ha, hlo))
+                   ∙ ap (λ d. get_or b d 0) hsub) in
+    let h_r : get_elem? r i ≡ some (get_or b (k - 16) 0) = hp i hi ∙ h_ab in
+    sym (get_elem_to_get_or r i (get_or b (k - 16) 0) h_r)

@@ -32,3 +32,4 @@ pub mod RingAlgebra
 pub mod SqrtMono
 pub mod BlockQuant
 pub mod IntSimdLanes
+pub mod GridIndex

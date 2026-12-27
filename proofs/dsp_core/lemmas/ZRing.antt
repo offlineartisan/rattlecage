@@ -22,7 +22,7 @@ to_rat z = nat (positive_part z) -ℚ nat (negative_part z)
       ≡ negative_part (a +ℤ b) + positive_part a + positive_part b
 +ℤ_parts_eq _ _ = omega integers
 
-nat_inj : (m n : ℕ) → nat m ≡ nat n → m ≡ n
+pub nat_inj : (m n : ℕ) → nat m ≡ nat n → m ≡ n
 nat_inj m n h =
     let le1 = nat_reflects m n (≤_of_≡ ℚ_algebra _ _ h) in
     let le2 = nat_reflects n m (≤_of_≡ ℚ_algebra _ _ (sym h)) in

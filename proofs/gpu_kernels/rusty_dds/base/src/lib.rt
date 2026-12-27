@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified scalar baseline (`rusty_dds_base`) for `Remade-With-Rust/rusty_dds` hot kernels,
+//! deduplicated against `@rattle_dsp_proofs//dsp_core`:
+//! - `downsample_3d_base`: exact integer 2x2x2 RGBA8 3D volume box filter (Regime A)
+//! - `hdr_texel_err_base` / `hdr_texel_err_idx_base`: exact ASTC HDR texel error (Regime B, 0 ULP)
+//! - `hdr_endpoint_err_base`: exact ASTC HDR endpoint squared distance (Regime B, 0 ULP)
+//! - `step_level_base`: exact linear scan over COLOR_NEAREST row (Regime A)
+
+use dsp_core::{add64, mul64, sub64};
+pub use dsp_core::f32_to_f64;
+
+ghost { from RattleIeee.Float use canonicalize };
+ghost { from native.List use get_or };
+
+// ============================================================================
+// Kernel 1: 3D Volume 2x2x2 RGBA8 Box Filter (scalar baseline)
+// ============================================================================
+
+#[inline(always)]
+pub fn box3d_scalar_pixel(
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    x: usize,
+    y: usize,
+    z: usize,
+    c: usize,
+) -> u8
+    requires {
+        (sw ≤ 4096) × (sh ≤ 4096)
+        × (x * 2 + 1 < sw) × (y * 2 + 1 < sh) × (c < 4)
+        × (specs.box3d_src_idx sw sh x y z 1 1 1 3 < length src.now)
+    }
+    ensures { result ≡ specs.box3d_voxel src.now sw sh x y z c }
+{
+    let slice = sw * sh * 4;
+    let row = sw * 4;
+    let z0 = (z * 2) * slice;
+    let z1 = (z * 2 + 1) * slice;
+    let r0 = (y * 2) * row;
+    let r1 = (y * 2 + 1) * row;
+    let x0 = (x * 2) * 4 + c;
+    let x1 = (x * 2 + 1) * 4 + c;
+    let s: u32 = (src[z0 + r0 + x0] as u32)
+        + (src[z0 + r0 + x1] as u32)
+        + (src[z0 + r1 + x0] as u32)
+        + (src[z0 + r1 + x1] as u32)
+        + (src[z1 + r0 + x0] as u32)
+        + (src[z1 + r0 + x1] as u32)
+        + (src[z1 + r1 + x0] as u32)
+        + (src[z1 + r1 + x1] as u32);
+    ((s + 4) >> 3) as u8
+}
+
+#[inline(never)]
+pub fn downsample_3d_base(src: &[u8], sw: usize, sh: usize, sd: usize, out: &mut [u8])
+    requires {
+        (2 ≤ sw) × (sw ≤ 4096)
+        × (2 ≤ sh) × (sh ≤ 4096)
+        × (2 ≤ sd) × (sd ≤ 4096)
+        × (sw * sh * sd * 4 ≤ length src.now)
+        × ((sw / 2) * (sh / 2) * (sd / 2) * 4 ≤ length out.old)
+    }
+    ensures len { length out.new ≡ length out.old }
+    ensures voxels {
+        (z y x c : ℕ) → z < sd / 2 → y < sh / 2 → x < sw / 2 → c < 4
+        → specs.nat_at out.new (specs.box3d_out_idx (sw / 2) (sh / 2) x y z c)
+            ≡ specs.box3d_voxel src.now sw sh x y z c
+    }
+{
+    let dw = sw / 2;
+    let dh = sh / 2;
+    let dd = sd / 2;
+    let mut z: usize = 0;
+    'loop_z: while z < dd {
+        let mut y: usize = 0;
+        'loop_y: while y < dh {
+            let mut x: usize = 0;
+            'loop_x: while x < dw {
+                let o = ((z * dh + y) * dw + x) * 4;
+                out[o] = box3d_scalar_pixel(src, sw, sh, x, y, z, 0);
+                out[o + 1] = box3d_scalar_pixel(src, sw, sh, x, y, z, 1);
+                out[o + 2] = box3d_scalar_pixel(src, sw, sh, x, y, z, 2);
+                out[o + 3] = box3d_scalar_pixel(src, sw, sh, x, y, z, 3);
+                x += 1;
+            }
+            y += 1;
+        }
+        z += 1;
+    }
+}
+
+// ============================================================================
+// Kernel 2: ASTC HDR Exact Texel Error (scalar baseline)
+// ============================================================================
+
+#[inline(always)]
+pub fn astc_lerp_scalar(e0: u16, e1: u16, w: u8) -> u16
+    requires { w ≤ 64 }
+    ensures { result ≡ specs.astc_lerp e0 e1 w }
+{
+    let wu = w as u32;
+    (((e0 as u32) * (64 - wu) + (e1 as u32) * wu + 32) >> 6) as u16
+}
+
+#[inline(always)]
+fn texel_step_scalar(
+    acc: f64,
+    e0: &[u16],
+    e1: &[u16],
+    w: u8,
+    t: &[f32],
+    base: usize,
+    chans: usize,
+) -> f64
+    requires {
+        (4 ≤ length e0.now) × (4 ≤ length e1.now)
+        × (w ≤ 64)
+        × (base + 4 ≤ length t.now)
+        × ((chans ≡ 3) ⊎ (chans ≡ 4))
+    }
+    ensures {
+        canonicalize result ≡ canonicalize (specs.texel_step_err acc e0.now e1.now w t.now base chans)
+    }
+{
+    let d0 = sub64(astc_lerp_scalar(e0[0], e1[0], w) as f64, f32_to_f64(t[base]));
+    let mut err = add64(acc, mul64(d0, d0));
+    let d1 = sub64(astc_lerp_scalar(e0[1], e1[1], w) as f64, f32_to_f64(t[base + 1]));
+    err = add64(err, mul64(d1, d1));
+    let d2 = sub64(astc_lerp_scalar(e0[2], e1[2], w) as f64, f32_to_f64(t[base + 2]));
+    err = add64(err, mul64(d2, d2));
+    if chans == 4 {
+        let d3 = sub64(astc_lerp_scalar(e0[3], e1[3], w) as f64, f32_to_f64(t[base + 3]));
+        err = add64(err, mul64(d3, d3));
+    }
+    err
+}
+
+#[inline(never)]
+pub fn hdr_texel_err_base(
+    e0: &[u16],
+    e1: &[u16],
+    eff: &[u8],
+    t: &[f32],
+    n: usize,
+    chans: usize,
+    bound: f64,
+) -> f64
+    requires {
+        (4 ≤ length e0.now) × (4 ≤ length e1.now)
+        × (n ≤ length eff.now) × (n * 4 ≤ length t.now) × (n ≤ 216)
+        × ((chans ≡ 3) ⊎ (chans ≡ 4))
+        × ((i : ℕ) → i < n → specs.nat_at eff.now i ≤ 64)
+    }
+    ensures {
+        canonicalize result ≡ canonicalize (specs.texel_err_spec e0.now e1.now eff.now t.now n chans bound)
+    }
+{
+    let mut err: f64 = 0.0_f64;
+    let mut i: usize = 0;
+    'loop_t: while i < n {
+        err = texel_step_scalar(err, e0, e1, eff[i], t, i * 4, chans);
+        if bound <= err {
+            return err;
+        }
+        i += 1;
+    }
+    err
+}
+
+#[inline(never)]
+pub fn hdr_texel_err_idx_base(
+    e0: &[u16],
+    e1: &[u16],
+    eff: &[u8],
+    t: &[f32],
+    idx: &[u8],
+    chans: usize,
+    bound: f64,
+) -> f64
+    requires {
+        (4 ≤ length e0.now) × (4 ≤ length e1.now)
+        × (216 ≤ length eff.now) × (864 ≤ length t.now)
+        × (length idx.now ≤ 216)
+        × ((chans ≡ 3) ⊎ (chans ≡ 4))
+        × ((k : ℕ) → k < length idx.now → specs.nat_at idx.now k < 216)
+        × ((i : ℕ) → i < 216 → specs.nat_at eff.now i ≤ 64)
+    }
+    ensures {
+        canonicalize result ≡ canonicalize (specs.texel_err_idx_spec e0.now e1.now eff.now t.now idx.now chans bound)
+    }
+{
+    let mut err: f64 = 0.0_f64;
+    let mut k: usize = 0;
+    let m = idx.len();
+    'loop_k: while k < m {
+        let i = idx[k] as usize;
+        err = texel_step_scalar(err, e0, e1, eff[i], t, i * 4, chans);
+        if bound <= err {
+            return err;
+        }
+        k += 1;
+    }
+    err
+}
+
+// ============================================================================
+// Kernel 3: ASTC HDR Endpoint Distance (scalar baseline)
+// ============================================================================
+
+#[inline(never)]
+pub fn hdr_endpoint_err_base(
+    e0: &[u16],
+    e1: &[u16],
+    t0: &[f64],
+    t1: &[f64],
+    chans: usize,
+) -> f64
+    requires {
+        (4 ≤ length e0.now) × (4 ≤ length e1.now)
+        × (4 ≤ length t0.now) × (4 ≤ length t1.now)
+        × ((chans ≡ 3) ⊎ (chans ≡ 4))
+    }
+    ensures {
+        canonicalize result ≡ canonicalize (specs.endpoint_err_spec e0.now e1.now t0.now t1.now chans)
+    }
+{
+    let a0 = sub64(e0[0] as f64, t0[0]);
+    let b0 = sub64(e1[0] as f64, t1[0]);
+    let mut e = add64(0.0_f64, add64(mul64(a0, a0), mul64(b0, b0)));
+
+    let a1 = sub64(e0[1] as f64, t0[1]);
+    let b1 = sub64(e1[1] as f64, t1[1]);
+    e = add64(e, add64(mul64(a1, a1), mul64(b1, b1)));
+
+    let a2 = sub64(e0[2] as f64, t0[2]);
+    let b2 = sub64(e1[2] as f64, t1[2]);
+    e = add64(e, add64(mul64(a2, a2), mul64(b2, b2)));
+
+    if chans == 4 {
+        let a3 = sub64(e0[3] as f64, t0[3]);
+        let b3 = sub64(e1[3] as f64, t1[3]);
+        e = add64(e, add64(mul64(a3, a3), mul64(b3, b3)));
+    }
+    e
+}
+
+// ============================================================================
+// Kernel 4: ASTC Quantization Step-Level Linear Scan (scalar baseline)
+// ============================================================================
+
+#[inline(never)]
+pub fn step_level_base(row: &[u8], x: u8, up: u8) -> u16
+    requires { 256 ≤ length row.now }
+    ensures { result ≡ specs.step_level_spec row.now x up }
+{
+    if up != 0 {
+        let mut y: usize = (x as usize) + 1;
+        'scan_up: while y < 256 {
+            let q = row[y];
+            if q > x {
+                return q as u16;
+            }
+            y += 1;
+        }
+        65535_u16
+    } else {
+        let mut rem: usize = x as usize;
+        'scan_dn: while rem > 0 {
+            rem -= 1;
+            let q = row[rem];
+            if q < x {
+                return q as u16;
+            }
+        }
+        65535_u16
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_base_smoke()
+        panics_only_if { ⊤ }
+    {
+        let src = [
+            10u8, 20, 30, 255, 10, 20, 30, 255,
+            10, 20, 30, 255, 10, 20, 30, 255,
+            10, 20, 30, 255, 10, 20, 30, 255,
+            10, 20, 30, 255, 10, 20, 30, 255,
+        ];
+        let mut out = [0u8; 4];
+        downsample_3d_base(&src, 2, 2, 2, &mut out);
+        assert!(out[0] == 10 && out[1] == 20 && out[2] == 30 && out[3] == 255);
+
+        let e0 = [1000u16, 2000, 3000, 65535];
+        let e1 = [2000u16, 4000, 5000, 65535];
+        let eff = [32u8; 4];
+        let t = [
+            1500.0f32, 3000.0, 4000.0, 65535.0,
+            1500.0, 3000.0, 4000.0, 65535.0,
+            1500.0, 3000.0, 4000.0, 65535.0,
+            1500.0, 3000.0, 4000.0, 65535.0,
+        ];
+        let err = hdr_texel_err_base(&e0, &e1, &eff, &t, 4, 3, 1e30);
+        assert!(err == 0.0);
+
+        let mut row = [128u8; 256];
+        row[0] = 0;
+        row[255] = 255;
+        assert!(step_level_base(&row, 0, 1) == 128);
+        assert!(step_level_base(&row, 0, 0) == 65535);
+        assert!(step_level_base(&row, 128, 1) == 255);
+        assert!(step_level_base(&row, 128, 0) == 0);
+        assert!(step_level_base(&row, 255, 1) == 65535);
+    }
+}

@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: MIT
+-- ASTC HDR texel-error walk unfolding and canonicalization lemmas for `rusty_dds`.
+-- Generic 2D/3D grid indexing, `lerp6_lt_65536`, and `get_elem_to_get_or` live in
+-- `@rattle_dsp_proofs//dsp_core`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.rusty_dds_base.specs use nat_at, texel_err_from, texel_err_idx_from, texel_step_err
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, canonicalize
+from std.Bool use cond
+from std.List use List
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Step unfolding for texel_err_from when i < n.
+pub texel_err_from_step :
+    (e0 e1 eff : List ℕ) (t : List Float) (chans : ℕ) (bound acc : Float) (i n : ℕ)
+    → i < n
+    → texel_err_from e0 e1 eff t chans bound acc i (n - i)
+      ≡ (let next = texel_step_err acc e0 e1 (nat_at eff i) t (i * 4) chans in
+         cond (le bound next) next (texel_err_from e0 e1 eff t chans bound next (i + 1) (n - (i + 1))))
+texel_err_from_step e0 e1 eff t chans bound acc i n lt =
+    let rem_eq : n - i ≡ suc (n - (i + 1)) = omega in
+    let suc_eq : suc i ≡ i + 1 = omega in
+    ap (λ r. texel_err_from e0 e1 eff t chans bound acc i r) rem_eq
+    ∙ ap (λ j.
+            let next = texel_step_err acc e0 e1 (nat_at eff i) t (i * 4) chans in
+            cond (le bound next) next (texel_err_from e0 e1 eff t chans bound next j (n - (i + 1))))
+         suc_eq
+
+-- Step unfolding for texel_err_idx_from when k < m.
+pub texel_err_idx_from_step :
+    (e0 e1 eff : List ℕ) (t : List Float) (idx : List ℕ) (chans : ℕ) (bound acc : Float) (k m : ℕ)
+    → k < m
+    → texel_err_idx_from e0 e1 eff t idx chans bound acc k (m - k)
+      ≡ (let ti = nat_at idx k in
+         let next = texel_step_err acc e0 e1 (nat_at eff ti) t (ti * 4) chans in
+         cond (le bound next) next (texel_err_idx_from e0 e1 eff t idx chans bound next (k + 1) (m - (k + 1))))
+texel_err_idx_from_step e0 e1 eff t idx chans bound acc k m lt =
+    let rem_eq : m - k ≡ suc (m - (k + 1)) = omega in
+    let suc_eq : suc k ≡ k + 1 = omega in
+    ap (λ r. texel_err_idx_from e0 e1 eff t idx chans bound acc k r) rem_eq
+    ∙ ap (λ j.
+            let ti = nat_at idx k in
+            let next = texel_step_err acc e0 e1 (nat_at eff ti) t (ti * 4) chans in
+            cond (le bound next) next (texel_err_idx_from e0 e1 eff t idx chans bound next j (m - (k + 1))))
+         suc_eq
+
+-- Canonicalizing the accumulator preserves texel_err_from.
+pub texel_err_from_canon :
+    (e0 e1 eff : List ℕ) (t : List Float) (chans : ℕ) (bound a b : Float) (i rem : ℕ)
+    → canonicalize a ≡ canonicalize b
+    → canonicalize (texel_err_from e0 e1 eff t chans bound a i rem)
+      ≡ canonicalize (texel_err_from e0 e1 eff t chans bound b i rem)
+texel_err_from_canon _ _ _ _ _ _ _ _ _ zero eq = eq
+texel_err_from_canon e0 e1 eff t chans bound a b i (suc rem) eq =
+    let step_eq : texel_step_err a e0 e1 (nat_at eff i) t (i * 4) chans
+                  ≡ texel_step_err b e0 e1 (nat_at eff i) t (i * 4) chans =
+        grind (canon, eq) in
+    rw step_eq refl
+
+-- Canonicalizing the accumulator preserves texel_err_idx_from.
+pub texel_err_idx_from_canon :
+    (e0 e1 eff : List ℕ) (t : List Float) (idx : List ℕ) (chans : ℕ) (bound a b : Float) (k rem : ℕ)
+    → canonicalize a ≡ canonicalize b
+    → canonicalize (texel_err_idx_from e0 e1 eff t idx chans bound a k rem)
+      ≡ canonicalize (texel_err_idx_from e0 e1 eff t idx chans bound b k rem)
+texel_err_idx_from_canon _ _ _ _ _ _ _ _ _ _ zero eq = eq
+texel_err_idx_from_canon e0 e1 eff t idx chans bound a b k (suc rem) eq =
+    let ti = nat_at idx k in
+    let step_eq : texel_step_err a e0 e1 (nat_at eff ti) t (ti * 4) chans
+                  ≡ texel_step_err b e0 e1 (nat_at eff ti) t (ti * 4) chans =
+        grind (canon, eq) in
+    rw step_eq refl
