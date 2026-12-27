@@ -1,0 +1,70 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_powers
+from Rattle.core.specs.Lemmas.Numbers.Integers.Signed use signed
+from Rattle.core.specs.Lemmas.Numbers.Integers.Ring use *ℤ-neg_ℤ, neg_ℤ-*ℤ
+from Rattle.cordic_asin.crate.needs use mul_by_sign-returns-goal
+from RattleIntegers.Integer use floor_div, neg_ℤ, negative, negsuc
+from native.Nat use add-mul-div_right, div-eq_of_lt, pow-le-pow_right
+from native.Bits use two-pow-pos
+from Prim.Native.Nat use suc, zero
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use
+    inl, inr, Bool, false, true, cond, length, ltb, take, ℕ, ℤ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌, ◌^◌, ◌*◌, ◌/◌, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, pos
+
+pub ruleset default_tactic = (auto, with_powers, signed)
+
+-- Multiplying by a power of two and shifting back changes nothing.
+pub cancel-suc : (a : ℤ) (q : ℕ) → floor_div (a *ℤ pos (suc q)) (suc q) ≡ a
+cancel-suc (pos m) q =
+    let h : (0 + m * suc q) / suc q ≡ 0 / suc q + m = add-mul-div_right 0 m omega in
+    let z : 0 / suc q ≡ 0 = div-eq_of_lt omega in
+    let k : (m * suc q) / suc q ≡ m = grind only (h, z) in
+    ap pos k
+cancel-suc (negsuc m) q =
+    let product : suc m * suc q ≡ suc (q + m * suc q) = omega in
+    let h : (q + m * suc q) / suc q ≡ q / suc q + m = add-mul-div_right q m omega in
+    let z : q / suc q ≡ 0 = div-eq_of_lt omega in
+    let k : (q + m * suc q) / suc q ≡ m = grind only (h, z) in
+    ap (λ n. floor_div (negative n) (suc q)) product ∙ ap negsuc k
+
+pub cancel : (a : ℤ) (p : ℕ) → 0 < p → floor_div (a *ℤ pos p) p ≡ a
+cancel a zero positive =
+    let impossible : ⊥ = omega in
+    absurd impossible
+cancel a (suc q) _ = cancel-suc a q
+
+pub mul_by_sign-returns {𝓁} : mul_by_sign-returns-goal {𝓁}
+mul_by_sign-returns known =
+    let small : 2 ^ known.args.f ≤ 2 ^ 61 = pow-le-pow_right omega known.requires in
+    let positive : 0 < 2 ^ known.args.f = two-pow-pos known.args.f in
+    let one-is : known.one.result ≡ pos (2 ^ known.args.f) = grind (known.one.is, small) in
+    elim known.if-negative.branch [
+        inl way ↦
+            let flipped : known.args.a *ℤ neg_ℤ (pos (2 ^ known.args.f))
+                    ≡ neg_ℤ known.args.a *ℤ pos (2 ^ known.args.f) =
+                *ℤ-neg_ℤ known.args.a (pos (2 ^ known.args.f))
+                ∙ sym (neg_ℤ-*ℤ known.args.a (pos (2 ^ known.args.f))) in
+            let b-is : known.if-negative.b ≡ neg_ℤ (pos (2 ^ known.args.f)) =
+                way.b-is ∙ way.b.is ∙ ap neg_ℤ one-is in
+            let wide-is : known.wide.result ≡ neg_ℤ known.args.a =
+                known.wide.is
+                ∙ ap (λ b. floor_div (known.args.a *ℤ b) (2 ^ known.args.f)) b-is
+                ∙ ap (λ x. floor_div x (2 ^ known.args.f)) flipped
+                ∙ cancel (neg_ℤ known.args.a) (2 ^ known.args.f) positive in
+            elim known.if-wide-gt.branch [
+                inl high ↦ grind (wide-is, high.value-is, high.if-wide-gt.is, way.if-negative.is, known.ranges.a)
+              | inr low ↦ grind (wide-is, low.value-is, low.if-wide-gt.is, way.if-negative.is, known.ranges.a)
+            ]
+      | inr way ↦
+            let b-is : known.if-negative.b ≡ pos (2 ^ known.args.f) = way.b-is ∙ one-is in
+            let wide-is : known.wide.result ≡ known.args.a =
+                known.wide.is
+                ∙ ap (λ b. floor_div (known.args.a *ℤ b) (2 ^ known.args.f)) b-is
+                ∙ cancel known.args.a (2 ^ known.args.f) positive in
+            elim known.if-wide-gt.branch [
+                inl high ↦ grind (wide-is, high.value-is, high.if-wide-gt.is, way.if-negative.is, known.ranges.a)
+              | inr low ↦ grind (wide-is, low.value-is, low.if-wide-gt.is, way.if-negative.is, known.ranges.a)
+            ]
+    ]

@@ -1,0 +1,79 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.sleef_opt.crate.given use
+    atanf_u35_opt-given, cbrtf_u35_opt-given, cosf_u35_opt-given, expf_u10_opt-given,
+    hypotf_u35_opt-given, logf_u35_opt-given, sinf_u35_opt-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub sinf_u35_opt {𝓁} : sinf_u35_opt-given {𝓁, _}
+sinf_u35_opt = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i8 = λ now. (now.i8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i8-measure = λ now. now.n - now.i8;
+  loop-it = λ now. (now.it ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-it-measure = λ now. now.n - now.it;
+}
+
+abbrev pub cosf_u35_opt {𝓁} : cosf_u35_opt-given {𝓁, _}
+cosf_u35_opt = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i8 = λ now. (now.i8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i8-measure = λ now. now.n - now.i8;
+  loop-it = λ now. (now.it ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-it-measure = λ now. now.n - now.it;
+}
+
+abbrev pub expf_u10_opt {𝓁} : expf_u10_opt-given {𝓁, _}
+expf_u10_opt = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i8 = λ now. (now.i8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i8-measure = λ now. now.n - now.i8;
+  loop-it = λ now. (now.it ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-it-measure = λ now. now.n - now.it;
+}
+
+abbrev pub logf_u35_opt {𝓁} : logf_u35_opt-given {𝓁, _}
+logf_u35_opt = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i8 = λ now. (now.i8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i8-measure = λ now. now.n - now.i8;
+  loop-it = λ now. (now.it ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-it-measure = λ now. now.n - now.it;
+}
+
+abbrev pub atanf_u35_opt {𝓁} : atanf_u35_opt-given {𝓁, _}
+atanf_u35_opt = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i8 = λ now. (now.i8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i8-measure = λ now. now.n - now.i8;
+  loop-it = λ now. (now.it ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-it-measure = λ now. now.n - now.it;
+}
+
+abbrev pub cbrtf_u35_opt {𝓁} : cbrtf_u35_opt-given {𝓁, _}
+cbrtf_u35_opt = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i8 = λ now. (now.i8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i8-measure = λ now. now.n - now.i8;
+  loop-it = λ now. (now.it ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-it-measure = λ now. now.n - now.it;
+}
+
+abbrev pub hypotf_u35_opt {𝓁} : hypotf_u35_opt-given {𝓁, _}
+hypotf_u35_opt = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i8 = λ now. (now.i8 ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i8-measure = λ now. now.n - now.i8;
+  loop-it = λ now. (now.it ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-it-measure = λ now. now.n - now.it;
+}

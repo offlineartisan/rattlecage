@@ -1,0 +1,233 @@
+-- Regime B binary32 & algebraic ℚ specifications for `shibatch/sleef` v4.0.0.
+
+from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32
+from RattleIeee.Arithmetic use add, div, mul, mul_add, sqrt, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, binary32
+from reals.Rational.Rat use ℚ, 𝟙, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌*◌ as ◌*ℚ◌
+
+pub from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32
+
+-- Exact IEEE-754 binary32 SLEEF polynomial constants.
+abbrev pub sleef_one32 : Float
+sleef_one32 = of_bits binary32 1065353216
+
+abbrev pub sleef_neg_one32 : Float
+sleef_neg_one32 = of_bits binary32 3212836864
+
+abbrev pub sleef_sin_c3 : Float
+sleef_sin_c3 = of_bits binary32 909052551
+
+abbrev pub sleef_sin_c2 : Float
+sleef_sin_c2 = of_bits binary32 3109010155
+
+abbrev pub sleef_sin_c1 : Float
+sleef_sin_c1 = of_bits binary32 1007191927
+
+abbrev pub sleef_sin_c0 : Float
+sleef_sin_c0 = of_bits binary32 3190467238
+
+abbrev pub sleef_exp_c5 : Float
+sleef_exp_c5 = of_bits binary32 961555418
+
+abbrev pub sleef_exp_c4 : Float
+sleef_exp_c4 = of_bits binary32 985044681
+
+abbrev pub sleef_exp_c3 : Float
+sleef_exp_c3 = of_bits binary32 1007192230
+
+abbrev pub sleef_exp_c2 : Float
+sleef_exp_c2 = of_bits binary32 1026206330
+
+abbrev pub sleef_exp_c1 : Float
+sleef_exp_c1 = of_bits binary32 1042983595
+
+abbrev pub sleef_exp_c0 : Float
+sleef_exp_c0 = of_bits binary32 1056964608
+
+abbrev pub sleef_log_c4 : Float
+sleef_log_c4 = of_bits binary32 1047856784
+
+abbrev pub sleef_log_c3 : Float
+sleef_log_c3 = of_bits binary32 1049756516
+
+abbrev pub sleef_log_c2 : Float
+sleef_log_c2 = of_bits binary32 1053609362
+
+abbrev pub sleef_log_c1 : Float
+sleef_log_c1 = of_bits binary32 1059760811
+
+abbrev pub sleef_log_c0 : Float
+sleef_log_c0 = of_bits binary32 1073741824
+
+abbrev pub sleef_atan_c7 : Float
+sleef_atan_c7 = of_bits binary32 993594573
+
+abbrev pub sleef_atan_c6 : Float
+sleef_atan_c6 = of_bits binary32 3162683405
+
+abbrev pub sleef_atan_c5 : Float
+sleef_atan_c5 = of_bits binary32 1026431414
+
+abbrev pub sleef_atan_c4 : Float
+sleef_atan_c4 = of_bits binary32 3180945402
+
+abbrev pub sleef_atan_c3 : Float
+sleef_atan_c3 = of_bits binary32 1037683954
+
+abbrev pub sleef_atan_c2 : Float
+sleef_atan_c2 = of_bits binary32 3188813727
+
+abbrev pub sleef_atan_c1 : Float
+sleef_atan_c1 = of_bits binary32 1045215655
+
+abbrev pub sleef_atan_c0 : Float
+sleef_atan_c0 = of_bits binary32 3198855773
+
+abbrev pub sleef_cbrt_c5 : Float
+sleef_cbrt_c5 = of_bits binary32 3206152225
+
+abbrev pub sleef_cbrt_c4 : Float
+sleef_cbrt_c4 = of_bits binary32 1077184883
+
+abbrev pub sleef_cbrt_c3 : Float
+sleef_cbrt_c3 = of_bits binary32 3232827299
+
+abbrev pub sleef_cbrt_c2 : Float
+sleef_cbrt_c2 = of_bits binary32 1086111377
+
+abbrev pub sleef_cbrt_c1 : Float
+sleef_cbrt_c1 = of_bits binary32 3228815240
+
+abbrev pub sleef_cbrt_c0 : Float
+sleef_cbrt_c0 = of_bits binary32 1074681875
+
+abbrev pub sleef_two_thirds32 : Float
+sleef_two_thirds32 = of_bits binary32 1059760811
+
+-- Exact non-FMA multiply-accumulate in IEEE-754 binary32.
+abbrev pub sleef_mla32 : Float → Float → Float → Float
+sleef_mla32 a b c = add binary32 (mul binary32 a b) c
+
+-- Exact binary32 sin/cos odd Horner polynomial: (s * (u * d)) + d.
+abbrev pub sleef_sin_poly32 : Float → Float → Float
+sleef_sin_poly32 d s =
+    let u1 = sleef_mla32 sleef_sin_c3 s sleef_sin_c2 in
+    let u2 = sleef_mla32 u1 s sleef_sin_c1 in
+    let u3 = sleef_mla32 u2 s sleef_sin_c0 in
+    add binary32 (mul binary32 s (mul binary32 u3 d)) d
+
+-- Exact binary32 exp Horner polynomial: 1.0 + ((s * s) * u + s).
+abbrev pub sleef_exp_poly32 : Float → Float
+sleef_exp_poly32 s =
+    let u1 = sleef_mla32 sleef_exp_c5 s sleef_exp_c4 in
+    let u2 = sleef_mla32 u1 s sleef_exp_c3 in
+    let u3 = sleef_mla32 u2 s sleef_exp_c2 in
+    let u4 = sleef_mla32 u3 s sleef_exp_c1 in
+    let u5 = sleef_mla32 u4 s sleef_exp_c0 in
+    add binary32 sleef_one32 (sleef_mla32 (mul binary32 s s) u5 s)
+
+-- Exact binary32 log Horner polynomial: x * t + e_ln2.
+abbrev pub sleef_log_poly32 : Float → Float → Float → Float
+sleef_log_poly32 x x2 e_ln2 =
+    let t1 = sleef_mla32 sleef_log_c4 x2 sleef_log_c3 in
+    let t2 = sleef_mla32 t1 x2 sleef_log_c2 in
+    let t3 = sleef_mla32 t2 x2 sleef_log_c1 in
+    let t4 = sleef_mla32 t3 x2 sleef_log_c0 in
+    sleef_mla32 x t4 e_ln2
+
+-- Exact binary32 atan Estrin polynomial on s in [0, 1].
+abbrev pub sleef_atan_poly32 : Float → Float → Float
+sleef_atan_poly32 s t =
+    let t2 = mul binary32 t t in
+    let t4 = mul binary32 t2 t2 in
+    let p_hi = sleef_mla32 t2 (sleef_mla32 t sleef_atan_c7 sleef_atan_c6) (sleef_mla32 t sleef_atan_c5 sleef_atan_c4) in
+    let p_lo = sleef_mla32 t2 (sleef_mla32 t sleef_atan_c3 sleef_atan_c2) (sleef_mla32 t sleef_atan_c1 sleef_atan_c0) in
+    let u = sleef_mla32 t4 p_hi p_lo in
+    sleef_mla32 s (mul binary32 t u) s
+
+-- Exact binary32 cbrt Horner + Halley/Newton refinement step.
+abbrev pub sleef_cbrt_poly_newton32 : Float → Float → Float
+sleef_cbrt_poly_newton32 d q =
+    let x1 = sleef_mla32 sleef_cbrt_c5 d sleef_cbrt_c4 in
+    let x2 = sleef_mla32 x1 d sleef_cbrt_c3 in
+    let x3 = sleef_mla32 x2 d sleef_cbrt_c2 in
+    let x4 = sleef_mla32 x3 d sleef_cbrt_c1 in
+    let x5 = sleef_mla32 x4 d sleef_cbrt_c0 in
+    let y = mul binary32 (mul binary32 d x5) x5 in
+    let resid = sleef_mla32 y x5 sleef_neg_one32 in
+    let step = sub binary32 y (mul binary32 (mul binary32 sleef_two_thirds32 y) resid) in
+    mul binary32 step q
+
+-- Exact binary32 scaled hypot core: mx * sqrt((mn/mx)^2 + 1).
+abbrev pub sleef_hypot_core32 : Float → Float → Float
+sleef_hypot_core32 mn mx =
+    let t = div binary32 mn mx in
+    mul binary32 mx (sqrt binary32 (sleef_mla32 t t sleef_one32))
+
+-- FMA versions for AVX2 `sleef_opt` lane-wise exact specs.
+abbrev pub sleef_sin_poly_fma32 : Float → Float → Float
+sleef_sin_poly_fma32 d s =
+    let u1 = mul_add binary32 sleef_sin_c3 s sleef_sin_c2 in
+    let u2 = mul_add binary32 u1 s sleef_sin_c1 in
+    let u3 = mul_add binary32 u2 s sleef_sin_c0 in
+    mul_add binary32 (mul binary32 s u3) d d
+
+abbrev pub sleef_exp_poly_fma32 : Float → Float
+sleef_exp_poly_fma32 s =
+    let u1 = mul_add binary32 sleef_exp_c5 s sleef_exp_c4 in
+    let u2 = mul_add binary32 u1 s sleef_exp_c3 in
+    let u3 = mul_add binary32 u2 s sleef_exp_c2 in
+    let u4 = mul_add binary32 u3 s sleef_exp_c1 in
+    let u5 = mul_add binary32 u4 s sleef_exp_c0 in
+    add binary32 sleef_one32 (mul_add binary32 (mul binary32 s s) u5 s)
+
+abbrev pub sleef_log_poly_fma32 : Float → Float → Float → Float
+sleef_log_poly_fma32 x x2 e_ln2 =
+    let t1 = mul_add binary32 sleef_log_c4 x2 sleef_log_c3 in
+    let t2 = mul_add binary32 t1 x2 sleef_log_c2 in
+    let t3 = mul_add binary32 t2 x2 sleef_log_c1 in
+    let t4 = mul_add binary32 t3 x2 sleef_log_c0 in
+    mul_add binary32 x t4 e_ln2
+
+abbrev pub sleef_atan_poly_fma32 : Float → Float → Float
+sleef_atan_poly_fma32 s t =
+    let t2 = mul binary32 t t in
+    let t4 = mul binary32 t2 t2 in
+    let p_hi = mul_add binary32 t2 (mul_add binary32 t sleef_atan_c7 sleef_atan_c6) (mul_add binary32 t sleef_atan_c5 sleef_atan_c4) in
+    let p_lo = mul_add binary32 t2 (mul_add binary32 t sleef_atan_c3 sleef_atan_c2) (mul_add binary32 t sleef_atan_c1 sleef_atan_c0) in
+    let u = mul_add binary32 t4 p_hi p_lo in
+    mul_add binary32 s (mul binary32 t u) s
+
+abbrev pub sleef_cbrt_poly_newton_fma32 : Float → Float → Float
+sleef_cbrt_poly_newton_fma32 d q =
+    let x1 = mul_add binary32 sleef_cbrt_c5 d sleef_cbrt_c4 in
+    let x2 = mul_add binary32 x1 d sleef_cbrt_c3 in
+    let x3 = mul_add binary32 x2 d sleef_cbrt_c2 in
+    let x4 = mul_add binary32 x3 d sleef_cbrt_c1 in
+    let x5 = mul_add binary32 x4 d sleef_cbrt_c0 in
+    let y = mul binary32 (mul binary32 d x5) x5 in
+    let resid = mul_add binary32 y x5 sleef_neg_one32 in
+    let step = sub binary32 y (mul binary32 (mul binary32 sleef_two_thirds32 y) resid) in
+    mul binary32 step q
+
+abbrev pub sleef_hypot_core_fma32 : Float → Float → Float
+sleef_hypot_core_fma32 mn mx =
+    let t = div binary32 mn mx in
+    mul binary32 mx (sqrt binary32 (mul_add binary32 t t sleef_one32))
+
+-- Rational (ℚ) polynomial & refinement specs for exact algebraic theorems.
+abbrev pub sleef_horner7_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+sleef_horner7_q t c7 c6 c5 c4 c3 c2 c1 c0 =
+    ((((((c7 *ℚ t +ℚ c6) *ℚ t +ℚ c5) *ℚ t +ℚ c4) *ℚ t +ℚ c3) *ℚ t +ℚ c2) *ℚ t +ℚ c1) *ℚ t +ℚ c0
+
+abbrev pub sleef_estrin7_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+sleef_estrin7_q t c7 c6 c5 c4 c3 c2 c1 c0 =
+    let t2 = t *ℚ t in
+    let t4 = t2 *ℚ t2 in
+    let p_hi = t2 *ℚ (t *ℚ c7 +ℚ c6) +ℚ (t *ℚ c5 +ℚ c4) in
+    let p_lo = t2 *ℚ (t *ℚ c3 +ℚ c2) +ℚ (t *ℚ c1 +ℚ c0) in
+    t4 *ℚ p_hi +ℚ p_lo
+
+abbrev pub sleef_cbrt_newton_q : ℚ → ℚ → ℚ → ℚ
+sleef_cbrt_newton_q y x c = y -ℚ (c *ℚ y) *ℚ (y *ℚ x -ℚ 𝟙)

@@ -1,0 +1,627 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Roofline-optimized proved branchless AVX2 `f32x8` + `i32x8`/`u32x8` kernels for `shibatch/sleef` v4.0.0.
+//! Contract: Regime B (`f32`, SLEEF `u35` <= 3.5 ULP and `expf_u10` <= 2 ULP,
+//! 0 NaN/Inf on domain, exact `-0.0` sign preservation on `sinf` and `atanf`).
+//!
+//! All 7 kernels process 16 floats per iteration (2x unrolled `f32x8`), followed by an 8-wide
+//! `f32x8` cleanup and scalar tail, with zero scalar branches in the vector loops and
+//! proof-discharged bounds checks (`from_slice_unchecked` / `copy_to_slice_unchecked`).
+
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use sleef_base::{
+    sleef_atanf_u35_scalar, sleef_cbrtf_u35_scalar, sleef_cosf_u35_scalar,
+    sleef_expf_u10_scalar, sleef_hypotf_u35_scalar, sleef_logf_u35_scalar,
+    sleef_sinf_u35_scalar,
+};
+
+const M_1_PI_F: f32 = 0.318309886183790671537767526745028724_f32;
+const M_PI_2_F: f32 = 1.57079632679489661923132169163975144_f32;
+
+const PI_AF: f32 = 3.140625_f32;
+const PI_BF: f32 = 0.0009670257568359375_f32;
+const PI_CF: f32 = 6.2771141529083251953e-07_f32;
+const PI_DF: f32 = 1.2154201256553420762e-10_f32;
+
+const R_LN2F: f32 = 1.442695040888963407359924681001892137426645954152985934135449406931_f32;
+const L2UF: f32 = 0.693145751953125_f32;
+const L2LF: f32 = 1.428606765330187045e-06_f32;
+const MAGIC_F32: f32 = 12582912.0_f32;
+const MAGIC_I32: i32 = 0x4b40_0000_i32;
+
+const SIN_C3: f32 = 2.6083159809786593541503e-06_f32;
+const SIN_C2: f32 = -0.0001981069071916863322258_f32;
+const SIN_C1: f32 = 0.00833307858556509017944336_f32;
+const SIN_C0: f32 = -0.166666597127914428710938_f32;
+
+const EXP_C5: f32 = 0.000198527617612853646278381_f32;
+const EXP_C4: f32 = 0.00139304355252534151077271_f32;
+const EXP_C3: f32 = 0.00833336077630519866943359_f32;
+const EXP_C2: f32 = 0.0416664853692054748535156_f32;
+const EXP_C1: f32 = 0.166666671633720397949219_f32;
+const EXP_C0: f32 = 0.5_f32;
+
+const LOG_C4: f32 = 0.2392828464508056640625_f32;
+const LOG_C3: f32 = 0.28518211841583251953125_f32;
+const LOG_C2: f32 = 0.400005877017974853515625_f32;
+const LOG_C1: f32 = 0.666666686534881591796875_f32;
+const LOG_C0: f32 = 2.0_f32;
+
+const ATAN_C7: f32 = 0.00282363896258175373077393_f32;
+const ATAN_C6: f32 = -0.0159569028764963150024414_f32;
+const ATAN_C5: f32 = 0.0425049886107444763183594_f32;
+const ATAN_C4: f32 = -0.0748900920152664184570312_f32;
+const ATAN_C3: f32 = 0.106347933411598205566406_f32;
+const ATAN_C2: f32 = -0.142027363181114196777344_f32;
+const ATAN_C1: f32 = 0.199926957488059997558594_f32;
+const ATAN_C0: f32 = -0.333331018686294555664062_f32;
+
+const CBRT_C5: f32 = -0.601564466953277587890625_f32;
+const CBRT_C4: f32 = 2.8208892345428466796875_f32;
+const CBRT_C3: f32 = -5.532182216644287109375_f32;
+const CBRT_C2: f32 = 5.898262500762939453125_f32;
+const CBRT_C1: f32 = -3.8095417022705078125_f32;
+const CBRT_C0: f32 = 2.2241256237030029296875_f32;
+const TWO_THIRDS_F: f32 = 0.6666666666666666_f32;
+
+// ============================================================================
+// Zero-cost register bit-casts between f32x8, u32x8, and i32x8
+// ============================================================================
+
+#[inline(always)]
+fn f32x8_to_u32x8(v: f32x8) -> u32x8 {
+    let a = v.to_array();
+    u32x8::from_array([
+        a[0].to_bits(), a[1].to_bits(), a[2].to_bits(), a[3].to_bits(),
+        a[4].to_bits(), a[5].to_bits(), a[6].to_bits(), a[7].to_bits(),
+    ])
+}
+
+#[inline(always)]
+fn u32x8_to_f32x8(v: u32x8) -> f32x8 {
+    let a = v.to_array();
+    f32x8::from_array([
+        f32::from_bits(a[0]), f32::from_bits(a[1]), f32::from_bits(a[2]), f32::from_bits(a[3]),
+        f32::from_bits(a[4]), f32::from_bits(a[5]), f32::from_bits(a[6]), f32::from_bits(a[7]),
+    ])
+}
+
+#[inline(always)]
+fn f32x8_to_i32x8(v: f32x8) -> i32x8 {
+    f32x8_to_u32x8(v).cast_signed()
+}
+
+#[inline(always)]
+fn i32x8_to_f32x8(v: i32x8) -> f32x8 {
+    u32x8_to_f32x8(v.cast_unsigned())
+}
+
+// ============================================================================
+// Proved 8-wide AVX2 FMA polynomial & core building blocks (lane-wise exact)
+// ============================================================================
+
+/// 8-wide exact FMA odd Horner polynomial for `sin`/`cos`.
+#[inline(always)]
+pub fn sin_poly_f32x8(d: f32x8, s: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ specs.sleef_sin_poly_fma32 (specs.lane_f32 d l) (specs.lane_f32 s l)
+    }
+{
+    let u1 = f32x8::splat(SIN_C3).mul_add(s, f32x8::splat(SIN_C2));
+    let u2 = u1.mul_add(s, f32x8::splat(SIN_C1));
+    let u3 = u2.mul_add(s, f32x8::splat(SIN_C0));
+    let su = s * u3;
+    su.mul_add(d, d)
+}
+
+/// 8-wide exact FMA Horner polynomial for `exp`.
+#[inline(always)]
+pub fn exp_poly_f32x8(s: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l ≡ specs.sleef_exp_poly_fma32 (specs.lane_f32 s l)
+    }
+{
+    let u1 = f32x8::splat(EXP_C5).mul_add(s, f32x8::splat(EXP_C4));
+    let u2 = u1.mul_add(s, f32x8::splat(EXP_C3));
+    let u3 = u2.mul_add(s, f32x8::splat(EXP_C2));
+    let u4 = u3.mul_add(s, f32x8::splat(EXP_C1));
+    let u5 = u4.mul_add(s, f32x8::splat(EXP_C0));
+    let s2 = s * s;
+    let p = s2.mul_add(u5, s);
+    f32x8::splat(1.0_f32) + p
+}
+
+/// 8-wide exact FMA Horner polynomial for `log`.
+#[inline(always)]
+pub fn log_poly_f32x8(x: f32x8, x2: f32x8, e_ln2: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ specs.sleef_log_poly_fma32
+                (specs.lane_f32 x l) (specs.lane_f32 x2 l) (specs.lane_f32 e_ln2 l)
+    }
+{
+    let t1 = f32x8::splat(LOG_C4).mul_add(x2, f32x8::splat(LOG_C3));
+    let t2 = t1.mul_add(x2, f32x8::splat(LOG_C2));
+    let t3 = t2.mul_add(x2, f32x8::splat(LOG_C1));
+    let t4 = t3.mul_add(x2, f32x8::splat(LOG_C0));
+    x.mul_add(t4, e_ln2)
+}
+
+/// 8-wide exact FMA Estrin polynomial for `atan`.
+#[inline(always)]
+pub fn atan_poly_f32x8(s: f32x8, t: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ specs.sleef_atan_poly_fma32 (specs.lane_f32 s l) (specs.lane_f32 t l)
+    }
+{
+    let t2 = t * t;
+    let t4 = t2 * t2;
+    let h1 = t.mul_add(f32x8::splat(ATAN_C7), f32x8::splat(ATAN_C6));
+    let h0 = t.mul_add(f32x8::splat(ATAN_C5), f32x8::splat(ATAN_C4));
+    let p_hi = t2.mul_add(h1, h0);
+    let l1 = t.mul_add(f32x8::splat(ATAN_C3), f32x8::splat(ATAN_C2));
+    let l0 = t.mul_add(f32x8::splat(ATAN_C1), f32x8::splat(ATAN_C0));
+    let p_lo = t2.mul_add(l1, l0);
+    let u = t4.mul_add(p_hi, p_lo);
+    let tu = t * u;
+    s.mul_add(tu, s)
+}
+
+/// 8-wide exact FMA Horner + Halley/Newton refinement step for `cbrt`.
+#[inline(always)]
+pub fn cbrt_poly_newton_f32x8(d: f32x8, q: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ specs.sleef_cbrt_poly_newton_fma32 (specs.lane_f32 d l) (specs.lane_f32 q l)
+    }
+{
+    let x1 = f32x8::splat(CBRT_C5).mul_add(d, f32x8::splat(CBRT_C4));
+    let x2 = x1.mul_add(d, f32x8::splat(CBRT_C3));
+    let x3 = x2.mul_add(d, f32x8::splat(CBRT_C2));
+    let x4 = x3.mul_add(d, f32x8::splat(CBRT_C1));
+    let x5 = x4.mul_add(d, f32x8::splat(CBRT_C0));
+    let dx = d * x5;
+    let y = dx * x5;
+    let resid = y.mul_add(x5, f32x8::splat(-1.0_f32));
+    let ty = f32x8::splat(TWO_THIRDS_F) * y;
+    let corr = ty * resid;
+    let step = y - corr;
+    step * q
+}
+
+/// 8-wide exact FMA scaled hypotenuse core `mx * sqrt(fma(mn/mx, mn/mx, 1.0))`.
+#[inline(always)]
+pub fn hypot_core_f32x8(mn: f32x8, mx: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ specs.sleef_hypot_core_fma32 (specs.lane_f32 mn l) (specs.lane_f32 mx l)
+    }
+{
+    let t = mn / mx;
+    let inside = t.mul_add(t, f32x8::splat(1.0_f32));
+    let root = inside.sqrt();
+    mx * root
+}
+
+// ============================================================================
+// Branchless 8-wide AVX2 elementary math kernels
+// ============================================================================
+
+#[inline(always)]
+fn sinf_vec8(r: f32x8) -> f32x8 {
+    let q_magic = (r * f32x8::splat(M_1_PI_F)) + f32x8::splat(MAGIC_F32);
+    let qf = q_magic - f32x8::splat(MAGIC_F32);
+    let sflip = (f32x8_to_u32x8(q_magic) & u32x8::splat(1_u32)) << u32x8::splat(31_u32);
+    let t1 = qf.mul_add(f32x8::splat(-PI_AF), r);
+    let t2 = qf.mul_add(f32x8::splat(-PI_BF), t1);
+    let t3 = qf.mul_add(f32x8::splat(-PI_CF), t2);
+    let d0 = qf.mul_add(f32x8::splat(-PI_DF), t3);
+    let d = u32x8_to_f32x8(f32x8_to_u32x8(d0) ^ sflip);
+    let s = d * d;
+    let res = sin_poly_f32x8(d, s);
+    let is_neg_zero = f32x8_to_u32x8(r).simd_eq(u32x8::splat(0x8000_0000_u32));
+    is_neg_zero.select(r, res)
+}
+
+#[inline(always)]
+fn cosf_vec8(r: f32x8) -> f32x8 {
+    let q0_magic = r.mul_add(f32x8::splat(M_1_PI_F), f32x8::splat(-0.5_f32)) + f32x8::splat(MAGIC_F32);
+    let q0f = q0_magic - f32x8::splat(MAGIC_F32);
+    let qf = q0f.mul_add(f32x8::splat(2.0_f32), f32x8::splat(1.0_f32));
+    let sflip = ((f32x8_to_u32x8(q0_magic) ^ u32x8::splat(1_u32)) & u32x8::splat(1_u32)) << u32x8::splat(31_u32);
+    let t1 = qf.mul_add(f32x8::splat(-PI_AF * 0.5_f32), r);
+    let t2 = qf.mul_add(f32x8::splat(-PI_BF * 0.5_f32), t1);
+    let t3 = qf.mul_add(f32x8::splat(-PI_CF * 0.5_f32), t2);
+    let d0 = qf.mul_add(f32x8::splat(-PI_DF * 0.5_f32), t3);
+    let d = u32x8_to_f32x8(f32x8_to_u32x8(d0) ^ sflip);
+    let s = d * d;
+    sin_poly_f32x8(d, s)
+}
+
+#[inline(always)]
+fn expf_vec8(d: f32x8) -> f32x8 {
+    let q_magic = (d * f32x8::splat(R_LN2F)) + f32x8::splat(MAGIC_F32);
+    let qf = q_magic - f32x8::splat(MAGIC_F32);
+    let q = f32x8_to_i32x8(q_magic) - i32x8::splat(MAGIC_I32);
+    let s1 = qf.mul_add(f32x8::splat(-L2UF), d);
+    let s = qf.mul_add(f32x8::splat(-L2LF), s1);
+    let u = exp_poly_f32x8(s);
+    let e1 = q >> i32x8::splat(1);
+    let e2 = q - e1;
+    let p1 = i32x8_to_f32x8((e1 + i32x8::splat(0x7f)) << i32x8::splat(23));
+    let p2 = i32x8_to_f32x8((e2 + i32x8::splat(0x7f)) << i32x8::splat(23));
+    let u = (u * p1) * p2;
+    let u = d.simd_lt(f32x8::splat(-104.0_f32)).select(f32x8::splat(0.0_f32), u);
+    d.simd_gt(f32x8::splat(100.0_f32)).select(f32x8::splat(f32::INFINITY), u)
+}
+
+#[inline(always)]
+fn logf_vec8(d: f32x8) -> f32x8 {
+    let is_sub = d.simd_lt(f32x8::splat(f32::MIN_POSITIVE));
+    let ds = is_sub.select(d * f32x8::splat(1.8446744073709552e19_f32), d);
+    let e_bits = f32x8_to_u32x8(ds * f32x8::splat(1.3333333333333333_f32));
+    let e0 = ((e_bits >> u32x8::splat(23_u32)) & u32x8::splat(0xff_u32)).cast_signed() - i32x8::splat(0x7f);
+    let m = i32x8_to_f32x8(f32x8_to_i32x8(ds) - (e0 << i32x8::splat(23)));
+    let e = is_sub.select(e0 - i32x8::splat(64), e0);
+    let ef = i32x8_to_f32x8(e + i32x8::splat(MAGIC_I32)) - f32x8::splat(MAGIC_F32);
+    let x = (m - f32x8::splat(1.0_f32)) / (m + f32x8::splat(1.0_f32));
+    let x2 = x * x;
+    let res = log_poly_f32x8(x, x2, ef * f32x8::splat(0.693147180559945286226764_f32));
+    let res = d.simd_eq(f32x8::splat(f32::INFINITY)).select(f32x8::splat(f32::INFINITY), res);
+    let is_bad = d.simd_lt(f32x8::splat(0.0_f32)) | d.is_nan();
+    let res = is_bad.select(f32x8::splat(f32::NAN), res);
+    d.simd_eq(f32x8::splat(0.0_f32)).select(f32x8::splat(f32::NEG_INFINITY), res)
+}
+
+#[inline(always)]
+fn atanf_vec8(d: f32x8) -> f32x8 {
+    let sign_bits = f32x8_to_u32x8(d) & u32x8::splat(0x8000_0000_u32);
+    let s0 = d.abs();
+    let gt1 = f32x8::splat(1.0_f32).simd_lt(s0);
+    let s = gt1.select(f32x8::splat(1.0_f32) / s0, s0);
+    let t = s * s;
+    let res0 = atan_poly_f32x8(s, t);
+    let res1 = gt1.select(f32x8::splat(M_PI_2_F) - res0, res0);
+    u32x8_to_f32x8(f32x8_to_u32x8(res1) ^ sign_bits)
+}
+
+#[inline(always)]
+fn cbrtf_vec8(d: f32x8) -> f32x8 {
+    let sign_bits = f32x8_to_u32x8(d) & u32x8::splat(0x8000_0000_u32);
+    let ad = d.abs();
+    let is_zero = ad.simd_eq(f32x8::splat(0.0_f32));
+    let is_sub = ad.simd_lt(f32x8::splat(5.421010862427522e-20_f32));
+    let ad_s = is_sub.select(ad * f32x8::splat(1.8446744073709552e19_f32), ad);
+    let ad_s_bits = f32x8_to_u32x8(ad_s);
+    let raw_exp = ((ad_s_bits >> u32x8::splat(23_u32)) & u32x8::splat(0xff_u32)).cast_signed();
+    let e = raw_exp - is_sub.select(i32x8::splat(64 + 0x7e), i32x8::splat(0x7e));
+    let dm = u32x8_to_f32x8((ad_s_bits & u32x8::splat(0x007f_ffff_u32)) | u32x8::splat(0x3f00_0000_u32));
+    let u = e + i32x8::splat(150);
+    let qu = (u * i32x8::splat(21846)) >> i32x8::splat(16);
+    let re = u - (qu * i32x8::splat(3));
+    let q_exp = qu - i32x8::splat(50);
+    let q0 = re.simd_eq(i32x8::splat(1)).select(
+        f32x8::splat(1.2599210498948731647672106_f32),
+        f32x8::splat(1.0_f32),
+    );
+    let q1 = re.simd_eq(i32x8::splat(2)).select(
+        f32x8::splat(1.5874010519681994747517056_f32),
+        q0,
+    );
+    let q_bits = (f32x8_to_i32x8(q1) + (q_exp << i32x8::splat(23))).cast_unsigned() | sign_bits;
+    let q = u32x8_to_f32x8(q_bits);
+    let y = cbrt_poly_newton_f32x8(dm, q);
+    is_zero.select(d, y)
+}
+
+#[inline(always)]
+fn hypotf_vec8(x: f32x8, y: f32x8) -> f32x8 {
+    let ax = x.abs();
+    let ay = y.abs();
+    let lt = ax.simd_lt(ay);
+    let mn = lt.select(ax, ay);
+    let mx = lt.select(ay, ax);
+    let r = hypot_core_f32x8(mn, mx);
+    let r = mn.simd_eq(f32x8::splat(0.0_f32)).select(mx, r);
+    let is_inf = ax.simd_eq(f32x8::splat(f32::INFINITY)) | ay.simd_eq(f32x8::splat(f32::INFINITY));
+    is_inf.select(f32x8::splat(f32::INFINITY), r)
+}
+
+// ============================================================================
+// Slice-level 16-wide (2x f32x8) + 8-wide + scalar tail AVX2 kernels
+// ============================================================================
+
+pub fn sinf_u35_opt(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i + 16 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
+        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let r0 = sinf_vec8(v0);
+        let r1 = sinf_vec8(v1);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        i += 16;
+    }
+    let mut i8: usize = i;
+    while i8 + 8 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let r0 = sinf_vec8(v0);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        i8 += 8;
+    }
+    let mut it: usize = i8;
+    while it < n {
+        out[it] = sleef_sinf_u35_scalar(inp[it]);
+        it += 1;
+    }
+}
+
+pub fn cosf_u35_opt(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i + 16 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
+        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let r0 = cosf_vec8(v0);
+        let r1 = cosf_vec8(v1);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        i += 16;
+    }
+    let mut i8: usize = i;
+    while i8 + 8 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let r0 = cosf_vec8(v0);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        i8 += 8;
+    }
+    let mut it: usize = i8;
+    while it < n {
+        out[it] = sleef_cosf_u35_scalar(inp[it]);
+        it += 1;
+    }
+}
+
+pub fn expf_u10_opt(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i + 16 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
+        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let r0 = expf_vec8(v0);
+        let r1 = expf_vec8(v1);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        i += 16;
+    }
+    let mut i8: usize = i;
+    while i8 + 8 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let r0 = expf_vec8(v0);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        i8 += 8;
+    }
+    let mut it: usize = i8;
+    while it < n {
+        out[it] = sleef_expf_u10_scalar(inp[it]);
+        it += 1;
+    }
+}
+
+pub fn logf_u35_opt(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i + 16 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
+        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let r0 = logf_vec8(v0);
+        let r1 = logf_vec8(v1);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        i += 16;
+    }
+    let mut i8: usize = i;
+    while i8 + 8 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let r0 = logf_vec8(v0);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        i8 += 8;
+    }
+    let mut it: usize = i8;
+    while it < n {
+        out[it] = sleef_logf_u35_scalar(inp[it]);
+        it += 1;
+    }
+}
+
+pub fn atanf_u35_opt(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i + 16 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
+        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let r0 = atanf_vec8(v0);
+        let r1 = atanf_vec8(v1);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        i += 16;
+    }
+    let mut i8: usize = i;
+    while i8 + 8 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let r0 = atanf_vec8(v0);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        i8 += 8;
+    }
+    let mut it: usize = i8;
+    while it < n {
+        out[it] = sleef_atanf_u35_scalar(inp[it]);
+        it += 1;
+    }
+}
+
+pub fn cbrtf_u35_opt(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i + 16 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
+        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let r0 = cbrtf_vec8(v0);
+        let r1 = cbrtf_vec8(v1);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        i += 16;
+    }
+    let mut i8: usize = i;
+    while i8 + 8 <= n {
+        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let r0 = cbrtf_vec8(v0);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        i8 += 8;
+    }
+    let mut it: usize = i8;
+    while it < n {
+        out[it] = sleef_cbrtf_u35_scalar(inp[it]);
+        it += 1;
+    }
+}
+
+pub fn hypotf_u35_opt(xs: &[f32], ys: &[f32], out: &mut [f32])
+    requires { (length xs.now ≡ length ys.now) × (length xs.now ≡ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = xs.len();
+    let mut i: usize = 0;
+    while i + 16 <= n {
+        let x0 = unsafe { f32x8::from_slice_unchecked(xs.split_at(i).1) };
+        let y0 = unsafe { f32x8::from_slice_unchecked(ys.split_at(i).1) };
+        let x1 = unsafe { f32x8::from_slice_unchecked(xs.split_at(i + 8).1) };
+        let y1 = unsafe { f32x8::from_slice_unchecked(ys.split_at(i + 8).1) };
+        let r0 = hypotf_vec8(x0, y0);
+        let r1 = hypotf_vec8(x1, y1);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
+        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        i += 16;
+    }
+    let mut i8: usize = i;
+    while i8 + 8 <= n {
+        let x0 = unsafe { f32x8::from_slice_unchecked(xs.split_at(i8).1) };
+        let y0 = unsafe { f32x8::from_slice_unchecked(ys.split_at(i8).1) };
+        let r0 = hypotf_vec8(x0, y0);
+        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        i8 += 8;
+    }
+    let mut it: usize = i8;
+    while it < n {
+        out[it] = sleef_hypotf_u35_scalar(xs[it], ys[it]);
+        it += 1;
+    }
+}
+
+#[test]
+fn test_sleef_opt_smoke()
+    panics_only_if { ⊤ }
+{
+    let trig: [f32; 16] = [
+        0.0_f32, -0.0_f32, 1.5707964_f32, -3.1415927_f32,
+        0.5_f32, -0.5_f32, 10.0_f32, -10.0_f32,
+        100.0_f32, -100.0_f32, 1000.0_f32, -1000.0_f32,
+        0.25_f32, -0.25_f32, 2.0_f32, -2.0_f32,
+    ];
+    let mut out: [f32; 16] = [0.0_f32; 16];
+    sinf_u35_opt(&trig, &mut out);
+    assert_eq!(out[1].to_bits(), (-0.0_f32).to_bits());
+    assert!(dsp_core::sub32(out[2], 1.0_f32).abs() < 1e-6_f32);
+
+    cosf_u35_opt(&trig, &mut out);
+    assert!(dsp_core::sub32(out[0], 1.0_f32).abs() < 1e-6_f32);
+    assert!(dsp_core::add32(out[3], 1.0_f32).abs() < 1e-6_f32);
+
+    let exps: [f32; 16] = [
+        0.0_f32, -0.0_f32, 1.0_f32, -1.0_f32,
+        2.0_f32, -2.0_f32, 10.0_f32, -10.0_f32,
+        20.0_f32, -20.0_f32, 0.5_f32, -0.5_f32,
+        5.0_f32, -5.0_f32, 3.0_f32, -3.0_f32,
+    ];
+    expf_u10_opt(&exps, &mut out);
+    assert!(dsp_core::sub32(out[0], 1.0_f32).abs() < 1e-6_f32);
+    assert!(dsp_core::sub32(out[2], 2.7182817_f32).abs() < 1e-5_f32);
+
+    let logs: [f32; 16] = [
+        1.0_f32, 2.7182817_f32, 0.5_f32, 4.0_f32,
+        10.0_f32, 100.0_f32, 1e-10_f32, 1e10_f32,
+        2.0_f32, 8.0_f32, 16.0_f32, 0.25_f32,
+        0.125_f32, 3.0_f32, 5.0_f32, 7.0_f32,
+    ];
+    logf_u35_opt(&logs, &mut out);
+    assert!(out[0].abs() < 1e-6_f32);
+    assert!(dsp_core::sub32(out[1], 1.0_f32).abs() < 1e-5_f32);
+
+    let atans: [f32; 16] = [
+        0.0_f32, -0.0_f32, 1.0_f32, -1.0_f32,
+        0.5_f32, -0.5_f32, 2.0_f32, -2.0_f32,
+        10.0_f32, -10.0_f32, 0.1_f32, -0.1_f32,
+        5.0_f32, -5.0_f32, 20.0_f32, -20.0_f32,
+    ];
+    atanf_u35_opt(&atans, &mut out);
+    assert_eq!(out[1].to_bits(), (-0.0_f32).to_bits());
+    assert!(dsp_core::sub32(out[2], 0.7853982_f32).abs() < 1e-5_f32);
+
+    let cbrts: [f32; 16] = [
+        0.0_f32, -1.0_f32, 8.0_f32, -27.0_f32,
+        64.0_f32, -125.0_f32, 1000.0_f32, -1000.0_f32,
+        1.0_f32, 27.0_f32, -8.0_f32, -64.0_f32,
+        216.0_f32, -343.0_f32, 512.0_f32, -729.0_f32,
+    ];
+    cbrtf_u35_opt(&cbrts, &mut out);
+    assert_eq!(out[0], 0.0_f32);
+    assert!(dsp_core::sub32(out[2], 2.0_f32).abs() < 1e-5_f32);
+    assert!(dsp_core::add32(out[3], 3.0_f32).abs() < 1e-5_f32);
+
+    let hx: [f32; 16] = [
+        0.0_f32, 3.0_f32, 5.0_f32, -8.0_f32,
+        7.0_f32, 9.0_f32, 20.0_f32, 1.0_f32,
+        3.0_f32, 5.0_f32, 8.0_f32, 7.0_f32,
+        0.0_f32, 6.0_f32, 9.0_f32, 12.0_f32,
+    ];
+    let hy: [f32; 16] = [
+        0.0_f32, 4.0_f32, 12.0_f32, 15.0_f32,
+        24.0_f32, 40.0_f32, 21.0_f32, 0.0_f32,
+        4.0_f32, 12.0_f32, 15.0_f32, 24.0_f32,
+        -5.0_f32, 8.0_f32, 12.0_f32, 16.0_f32,
+    ];
+    hypotf_u35_opt(&hx, &hy, &mut out);
+    assert_eq!(out[0], 0.0_f32);
+    assert!(dsp_core::sub32(out[1], 5.0_f32).abs() < 1e-5_f32);
+    assert!(dsp_core::sub32(out[2], 13.0_f32).abs() < 1e-5_f32);
+    assert!(dsp_core::sub32(out[3], 17.0_f32).abs() < 1e-5_f32);
+}

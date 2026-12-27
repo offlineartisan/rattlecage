@@ -1,0 +1,96 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Model of `cordic::asin` on `FixedI64` raw words, as a release build computes it.
+//! The loop before and after the sign-select rewrite runs side by side, and the
+//! contract says that both reach the same result.
+
+/// `fixed`'s `FixedI64` multiplication by `±1`: the 128-bit product shifted right
+/// by `f`, then wrapped to 64 bits. Only `MIN * -1` wraps.
+pub fn mul_by_sign(a: i64, negative: bool, f: u32) -> i64
+    requires { f ≤ 61 }
+    ensures { result ≡ specs.signed_by negative a }
+{
+    let one: i128 = 1_i128 << f;
+    let b: i128 = if negative { -one } else { one };
+    let wide: i128 = ((a as i128) * b) >> f;
+    if wide > 9_223_372_036_854_775_807_i128 {
+        i64::MIN
+    } else {
+        wide as i64
+    }
+}
+
+/// The rewrite: a conditional wrapping negation.
+pub fn select_by_sign(a: i64, negative: bool) -> i64
+    ensures { result ≡ specs.signed_by negative a }
+{
+    if negative { a.wrapping_neg() } else { a }
+}
+
+/// Returns `(upstream, patched)` for the same input and angle table.
+pub fn asin_side_by_side(val: i64, f: u32, angles: &[i64]) -> (i64, i64)
+    requires { f ≤ 61 }
+    requires { f ≤ length angles.now }
+    ensures same { result.0 ≡ result.1 }
+{
+    let one: i64 = 1_i64 << f;
+    let mut theta_a: i64 = 0_i64;
+    let mut x_a: i64 = one;
+    let mut y_a: i64 = 0_i64;
+    let mut val_a: i64 = val;
+    let mut theta_b: i64 = 0_i64;
+    let mut x_b: i64 = one;
+    let mut y_b: i64 = 0_i64;
+    let mut val_b: i64 = val;
+
+    for j in 0..f {
+        let angle: i64 = angles[j as usize];
+        let double: i64 = angle.wrapping_add(angle);
+
+        // Upstream: multiply by `sigma`.
+        let x_negative: bool = x_a < 0_i64;
+        let negative: bool = if y_a <= val_a { x_negative } else { !x_negative };
+        let x1: i64 = x_a.wrapping_sub(mul_by_sign(y_a >> j, negative, f));
+        let y1: i64 = y_a.wrapping_add(mul_by_sign(x_a >> j, negative, f));
+        let x2: i64 = x1.wrapping_sub(mul_by_sign(y1 >> j, negative, f));
+        let y2: i64 = y1.wrapping_add(mul_by_sign(x1 >> j, negative, f));
+        x_a = x2;
+        y_a = y2;
+        theta_a = theta_a.wrapping_add(mul_by_sign(double, negative, f));
+        val_a = val_a.wrapping_add((val_a >> j) >> j);
+
+        // Patched: select the sign.
+        let positive: bool = (x_b >= 0_i64) == (y_b <= val_b);
+        let u1: i64 = x_b.wrapping_sub(select_by_sign(y_b >> j, !positive));
+        let v1: i64 = y_b.wrapping_add(select_by_sign(x_b >> j, !positive));
+        let u2: i64 = u1.wrapping_sub(select_by_sign(v1 >> j, !positive));
+        let v2: i64 = v1.wrapping_add(select_by_sign(u1 >> j, !positive));
+        x_b = u2;
+        y_b = v2;
+        theta_b = theta_b.wrapping_add(select_by_sign(double, !positive));
+        val_b = val_b.wrapping_add((val_b >> j) >> j);
+    }
+
+    (theta_a, theta_b)
+}
+
+/// C ABI views of the two sides, for the parity harness.
+///
+/// # Safety
+/// `angles` points to `len` values, and `f ≤ min(61, len)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn cordic_asin_upstream(val: i64, f: u32, angles: &[i64]) -> i64
+    requires { f ≤ 61 }
+    requires { f ≤ length angles.now }
+{
+    asin_side_by_side(val, f, angles).0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cordic_asin_patched(val: i64, f: u32, angles: &[i64]) -> i64
+    requires { f ≤ 61 }
+    requires { f ≤ length angles.now }
+{
+    asin_side_by_side(val, f, angles).1
+}

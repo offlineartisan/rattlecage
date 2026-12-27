@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sleef_opt",
+    deps = [
+        "//dsp_core",
+        "//math_f32/sleef_base",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+rattle_test(
+    name = "sleef_opt_test",
+    size = "small",
+    crate = ":sleef_opt",
+)

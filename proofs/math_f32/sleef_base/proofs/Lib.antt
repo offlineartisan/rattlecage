@@ -1,0 +1,71 @@
+from RattleGenerated.Prelude use ThisTarget, bit_xor
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.sleef_base.specs use sleef_cbrt_newton_q, sleef_estrin7_q, sleef_horner7_q
+from RattleFloats.Solve.Rat use alike, atom, ring
+from native.Bits use bit_laws
+from native.List use length-set
+from reals.Rational.Rat use ℚ, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.Path use refl, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, with_powers, auto, canon, length-set)
+
+-- ============================================================================
+-- Mechanized constructive SLEEF mathematical & bit-level invariants
+-- ============================================================================
+
+-- 1. Estrin degree-7 polynomial tree (atanf) equals Horner form identically over ℚ.
+pub sleef_estrin_eq_horner7_q :
+    (t c7 c6 c5 c4 c3 c2 c1 c0 : ℚ)
+    → sleef_estrin7_q t c7 c6 c5 c4 c3 c2 c1 c0
+      ≡ sleef_horner7_q t c7 c6 c5 c4 c3 c2 c1 c0
+sleef_estrin_eq_horner7_q t c7 c6 c5 c4 c3 c2 c1 c0 = ring (reify atom) unfold alike in tt
+
+-- 2. Halley/Newton cbrt refinement step fixes exact cube roots: if y * x = 1 then step(y, x) = y.
+pub sleef_cbrt_newton_fixed_point_q :
+    (y x c : ℚ) → y *ℚ x ≡ 𝟙 → sleef_cbrt_newton_q y x c ≡ y
+sleef_cbrt_newton_fixed_point_q y x c h =
+    rw h (ring (reify atom) unfold alike in tt)
+
+-- 3. Scaled hypot identity over ℚ: if mx * inv = 1 then mx^2 * ((mn * inv)^2 + 1) = mn^2 + mx^2.
+pub sleef_hypot_scale_sq_q :
+    (mn mx inv : ℚ)
+    → mx *ℚ inv ≡ 𝟙
+    → (mx *ℚ mx) *ℚ ((mn *ℚ inv) *ℚ (mn *ℚ inv) +ℚ 𝟙) ≡ mn *ℚ mn +ℚ mx *ℚ mx
+sleef_hypot_scale_sq_q mn mx inv h =
+    let step : (mx *ℚ mx) *ℚ ((mn *ℚ inv) *ℚ (mn *ℚ inv) +ℚ 𝟙)
+               ≡ (mn *ℚ mn) *ℚ ((mx *ℚ inv) *ℚ (mx *ℚ inv)) +ℚ mx *ℚ mx =
+        ring (reify atom) unfold alike in tt in
+    rw (step, h) (ring (reify atom) unfold alike in tt)
+
+-- 4. IEEE-754 sign-bit XOR involution used in sinf/cosf/atanf/cbrtf quadrant sign flips.
+pub sleef_quadrant_sign_involution :
+    (b : ℕ) → b < 2 ^ 32 → bit_xor (bit_xor b (2 ^ 31)) (2 ^ 31) ≡ b
+sleef_quadrant_sign_involution b lt = grind (bit_laws)
+
+-- 5. Cody-Waite cosf quadrant parity: bit 1 of (2*q0 + 1) equals bit 0 of q0.
+pub sleef_cos_quadrant_parity : (q0 : ℕ) → ((2 * q0 + 1) / 2) % 2 ≡ q0 % 2
+sleef_cos_quadrant_parity q0 = omega
+
+-- 6. IEEE-754 magic-number rounding bias (0x4b40_0000 = 1262485504) preserves LSB parity.
+pub sleef_magic_lsb_parity : (q : ℕ) → (q + 1262485504) % 2 ≡ q % 2
+sleef_magic_lsb_parity q = omega
+
+-- 7. IEEE-754 pow2i exponent bit-packing round-trip for biased exponents q < 256.
+pub sleef_pow2i_exp_roundtrip : (q : ℕ) → q < 256 → ((q * 2 ^ 23) / 2 ^ 23) % 256 ≡ q
+sleef_pow2i_exp_roundtrip q lt = omega
+
+-- 8. Exact exponent split used in ldexp2: e1 + (e - e1) = e.
+pub sleef_ldexp2_split_exact : (e : ℕ) → (e / 2) + (e - e / 2) ≡ e
+sleef_ldexp2_split_exact e = omega
+
+-- 9. Exact reciprocal-multiply division by 3 used in branchless AVX2 cbrtf for u < 512.
+pub sleef_cbrt_div3_magic_eq : (u : ℕ) → u < 512 → (u * 21846) / 65536 ≡ u / 3
+sleef_cbrt_div3_magic_eq u lt = omega
+
+-- 10. Exact remainder bound for reciprocal-multiply division by 3: rem in {0, 1, 2}.
+pub sleef_cbrt_div3_rem_lt3 : (u : ℕ) → u < 512 → u - 3 * ((u * 21846) / 65536) < 3
+sleef_cbrt_div3_rem_lt3 u lt = omega

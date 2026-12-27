@@ -1,0 +1,54 @@
+-- Exact Regime A (Z) and Regime B (binary32) specifications for `idsp_base`.
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Int use greatest, least, saturated, wrapped
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Float use Float, binary32
+from RattleIntegers.Integer use ltb_ℤ, neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from std.Bool use cond
+
+abbrev pub i32_min : ℤ
+i32_min = least 32
+
+abbrev pub i32_max : ℤ
+i32_max = greatest 32
+
+abbrev pub clamp_z : ℤ → ℤ → ℤ → ℤ
+clamp_z lo hi x = cond (ltb_ℤ x lo) lo (cond (ltb_ℤ hi x) hi x)
+
+abbrev pub wrap_i32_add : ℤ → ℤ → ℤ
+wrap_i32_add a b = wrapped 32 (a +ℤ b)
+
+abbrev pub wrap_i32_sub : ℤ → ℤ → ℤ
+wrap_i32_sub a b = wrapped 32 (a -ℤ b)
+
+-- Exact branchless conditional-negate over Z:
+-- mask = 0 -> v, mask = -1 -> -v.
+abbrev pub cneg_z : ℤ → ℤ → ℤ
+cneg_z v m = cond (ltb_ℤ m (pos 0)) (neg_ℤ v) v
+
+-- Exact wrapping 32-bit conditional-negate:
+-- mask = 0 -> v, mask = -1 -> wrapped 32 (-v).
+abbrev pub cneg_w32 : ℤ → ℤ → ℤ
+cneg_w32 v m = cond (ltb_ℤ m (pos 0)) (wrapped 32 (pos 0 -ℤ v)) v
+
+-- Exact Regime B IEEE-754 binary32 State Variable Filter step:
+-- lp' = bp * f + lp
+-- hp' = (x - lp') - bp * q
+-- bp' = hp' * f + bp
+abbrev pub svf_step_f32 : Float → Float → Float → Float → Float → Float × Float × Float
+svf_step_f32 lp bp f q x =
+    let lp1 = add binary32 (mul binary32 bp f) lp in
+    let hp1 = sub binary32 (sub binary32 x lp1) (mul binary32 bp q) in
+    let bp1 = add binary32 (mul binary32 hp1 f) bp in
+    (lp1, hp1, bp1)
+
+-- Exact Direct Form 1 biquad 64-bit accumulator over Z.
+abbrev pub biquad_df1_acc_z : ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ
+biquad_df1_acc_z b0 b1 b2 a1 a2 x0 x1 x2 y1 y2 =
+    (((b0 *ℤ x0 +ℤ b1 *ℤ x1) +ℤ b2 *ℤ x2) +ℤ a1 *ℤ y1) +ℤ a2 *ℤ y2
+
+-- Exact Direct Form 1 FIR + IIR separated form over Z.
+abbrev pub biquad_df1_split_z : ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ
+biquad_df1_split_z b0 b1 b2 a1 a2 x0 x1 x2 y1 y2 =
+    ((b0 *ℤ x0 +ℤ b1 *ℤ x1) +ℤ b2 *ℤ x2) +ℤ (a1 *ℤ y1 +ℤ a2 *ℤ y2)

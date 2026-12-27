@@ -1,0 +1,1325 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved `#![total]` mechanized scalar baseline kernels for `quartiq/idsp` v0.23.1.
+//! Regime A (`0 LSB`) for all fixed-point integer kernels; Regime B (`0 ULP`) for `svf`.
+
+ghost { from RattleIeee.Float use canonicalize };
+
+const I32_MAX: i32 = 0x7FFF_FFFF_i32;
+const I32_MIN: i32 = -2_147_483_647_i32 - 1_i32;
+const I32_HALF_MIN: i32 = -1_073_741_824_i32;
+
+#[inline(always)]
+fn u32_to_i32_bits(x: u32) -> i32 {
+    if x <= 0x7FFF_FFFF_u32 {
+        x as i32
+    } else {
+        ((x - 0x8000_0000_u32) as i32) - 2_147_483_647_i32 - 1_i32
+    }
+}
+
+#[inline(always)]
+fn i32_to_u32_bits(x: i32) -> u32 {
+    ((x as i64) & 0xFFFF_FFFF_i64) as u32
+}
+
+#[inline(always)]
+fn i32_from_i64_wrap(x: i64) -> i32 {
+    u32_to_i32_bits((x & 0xFFFF_FFFF_i64) as u32)
+}
+
+#[inline(always)]
+fn i64_low_u32(x: i64) -> u32 {
+    (x & 0xFFFF_FFFF_i64) as u32
+}
+
+#[inline(always)]
+fn i64_to_u64_bits(x: i64) -> u64 {
+    if x >= 0_i64 {
+        x as u64
+    } else {
+        ((x + 9_223_372_036_854_775_807_i64 + 1_i64) as u64) + 0x8000_0000_0000_0000_u64
+    }
+}
+
+#[inline(always)]
+pub fn clamp_i32_base(x: i32, lo: i32, hi: i32) -> i32
+    ensures { result ≡ specs.clamp_z lo hi x }
+{
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+#[inline(always)]
+pub fn sat_sub_i32(a: i32, b: i32) -> i32 {
+    let d: i64 = (a as i64) - (b as i64);
+    if d > 2_147_483_647_i64 {
+        I32_MAX
+    } else if d < -2_147_483_648_i64 {
+        I32_MIN
+    } else {
+        d as i32
+    }
+}
+
+#[inline(always)]
+pub fn sat_add_i32(a: i32, b: i32) -> i32 {
+    let s: i64 = (a as i64) + (b as i64);
+    if s > 2_147_483_647_i64 {
+        I32_MAX
+    } else if s < -2_147_483_648_i64 {
+        I32_MIN
+    } else {
+        s as i32
+    }
+}
+
+#[inline(always)]
+pub fn sat_neg_i32(x: i32) -> i32 {
+    if x == I32_MIN {
+        I32_MAX
+    } else {
+        0_i32.wrapping_sub(x)
+    }
+}
+
+// ============================================================================
+// 1. LUT-based cossin, atan2, and CORDIC
+// ============================================================================
+
+const COSSIN_LUT: [u32; 128] = [
+    13238269, 39583736, 65929199, 92274656,
+    118620108, 144965555, 171310998, 197656435,
+    223936332, 250281759, 276561646, 302907064,
+    329186941, 355401277, 381681144, 407895470,
+    434175327, 460389643, 486538418, 512752725,
+    538901490, 564984715, 591133471, 617216686,
+    643299896, 669317565, 695335229, 721352888,
+    747305007, 773257121, 799143693, 825030261,
+    850851288, 876672311, 902493328, 928248805,
+    953938741, 979628672, 1005253062, 1030877447,
+    1056436292, 1081929595, 1107422895, 1132850653,
+    1158278406, 1183640619, 1208937291, 1234168422,
+    1259399549, 1284565135, 1309730716, 1334765220,
+    1359799720, 1384768679, 1409672097, 1434575511,
+    1459347848, 1484120181, 1508826972, 1533468224,
+    1558043934, 1582554104, 1607064269, 1631443358,
+    1655822442, 1680070450, 1704318453, 1728500916,
+    1752552302, 1776603684, 1800523989, 1824444289,
+    1848233513, 1872022733, 1895680876, 1919339015,
+    1942866078, 1966327600, 1989723581, 2013054022,
+    2036253387, 2059452748, 2082521032, 2105523776,
+    2128460980, 2151332643, 2174073230, 2196748277,
+    2219357783, 2241901750, 2264314640, 2286661990,
+    2308943799, 2331094533, 2353179726, 2375199380,
+    2397087957, 2418910994, 2440668491, 2462294912,
+    2483855793, 2505285598, 2526649863, 2547883051,
+    2569050700, 2590152809, 2611123842, 2632029335,
+    2652803753, 2673447094, 2694024895, 2714471621,
+    2734852807, 2755102917, 2775287487, 2795340982,
+    2815328936, 2835185815, 2854911618, 2874506346,
+    2894035534, 2913499182, 2932766219, 2951967716,
+    2971038137, 2990043019, 3008916826, 3027659556,
+];
+
+#[inline(always)]
+pub fn cossin_scalar(phase_in: i32) -> (i32, i32) {
+    let mut octant: u32 = i32_to_u32_bits(phase_in);
+    let mut phase: i32 = if (octant & 0x2000_0000_u32) != 0_u32 {
+        !phase_in
+    } else {
+        phase_in
+    };
+    let p_u: u32 = (i32_to_u32_bits(phase).wrapping_shl(3)) >> 10;
+    let idx: usize = ((p_u >> 15) & 127_u32) as usize;
+    let lookup: u32 = COSSIN_LUT[idx];
+    phase = ((p_u & 32_767_u32) as i32) - 16_384_i32;
+    let dphi: i32 = (phase.wrapping_mul(51_471_i32)) >> 16;
+
+    let mut cos: i32 = ((lookup & 0xFFFF_u32) as i32) + 65_536_i32;
+    let mut sin: i32 = (lookup >> 16) as i32;
+
+    let dcos: i32 = (sin.wrapping_mul(dphi)) >> 7;
+    let dsin: i32 = (cos.wrapping_mul(dphi)) >> 8;
+
+    cos = (cos.wrapping_shl(14)).wrapping_sub(dcos);
+    sin = (sin.wrapping_shl(15)).wrapping_add(dsin);
+
+    octant = octant ^ (octant >> 1);
+    if (octant & 0x2000_0000_u32) != 0_u32 {
+        let tmp = cos;
+        cos = sin;
+        sin = tmp;
+    }
+    if (octant & 0x4000_0000_u32) != 0_u32 {
+        cos = 0_i32.wrapping_sub(cos);
+    }
+    if (octant & 0x8000_0000_u32) != 0_u32 {
+        sin = 0_i32.wrapping_sub(sin);
+    }
+    (cos, sin)
+}
+
+pub fn cossin_slice_base(phases: &[i32], out_cos: &mut [i32], out_sin: &mut [i32], n: usize)
+    requires { (n ≤ length phases.now) × (n ≤ length out_cos.old) × (n ≤ length out_sin.old) }
+    ensures { (length out_cos.new ≡ length out_cos.old) × (length out_sin.new ≡ length out_sin.old) }
+{
+    let mut i: usize = 0;
+    while i < n {
+        let (c, s) = cossin_scalar(phases[i]);
+        out_cos[i] = c;
+        out_sin[i] = s;
+        i += 1;
+    }
+}
+
+const ATAN2_RECIP_BASE: [u32; 16] = [
+    2147483648, 2021161080, 1908874354, 1808407283,
+    1717986918, 1636178018, 1561806289, 1493901668,
+    1431655765, 1374389535, 1321528399, 1272582903,
+    1227133513, 1184818564, 1145324612, 1108378657,
+];
+
+const ATAN2_RECIP_SLOPE: [i32; 16] = [
+    -126322568, -112286727, -100467071, -90420364,
+    -81808901, -74371728, -67904621, -62245903,
+    -57266231, -52861136, -48945496, -45449389,
+    -42314949, -39493952, -36945955, -34636833,
+];
+
+#[inline(always)]
+fn mul_q31_u32(x: u32, y: u32) -> u32 {
+    ((((x as u64).wrapping_mul(y as u64)) >> 31) & 0xFFFF_FFFF_u64) as u32
+}
+
+#[inline(always)]
+fn divi_scalar(y_in: u32, x_in: u32) -> u32 {
+    if x_in == 0_u32 {
+        return 0_u32;
+    }
+    let shift: u32 = x_in.leading_zeros();
+    let y: u32 = y_in.wrapping_shl(shift);
+    let x: u32 = x_in.wrapping_shl(shift);
+    let rem: u32 = x & 0x07FF_FFFF_u32;
+    let idx: usize = ((x.wrapping_shl(1) >> 28) & 15_u32) as usize;
+    let base: u32 = ATAN2_RECIP_BASE[idx];
+    let slope: i32 = ATAN2_RECIP_SLOPE[idx];
+    let step: u32 = i64_low_u32(((slope as i64).wrapping_mul(rem as i64)) >> 27);
+    let r0: u32 = base.wrapping_add(step);
+    mul_q31_u32(y, mul_q31_u32(r0, 0_u32.wrapping_sub(mul_q31_u32(x, r0))))
+}
+
+#[inline(always)]
+fn atani_scalar(x: u32) -> u32 {
+    let x64: i64 = x as i64;
+    let x2: i32 = i32_from_i64_wrap((x64.wrapping_mul(x64)) >> 32);
+    let x2_64: i64 = x2 as i64;
+    let mut r: i32 = -0x3bc8_23dd_i32;
+    r = i32_from_i64_wrap(((r as i64).wrapping_mul(x2_64)) >> 32).wrapping_add(0x43b3_4c81_i32);
+    r = i32_from_i64_wrap(((r as i64).wrapping_mul(x2_64)) >> 32).wrapping_add(-0x25b3_2e0a_i32);
+    r = i32_from_i64_wrap(((r as i64).wrapping_mul(x2_64)) >> 32).wrapping_add(0x0fbd_b021_i32);
+    r = i32_from_i64_wrap(((r as i64).wrapping_mul(x2_64)) >> 32).wrapping_add(-0x06c6_496b_i32);
+    r = i32_from_i64_wrap(((r as i64).wrapping_mul(x2_64)) >> 32).wrapping_add(0x0517_c2cd_i32);
+    i64_low_u32(((r as i64).wrapping_mul(x64)) >> 28)
+}
+
+#[inline(always)]
+pub fn atan2_scalar(mut y: i32, mut x: i32) -> i32 {
+    let mut k: u32 = 0_u32;
+    if y < 0_i32 {
+        y = sat_neg_i32(y);
+        k = k ^ 0xFFFF_FFFF_u32;
+    }
+    if x < 0_i32 {
+        x = sat_neg_i32(x);
+        k = k ^ 0x7FFF_FFFF_u32;
+    }
+    if y > x {
+        let tmp = y;
+        y = x;
+        x = tmp;
+        k = k ^ 0x3FFF_FFFF_u32;
+    }
+    let r: u32 = atani_scalar(divi_scalar(i32_to_u32_bits(y), i32_to_u32_bits(x)));
+    u32_to_i32_bits(r ^ k)
+}
+
+pub fn atan2_slice_base(ys: &[i32], xs: &[i32], out: &mut [i32], n: usize)
+    requires { (n ≤ length ys.now) × (n ≤ length xs.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = atan2_scalar(ys[i], xs[i]);
+        i += 1;
+    }
+}
+
+const CORDIC_CIRCULAR: [i32; 30] = [
+    536870912, 316933406, 167458907, 85004756, 42667331, 21354465, 10679838, 5340245, 2670163,
+    1335087, 667544, 333772, 166886, 83443, 41722, 20861, 10430, 5215, 2608, 1304, 652, 326, 163,
+    81, 41, 20, 10, 5, 3, 1,
+];
+
+const CORDIC_HYP_SHIFTS: [u32; 32] = [
+    1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 14,
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+];
+
+const CORDIC_HYP_ANGLES: [i32; 32] = [
+    1179625963, 548494837, 269846813, 134392901, 134392901, 67130722, 33557163, 16777557,
+    8388651, 4194309, 2097153, 1048576, 524288, 262144, 262144, 131072,
+    65536, 32768, 16384, 8192, 4096, 2048, 1024, 512,
+    256, 128, 64, 32, 16, 8, 4, 2,
+];
+
+#[inline(always)]
+pub fn cordic_cos_sin_scalar(mut x: i32, mut y: i32, mut z: i32) -> (i32, i32) {
+    if z.wrapping_sub(I32_HALF_MIN) < 0_i32 {
+        x = 0_i32.wrapping_sub(x);
+        y = 0_i32.wrapping_sub(y);
+        z = z.wrapping_sub(I32_MIN);
+    }
+    let mut i: usize = 0;
+    while i < 30 {
+        let a: i32 = CORDIC_CIRCULAR[i];
+        let sh: u32 = i as u32;
+        let dx: i32 = y >> sh;
+        let dy: i32 = x >> sh;
+        if z >= 0_i32 {
+            x = x.wrapping_sub(dx);
+            y = y.wrapping_add(dy);
+            z = z.wrapping_sub(a);
+        } else {
+            x = x.wrapping_add(dx);
+            y = y.wrapping_sub(dy);
+            z = z.wrapping_add(a);
+        }
+        i += 1;
+    }
+    (x, y)
+}
+
+#[inline(always)]
+pub fn cordic_sqrt_atan2_scalar(mut x: i32, mut y: i32, mut z: i32) -> (i32, i32) {
+    if x < 0_i32 {
+        x = 0_i32.wrapping_sub(x);
+        y = 0_i32.wrapping_sub(y);
+        z = z.wrapping_sub(I32_MIN);
+    }
+    let mut i: usize = 0;
+    while i < 30 {
+        let a: i32 = CORDIC_CIRCULAR[i];
+        let sh: u32 = i as u32;
+        let dx: i32 = y >> sh;
+        let dy: i32 = x >> sh;
+        if y <= 0_i32 {
+            x = x.wrapping_sub(dx);
+            y = y.wrapping_add(dy);
+            z = z.wrapping_sub(a);
+        } else {
+            x = x.wrapping_add(dx);
+            y = y.wrapping_sub(dy);
+            z = z.wrapping_add(a);
+        }
+        i += 1;
+    }
+    (x, z)
+}
+
+#[inline(always)]
+pub fn cordic_sqrt_atanh2_scalar(mut x: i32, mut y: i32, mut z: i32) -> (i32, i32) {
+    if x < 0_i32 {
+        x = 0_i32.wrapping_sub(x);
+        y = 0_i32.wrapping_sub(y);
+        z = z.wrapping_sub(I32_MIN);
+    }
+    let mut s: usize = 0;
+    while s < 32 {
+        let sh: u32 = CORDIC_HYP_SHIFTS[s];
+        let a: i32 = CORDIC_HYP_ANGLES[s];
+        let dx: i32 = y >> (sh & 31_u32);
+        let dy: i32 = x >> (sh & 31_u32);
+        if y <= 0_i32 {
+            x = x.wrapping_add(dx);
+            y = y.wrapping_add(dy);
+            z = z.wrapping_sub(a);
+        } else {
+            x = x.wrapping_sub(dx);
+            y = y.wrapping_sub(dy);
+            z = z.wrapping_add(a);
+        }
+        s += 1;
+    }
+    (x, z)
+}
+
+pub fn cordic_cos_sin_slice_base(
+    xs: &[i32], ys: &[i32], zs: &[i32], out_x: &mut [i32], out_y: &mut [i32], n: usize,
+)
+    requires {
+        (n ≤ length xs.now) × (n ≤ length ys.now) × (n ≤ length zs.now)
+        × (n ≤ length out_x.old) × (n ≤ length out_y.old)
+    }
+    ensures { (length out_x.new ≡ length out_x.old) × (length out_y.new ≡ length out_y.old) }
+{
+    let mut i: usize = 0;
+    while i < n {
+        let (rx, ry) = cordic_cos_sin_scalar(xs[i], ys[i], zs[i]);
+        out_x[i] = rx;
+        out_y[i] = ry;
+        i += 1;
+    }
+}
+
+pub fn cordic_sqrt_atan2_slice_base(
+    xs: &[i32], ys: &[i32], zs: &[i32], out_r: &mut [i32], out_z: &mut [i32], n: usize,
+)
+    requires {
+        (n ≤ length xs.now) × (n ≤ length ys.now) × (n ≤ length zs.now)
+        × (n ≤ length out_r.old) × (n ≤ length out_z.old)
+    }
+    ensures { (length out_r.new ≡ length out_r.old) × (length out_z.new ≡ length out_z.old) }
+{
+    let mut i: usize = 0;
+    while i < n {
+        let (r, z) = cordic_sqrt_atan2_scalar(xs[i], ys[i], zs[i]);
+        out_r[i] = r;
+        out_z[i] = z;
+        i += 1;
+    }
+}
+
+pub fn cordic_sqrt_atanh2_slice_base(
+    xs: &[i32], ys: &[i32], zs: &[i32], out_r: &mut [i32], out_z: &mut [i32], n: usize,
+)
+    requires {
+        (n ≤ length xs.now) × (n ≤ length ys.now) × (n ≤ length zs.now)
+        × (n ≤ length out_r.old) × (n ≤ length out_z.old)
+    }
+    ensures { (length out_r.new ≡ length out_r.old) × (length out_z.new ≡ length out_z.old) }
+{
+    let mut i: usize = 0;
+    while i < n {
+        let (r, z) = cordic_sqrt_atanh2_scalar(xs[i], ys[i], zs[i]);
+        out_r[i] = r;
+        out_z[i] = z;
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 2. Lowpass1, Lowpass2, and Lockin
+// ============================================================================
+
+#[inline(always)]
+fn lowpass1_step(p: i64, k0: i32, x: i32) -> (i64, i32) {
+    let diff: i32 = sat_sub_i32(x, i32_from_i64_wrap(p >> 32));
+    let d: i64 = (diff as i64).wrapping_mul(k0 as i64);
+    let p1: i64 = p.wrapping_add(d);
+    let y: i32 = i32_from_i64_wrap(p1 >> 32);
+    let p2: i64 = p1.wrapping_add(d);
+    (p2, y)
+}
+
+#[inline(always)]
+fn lowpass2_step(mut s0: i64, mut s1: i64, k0: i32, k1: i32, x: i32) -> (i64, i64, i32) {
+    let diff: i32 = sat_sub_i32(x, i32_from_i64_wrap(s0 >> 32));
+    let d: i64 = ((diff as i64).wrapping_mul(k0 as i64))
+        .wrapping_add((s1 >> 32).wrapping_mul(k1 as i64));
+    s1 = s1.wrapping_add(d);
+    s0 = s0.wrapping_add(s1);
+    let y: i32 = i32_from_i64_wrap(s0 >> 32);
+    s0 = s0.wrapping_add(s1);
+    s1 = s1.wrapping_add(d);
+    (s0, s1, y)
+}
+
+pub fn lowpass1_slice_base(k0: i32, state: &mut [i64], xs: &[i32], ys: &mut [i32], n: usize)
+    requires { (1 ≤ length state.old) × (n ≤ length xs.now) × (n ≤ length ys.old) }
+    ensures { (length state.new ≡ length state.old) × (length ys.new ≡ length ys.old) }
+{
+    let mut p: i64 = state[0];
+    let mut i: usize = 0;
+    while i < n {
+        let (np, y) = lowpass1_step(p, k0, xs[i]);
+        p = np;
+        ys[i] = y;
+        i += 1;
+    }
+    state[0] = p;
+}
+
+pub fn lowpass2_slice_base(
+    k0: i32, k1: i32, state: &mut [i64], xs: &[i32], ys: &mut [i32], n: usize,
+)
+    requires { (2 ≤ length state.old) × (n ≤ length xs.now) × (n ≤ length ys.old) }
+    ensures { (length state.new ≡ length state.old) × (length ys.new ≡ length ys.old) }
+{
+    let mut s0: i64 = state[0];
+    let mut s1: i64 = state[1];
+    let mut i: usize = 0;
+    while i < n {
+        let (ns0, ns1, y) = lowpass2_step(s0, s1, k0, k1, xs[i]);
+        s0 = ns0;
+        s1 = ns1;
+        ys[i] = y;
+        i += 1;
+    }
+    state[0] = s0;
+    state[1] = s1;
+}
+
+pub fn lockin_slice_base(
+    k0: i32,
+    k1: i32,
+    state: &mut [i64],
+    samples: &[i32],
+    phases: &[i32],
+    out_re: &mut [i32],
+    out_im: &mut [i32],
+    n: usize,
+)
+    requires {
+        (4 ≤ length state.old)
+        × (n ≤ length samples.now)
+        × (n ≤ length phases.now)
+        × (n ≤ length out_re.old)
+        × (n ≤ length out_im.old)
+    }
+    ensures {
+        (length state.new ≡ length state.old)
+        × (length out_re.new ≡ length out_re.old)
+        × (length out_im.new ≡ length out_im.old)
+    }
+{
+    let mut i_s0: i64 = state[0];
+    let mut i_s1: i64 = state[1];
+    let mut q_s0: i64 = state[2];
+    let mut q_s1: i64 = state[3];
+    let mut i: usize = 0;
+    while i < n {
+        let (c, s) = cossin_scalar(phases[i]);
+        let sample: i64 = samples[i] as i64;
+        let mix_i: i32 = i32_from_i64_wrap((sample.wrapping_mul(c as i64)) >> 32);
+        let mix_q: i32 = i32_from_i64_wrap((sample.wrapping_mul(s as i64)) >> 32);
+        let (ni0, ni1, oi) = lowpass2_step(i_s0, i_s1, k0, k1, mix_i);
+        let (nq0, nq1, oq) = lowpass2_step(q_s0, q_s1, k0, k1, mix_q);
+        i_s0 = ni0;
+        i_s1 = ni1;
+        q_s0 = nq0;
+        q_s1 = nq1;
+        out_re[i] = oi;
+        out_im[i] = oq;
+        i += 1;
+    }
+    state[0] = i_s0;
+    state[1] = i_s1;
+    state[2] = q_s0;
+    state[3] = q_s1;
+}
+
+// ============================================================================
+// 3. CIC<3, 1> Decimate/Interpolate by 4 & Half-Band FIR Stages
+// ============================================================================
+
+pub fn cic_dec4_slice_base(state: &mut [i64], input: &[i32], output: &mut [i64], out_n: usize)
+    requires {
+        (8 ≤ length state.old)
+        × (4 * out_n ≤ length input.now)
+        × (out_n ≤ length output.old)
+    }
+    ensures { (length state.new ≡ length state.old) × (length output.new ≡ length output.old) }
+{
+    let mut in0: i64 = state[0];
+    let mut in1: i64 = state[1];
+    let mut in2: i64 = state[2];
+    let mut c0: i64 = state[3];
+    let mut c1: i64 = state[4];
+    let mut c2: i64 = state[5];
+    let mut zoh: i64 = state[6];
+    let mut idx: i64 = state[7];
+
+    let total: usize = 4 * out_n;
+    let mut out_i: usize = 0;
+    let mut i: usize = 0;
+    while i < total {
+        let mut x: i64 = input[i] as i64;
+        in0 = in0.wrapping_add(x);
+        x = in0;
+        in1 = in1.wrapping_add(x);
+        x = in1;
+        in2 = in2.wrapping_add(x);
+        x = in2;
+        if idx > 0_i64 {
+            idx = idx.wrapping_sub(1_i64);
+        } else {
+            idx = 3_i64;
+            let y0 = x.wrapping_sub(c0);
+            c0 = x;
+            let y1 = y0.wrapping_sub(c1);
+            c1 = y0;
+            let y2 = y1.wrapping_sub(c2);
+            c2 = y1;
+            zoh = y2;
+            if out_i < out_n {
+                output[out_i] = y2;
+                out_i += 1;
+            }
+        }
+        i += 1;
+    }
+    state[0] = in0;
+    state[1] = in1;
+    state[2] = in2;
+    state[3] = c0;
+    state[4] = c1;
+    state[5] = c2;
+    state[6] = zoh;
+    state[7] = idx;
+}
+
+pub fn cic_int4_slice_base(state: &mut [i64], input: &[i32], output: &mut [i64], in_n: usize)
+    requires {
+        (8 ≤ length state.old)
+        × (in_n ≤ length input.now)
+        × (4 * in_n ≤ length output.old)
+    }
+    ensures { (length state.new ≡ length state.old) × (length output.new ≡ length output.old) }
+{
+    let mut in0: i64 = state[0];
+    let mut in1: i64 = state[1];
+    let mut in2: i64 = state[2];
+    let mut c0: i64 = state[3];
+    let mut c1: i64 = state[4];
+    let mut c2: i64 = state[5];
+    let mut zoh: i64 = state[6];
+
+    let mut i: usize = 0;
+    while i < in_n {
+        let v0: i64 = input[i] as i64;
+        let y0 = v0.wrapping_sub(c0);
+        c0 = v0;
+        let y1 = y0.wrapping_sub(c1);
+        c1 = y0;
+        let y2 = y1.wrapping_sub(c2);
+        c2 = y1;
+        zoh = y2;
+
+        let base: usize = 4 * i;
+        let mut s: usize = 0;
+        while s < 4 {
+            in0 = in0.wrapping_add(zoh);
+            in1 = in1.wrapping_add(in0);
+            in2 = in2.wrapping_add(in1);
+            output[base + s] = in2;
+            s += 1;
+        }
+        i += 1;
+    }
+    state[0] = in0;
+    state[1] = in1;
+    state[2] = in2;
+    state[3] = c0;
+    state[4] = c1;
+    state[5] = c2;
+    state[6] = zoh;
+    state[7] = 0_i64;
+}
+
+pub fn hbf_dec_stage_base(
+    taps: &[i32],
+    even: &mut [i32],
+    odd: &mut [i32],
+    input: &[i32],
+    output: &mut [i32],
+    m: usize,
+    state_n: usize,
+    out_n: usize,
+)
+    requires {
+        (1 ≤ m)
+        × (m ≤ length taps.now)
+        × (2 * m ≤ state_n)
+        × (state_n ≤ length even.old)
+        × (state_n ≤ length odd.old)
+        × (2 * out_n ≤ length input.now)
+        × (out_n ≤ length output.old)
+    }
+    ensures {
+        (length even.new ≡ length even.old)
+        × (length odd.new ≡ length odd.old)
+        × (length output.new ≡ length output.old)
+    }
+{
+    let len: usize = 2 * m - 1;
+    let chunk: usize = state_n - len;
+    let mut pos: usize = 0;
+    while pos < out_n {
+        let rem: usize = out_n - pos;
+        let n: usize = if rem < chunk { rem } else { chunk };
+        let mut i: usize = 0;
+        while i < n {
+            even[m - 1 + i] = input[2 * (pos + i)];
+            odd[len + i] = input[2 * (pos + i) + 1];
+            i += 1;
+        }
+        let mut j: usize = 0;
+        while j < n {
+            let mut acc: i32 = 0_i32;
+            let mut k: usize = 0;
+            while k < m {
+                let sum: i32 = odd[j + len - k].wrapping_add(odd[j + k]);
+                let prod: i32 = i32_from_i64_wrap(((sum as i64).wrapping_mul(taps[k] as i64)) >> 31);
+                acc = acc.wrapping_add(prod);
+                k += 1;
+            }
+            output[pos + j] = acc.wrapping_add(even[j]);
+            j += 1;
+        }
+        let mut ce: usize = 0;
+        while ce < m - 1 {
+            even[ce] = even[n + ce];
+            ce += 1;
+        }
+        let mut co: usize = 0;
+        while co < len {
+            odd[co] = odd[n + co];
+            co += 1;
+        }
+        pos += n;
+    }
+}
+
+pub fn hbf_int_stage_base(
+    taps: &[i32],
+    x_buf: &mut [i32],
+    input: &[i32],
+    output: &mut [i32],
+    m: usize,
+    state_n: usize,
+    in_n: usize,
+)
+    requires {
+        (1 ≤ m)
+        × (m ≤ length taps.now)
+        × (2 * m ≤ state_n)
+        × (state_n ≤ length x_buf.old)
+        × (in_n ≤ length input.now)
+        × (2 * in_n ≤ length output.old)
+    }
+    ensures {
+        (length x_buf.new ≡ length x_buf.old)
+        × (length output.new ≡ length output.old)
+    }
+{
+    let len: usize = 2 * m - 1;
+    let chunk: usize = state_n - len;
+    let mut pos: usize = 0;
+    while pos < in_n {
+        let rem: usize = in_n - pos;
+        let n: usize = if rem < chunk { rem } else { chunk };
+        let mut i: usize = 0;
+        while i < n {
+            x_buf[len + i] = input[pos + i];
+            i += 1;
+        }
+        let mut j: usize = 0;
+        while j < n {
+            let mut acc: i32 = 0_i32;
+            let mut k: usize = 0;
+            while k < m {
+                let sum: i32 = x_buf[j + len - k].wrapping_add(x_buf[j + k]);
+                let prod: i32 = i32_from_i64_wrap(((sum as i64).wrapping_mul(taps[k] as i64)) >> 31);
+                acc = acc.wrapping_add(prod);
+                k += 1;
+            }
+            output[2 * (pos + j)] = acc;
+            output[2 * (pos + j) + 1] = x_buf[m + j];
+            j += 1;
+        }
+        let mut cx: usize = 0;
+        while cx < len {
+            x_buf[cx] = x_buf[n + cx];
+            cx += 1;
+        }
+        pos += n;
+    }
+}
+
+// ============================================================================
+// 4. Phase Unwrapping, Wrap Clamping, and Saturating Scale
+// ============================================================================
+
+#[inline(always)]
+fn clamp_wrap_step(x: i32, x0: i32, clamp: i32) -> (i32, i32, i32) {
+    let delta: i32 = x.wrapping_sub(x0);
+    let d_ge: bool = delta >= 0_i32;
+    let x_ge: bool = x >= x0;
+    let wrap: i32 = if d_ge == x_ge {
+        0_i32
+    } else if d_ge {
+        1_i32
+    } else {
+        -1_i32
+    };
+    let s: i32 = clamp.wrapping_add(wrap);
+    let new_clamp: i32 = if s < 0_i32 {
+        -1_i32
+    } else if s > 0_i32 {
+        1_i32
+    } else {
+        0_i32
+    };
+    let out: i32 = if new_clamp < 0_i32 {
+        I32_MIN
+    } else if new_clamp > 0_i32 {
+        I32_MAX
+    } else {
+        x
+    };
+    (x, new_clamp, out)
+}
+
+#[inline(always)]
+pub fn saturating_scale_scalar(lo: i32, hi: i32, shift: u32) -> i32
+    requires { (1 ≤ shift) × (shift ≤ 32) }
+{
+    if shift == 32_u32 {
+        return sat_add_i32(hi, lo >> 31);
+    }
+    let sh_m1: u32 = shift - 1_u32;
+    let hi_range: i32 = (-1_i32).wrapping_shl(sh_m1);
+    if hi <= hi_range {
+        I32_MIN.wrapping_sub(hi_range)
+    } else if 0_i32.wrapping_sub(hi) <= hi_range {
+        hi_range.wrapping_sub(I32_MIN)
+    } else {
+        (lo >> shift).wrapping_add(hi.wrapping_shl(32_u32 - shift))
+    }
+}
+
+pub fn unwrapper_slice_base(
+    state: &mut [i64], xs: &[i32], out_y: &mut [i64], out_dx: &mut [i32], n: usize,
+)
+    requires {
+        (1 ≤ length state.old)
+        × (n ≤ length xs.now)
+        × (n ≤ length out_y.old)
+        × (n ≤ length out_dx.old)
+    }
+    ensures {
+        (length state.new ≡ length state.old)
+        × (length out_y.new ≡ length out_y.old)
+        × (length out_dx.new ≡ length out_dx.old)
+    }
+{
+    let mut y: i64 = state[0];
+    let mut i: usize = 0;
+    while i < n {
+        let dx: i32 = xs[i].wrapping_sub(i32_from_i64_wrap(y));
+        y = y.wrapping_add(dx as i64);
+        out_dx[i] = dx;
+        out_y[i] = y;
+        i += 1;
+    }
+    state[0] = y;
+}
+
+pub fn clamp_wrap_slice_base(state: &mut [i32], xs: &[i32], out: &mut [i32], n: usize)
+    requires { (2 ≤ length state.old) × (n ≤ length xs.now) × (n ≤ length out.old) }
+    ensures { (length state.new ≡ length state.old) × (length out.new ≡ length out.old) }
+{
+    let mut x0: i32 = state[0];
+    let mut clamp: i32 = state[1];
+    let mut i: usize = 0;
+    while i < n {
+        let (nx0, nc, v) = clamp_wrap_step(xs[i], x0, clamp);
+        x0 = nx0;
+        clamp = nc;
+        out[i] = v;
+        i += 1;
+    }
+    state[0] = x0;
+    state[1] = clamp;
+}
+
+pub fn saturating_scale_slice_base(unwrapped: &[i64], out: &mut [i32], n: usize)
+    requires { (n ≤ length unwrapped.now) × (n ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    while i < n {
+        let y: i64 = unwrapped[i];
+        let lo: i32 = i32_from_i64_wrap(y);
+        let hi: i32 = i32_from_i64_wrap(y >> 32);
+        let shift: u32 = ((i & 31) as u32) + 1_u32;
+        out[i] = saturating_scale_scalar(lo, hi, shift);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 5. RPLL and Type-2 Order-3 PLL
+// ============================================================================
+
+pub fn rpll_slice_base(
+    dt2: u8,
+    shift_freq: u8,
+    shift_phase: u8,
+    state: &mut [u32],
+    has_ts: &[i32],
+    timestamps: &[i32],
+    out_phase: &mut [i32],
+    out_freq: &mut [u32],
+    n: usize,
+)
+    requires {
+        (dt2 ≤ 30)
+        × (1 ≤ shift_freq)
+        × (dt2 ≤ shift_freq)
+        × (shift_freq ≤ 31)
+        × (dt2 ≤ shift_phase)
+        × (shift_phase - dt2 ≤ 31)
+        × (4 ≤ length state.old)
+        × (n ≤ length has_ts.now)
+        × (n ≤ length timestamps.now)
+        × (n ≤ length out_phase.old)
+        × (n ≤ length out_freq.old)
+    }
+    ensures {
+        (length state.new ≡ length state.old)
+        × (length out_phase.new ≡ length out_phase.old)
+        × (length out_freq.new ≡ length out_freq.old)
+    }
+{
+    let mut st_x: i32 = u32_to_i32_bits(state[0]);
+    let mut st_ff: u32 = state[1];
+    let mut st_f: u32 = state[2];
+    let mut st_y: i32 = u32_to_i32_bits(state[3]);
+
+    let dt2_u: u32 = dt2 as u32;
+    let sf_u: u32 = shift_freq as u32;
+    let sp_diff: u32 = (shift_phase - dt2) as u32;
+    let bias: u64 = (1_u32.wrapping_shl(sf_u - 1_u32)) as u64;
+    let p_ref_sh: u32 = (32_u32 + dt2_u - sf_u) & 31_u32;
+    let p_ref: u32 = if 32_u32 + dt2_u - sf_u >= 32_u32 { 0_u32 } else { 1_u32.wrapping_shl(p_ref_sh) };
+    let dt_mask: i32 = (1_i32.wrapping_shl(dt2_u)).wrapping_sub(1_i32);
+
+    let mut i: usize = 0;
+    while i < n {
+        st_y = st_y.wrapping_add(u32_to_i32_bits(st_f));
+        if has_ts[i] != 0_i32 {
+            let x: i32 = timestamps[i];
+            let dx: i32 = x.wrapping_sub(st_x);
+            st_x = x;
+            let p_sig_64: u64 = (st_ff as u64).wrapping_mul(i64_to_u64_bits(dx as i64));
+            let p_sig: u32 = (((p_sig_64.wrapping_add(bias)) >> sf_u) & 0xFFFF_FFFF_u64) as u32;
+            st_ff = st_ff.wrapping_add(p_ref.wrapping_sub(p_sig));
+            let dt: u32 = i32_to_u32_bits((0_i32.wrapping_sub(x)) & dt_mask);
+            let y_ref: i32 = u32_to_i32_bits((st_f >> dt2_u).wrapping_mul(dt));
+            let dy: i32 = (y_ref.wrapping_sub(st_y)) >> sp_diff;
+            st_f = st_ff.wrapping_add(i32_to_u32_bits(dy));
+        }
+        out_phase[i] = st_y;
+        out_freq[i] = st_f;
+        i += 1;
+    }
+    state[0] = i32_to_u32_bits(st_x);
+    state[1] = st_ff;
+    state[2] = st_f;
+    state[3] = i32_to_u32_bits(st_y);
+}
+
+pub fn pll_slice_base(
+    b0: i32,
+    b1: i32,
+    a1: i32,
+    state_i32: &mut [i32],
+    state_i64: &mut [i64],
+    phases: &[i32],
+    out_phase: &mut [i32],
+    out_freq: &mut [i32],
+    n: usize,
+)
+    requires {
+        (5 ≤ length state_i32.old)
+        × (2 ≤ length state_i64.old)
+        × (n ≤ length phases.now)
+        × (n ≤ length out_phase.old)
+        × (n ≤ length out_freq.old)
+    }
+    ensures {
+        (length state_i32.new ≡ length state_i32.old)
+        × (length state_i64.new ≡ length state_i64.old)
+        × (length out_phase.new ≡ length out_phase.old)
+        × (length out_freq.new ≡ length out_freq.old)
+    }
+{
+    let mut cw_x0: i32 = state_i32[0];
+    let mut cw_clamp: i32 = state_i32[1];
+    let mut st_z0: i32 = state_i32[2];
+    let mut st_y0: i32 = state_i32[3];
+    let mut st_y: i32 = state_i32[4];
+    let mut st_f0: i64 = state_i64[0];
+    let mut st_f: i64 = state_i64[1];
+
+    let b0_64: i64 = b0 as i64;
+    let b1_64: i64 = b1 as i64;
+    let a1_64: i64 = a1 as i64;
+
+    let mut i: usize = 0;
+    while i < n {
+        st_y = st_y.wrapping_add(i32_from_i64_wrap(st_f >> 32));
+        let err: i32 = phases[i].wrapping_add(st_y);
+        let (nx0, nc, clamped) = clamp_wrap_step(err, cw_x0, cw_clamp);
+        cw_x0 = nx0;
+        cw_clamp = nc;
+        let z0: i32 = clamped >> 1;
+        let y0: i32 = z0.wrapping_add(st_z0);
+        st_z0 = z0;
+
+        let f0_hi: i64 = i32_from_i64_wrap(st_f0 >> 32) as i64;
+        let f0_lo: i64 = st_f0 & 0xFFFF_FFFF_i64;
+        st_f0 = st_f0
+            .wrapping_add(b0_64.wrapping_mul(y0 as i64))
+            .wrapping_add(b1_64.wrapping_mul(st_y0 as i64))
+            .wrapping_add(a1_64.wrapping_mul(f0_hi))
+            .wrapping_add((a1_64.wrapping_mul(f0_lo)) >> 32);
+        st_y0 = y0;
+        st_f = st_f.wrapping_add(st_f0);
+        out_phase[i] = st_y;
+        out_freq[i] = i32_from_i64_wrap(st_f >> 32);
+        i += 1;
+    }
+    state_i32[0] = cw_x0;
+    state_i32[1] = cw_clamp;
+    state_i32[2] = st_z0;
+    state_i32[3] = st_y0;
+    state_i32[4] = st_y;
+    state_i64[0] = st_f0;
+    state_i64[1] = st_f;
+}
+
+// ============================================================================
+// 6. Fixed-Point IIR: Biquad Cascade4, Wide/Dither Clamped, WDF3, and f32 SVF
+// ============================================================================
+
+pub fn biquad_cascade4_slice_base(
+    ba: &[i32], state: &mut [i32], xs: &[i32], ys: &mut [i32], n: usize,
+)
+    requires {
+        (20 ≤ length ba.now)
+        × (10 ≤ length state.old)
+        × (n ≤ length xs.now)
+        × (n ≤ length ys.old)
+    }
+    ensures { (length state.new ≡ length state.old) × (length ys.new ≡ length ys.old) }
+{
+    let mut x1: i32 = state[0];
+    let mut x2: i32 = state[1];
+    let mut y01: i32 = state[2];
+    let mut y02: i32 = state[3];
+    let mut y11: i32 = state[4];
+    let mut y12: i32 = state[5];
+    let mut y21: i32 = state[6];
+    let mut y22: i32 = state[7];
+    let mut y31: i32 = state[8];
+    let mut y32: i32 = state[9];
+
+    let mut i: usize = 0;
+    while i < n {
+        let s0_in: i32 = xs[i];
+        let a0: i64 = (ba[0] as i64).wrapping_mul(s0_in as i64)
+            .wrapping_add((ba[1] as i64).wrapping_mul(x1 as i64))
+            .wrapping_add((ba[2] as i64).wrapping_mul(x2 as i64))
+            .wrapping_add((ba[3] as i64).wrapping_mul(y01 as i64))
+            .wrapping_add((ba[4] as i64).wrapping_mul(y02 as i64));
+        let s0_out: i32 = i32_from_i64_wrap(a0 >> 29);
+        x2 = x1;
+        x1 = s0_in;
+
+        let a1: i64 = (ba[5] as i64).wrapping_mul(s0_out as i64)
+            .wrapping_add((ba[6] as i64).wrapping_mul(y01 as i64))
+            .wrapping_add((ba[7] as i64).wrapping_mul(y02 as i64))
+            .wrapping_add((ba[8] as i64).wrapping_mul(y11 as i64))
+            .wrapping_add((ba[9] as i64).wrapping_mul(y12 as i64));
+        let s1_out: i32 = i32_from_i64_wrap(a1 >> 29);
+        y02 = y01;
+        y01 = s0_out;
+
+        let a2: i64 = (ba[10] as i64).wrapping_mul(s1_out as i64)
+            .wrapping_add((ba[11] as i64).wrapping_mul(y11 as i64))
+            .wrapping_add((ba[12] as i64).wrapping_mul(y12 as i64))
+            .wrapping_add((ba[13] as i64).wrapping_mul(y21 as i64))
+            .wrapping_add((ba[14] as i64).wrapping_mul(y22 as i64));
+        let s2_out: i32 = i32_from_i64_wrap(a2 >> 29);
+        y12 = y11;
+        y11 = s1_out;
+
+        let a3: i64 = (ba[15] as i64).wrapping_mul(s2_out as i64)
+            .wrapping_add((ba[16] as i64).wrapping_mul(y21 as i64))
+            .wrapping_add((ba[17] as i64).wrapping_mul(y22 as i64))
+            .wrapping_add((ba[18] as i64).wrapping_mul(y31 as i64))
+            .wrapping_add((ba[19] as i64).wrapping_mul(y32 as i64));
+        let s3_out: i32 = i32_from_i64_wrap(a3 >> 29);
+        y22 = y21;
+        y21 = s2_out;
+        y32 = y31;
+        y31 = s3_out;
+
+        ys[i] = s3_out;
+        i += 1;
+    }
+
+    state[0] = x1;
+    state[1] = x2;
+    state[2] = y01;
+    state[3] = y02;
+    state[4] = y11;
+    state[5] = y12;
+    state[6] = y21;
+    state[7] = y22;
+    state[8] = y31;
+    state[9] = y32;
+}
+
+pub fn biquad_wide_clamp_slice_base(
+    ba: &[i32],
+    u: i32,
+    min_v: i32,
+    max_v: i32,
+    st_x: &mut [i32],
+    st_y: &mut [i64],
+    xs: &[i32],
+    ys: &mut [i32],
+    n: usize,
+)
+    requires {
+        (5 ≤ length ba.now)
+        × (2 ≤ length st_x.old)
+        × (2 ≤ length st_y.old)
+        × (n ≤ length xs.now)
+        × (n ≤ length ys.old)
+    }
+    ensures {
+        (length st_x.new ≡ length st_x.old)
+        × (length st_y.new ≡ length st_y.old)
+        × (length ys.new ≡ length ys.old)
+    }
+{
+    let b0: i64 = ba[0] as i64;
+    let b1: i64 = ba[1] as i64;
+    let b2: i64 = ba[2] as i64;
+    let a1: i64 = ba[3] as i64;
+    let a2: i64 = ba[4] as i64;
+
+    let mut x1: i32 = st_x[0];
+    let mut x2: i32 = st_x[1];
+    let mut y1: i64 = st_y[0];
+    let mut y2: i64 = st_y[1];
+
+    let mut i: usize = 0;
+    while i < n {
+        let x0: i32 = xs[i];
+        let mut acc: i64 = b0.wrapping_mul(x0 as i64)
+            .wrapping_add(b1.wrapping_mul(x1 as i64))
+            .wrapping_add(b2.wrapping_mul(x2 as i64));
+        x2 = x1;
+        x1 = x0;
+        acc = acc.wrapping_add(((y1 & 0xFFFF_FFFF_i64).wrapping_mul(a1)) >> 32);
+        acc = acc.wrapping_add((i32_from_i64_wrap(y1 >> 32) as i64).wrapping_mul(a1));
+        acc = acc.wrapping_add(((y2 & 0xFFFF_FFFF_i64).wrapping_mul(a2)) >> 32);
+        acc = acc.wrapping_add((i32_from_i64_wrap(y2 >> 32) as i64).wrapping_mul(a2));
+        acc = acc.wrapping_shl(3);
+        let raw: i32 = i32_from_i64_wrap(acc >> 32);
+        let y0: i32 = clamp_i32_base(raw.wrapping_add(u), min_v, max_v);
+        y2 = y1;
+        y1 = ((y0 as i64).wrapping_shl(32)) | (acc & 0xFFFF_FFFF_i64);
+        ys[i] = y0;
+        i += 1;
+    }
+
+    st_x[0] = x1;
+    st_x[1] = x2;
+    st_y[0] = y1;
+    st_y[1] = y2;
+}
+
+pub fn biquad_dither_clamp_slice_base(
+    ba: &[i32],
+    u: i32,
+    min_v: i32,
+    max_v: i32,
+    st: &mut [i32],
+    xs: &[i32],
+    ys: &mut [i32],
+    n: usize,
+)
+    requires {
+        (5 ≤ length ba.now)
+        × (5 ≤ length st.old)
+        × (n ≤ length xs.now)
+        × (n ≤ length ys.old)
+    }
+    ensures { (length st.new ≡ length st.old) × (length ys.new ≡ length ys.old) }
+{
+    let b0: i64 = ba[0] as i64;
+    let b1: i64 = ba[1] as i64;
+    let b2: i64 = ba[2] as i64;
+    let a1: i64 = ba[3] as i64;
+    let a2: i64 = ba[4] as i64;
+
+    let mut x1: i32 = st[0];
+    let mut x2: i32 = st[1];
+    let mut y1: i32 = st[2];
+    let mut y2: i32 = st[3];
+    let mut e: u32 = i32_to_u32_bits(st[4]);
+
+    let mut i: usize = 0;
+    while i < n {
+        let x0: i32 = xs[i];
+        let mut acc: i64 = (e as i64)
+            .wrapping_add(b0.wrapping_mul(x0 as i64))
+            .wrapping_add(b1.wrapping_mul(x1 as i64))
+            .wrapping_add(b2.wrapping_mul(x2 as i64))
+            .wrapping_add(a1.wrapping_mul(y1 as i64))
+            .wrapping_add(a2.wrapping_mul(y2 as i64));
+        acc = acc.wrapping_shl(3);
+        e = i64_low_u32(acc) >> 3;
+        let raw: i32 = i32_from_i64_wrap(acc >> 32);
+        x2 = x1;
+        x1 = x0;
+        let y0: i32 = clamp_i32_base(raw.wrapping_add(u), min_v, max_v);
+        y2 = y1;
+        y1 = y0;
+        ys[i] = y0;
+        i += 1;
+    }
+
+    st[0] = x1;
+    st[1] = x2;
+    st[2] = y1;
+    st[3] = y2;
+    st[4] = u32_to_i32_bits(e);
+}
+
+pub fn wdf3_slice_base(
+    a0: i32, a1: i32, a2: i32, state: &mut [i32], xs: &[i32], ys: &mut [i32], n: usize,
+)
+    requires { (3 ≤ length state.old) × (n ≤ length xs.now) × (n ≤ length ys.old) }
+    ensures { (length state.new ≡ length state.old) × (length ys.new ≡ length ys.old) }
+{
+    let mut z0: i32 = state[0];
+    let mut z1: i32 = state[1];
+    let mut z2: i32 = state[2];
+    let a0_64: i64 = a0 as i64;
+    let a1_64: i64 = a1 as i64;
+    let a2_64: i64 = a2 as i64;
+
+    let mut i: usize = 0;
+    while i < n {
+        let c0: i32 = z0.wrapping_sub(xs[i]);
+        let t0: i32 = i32_from_i64_wrap(((c0 as i64).wrapping_mul(a0_64)) >> 32).wrapping_add(z0);
+        let y: i32 = t0.wrapping_add(c0);
+
+        let c1: i32 = t0.wrapping_sub(z1);
+        let t1: i32 = i32_from_i64_wrap(((c1 as i64).wrapping_mul(a1_64)) >> 32).wrapping_add(z1);
+        z0 = t1;
+        let x2: i32 = t1.wrapping_add(c1);
+
+        let c2: i32 = z2.wrapping_sub(x2);
+        let t2: i32 = i32_from_i64_wrap(((c2 as i64).wrapping_mul(a2_64)) >> 32).wrapping_sub(z2);
+        z1 = t2;
+        z2 = t2.wrapping_add(c2);
+
+        ys[i] = y;
+        i += 1;
+    }
+
+    state[0] = z0;
+    state[1] = z1;
+    state[2] = z2;
+}
+
+/// Proved Regime B (`0 ULP`) IEEE-754 binary32 State Variable Filter step via `dsp_core`.
+#[inline(always)]
+pub fn svf_step_base(lp: f32, bp: f32, f: f32, q: f32, x: f32) -> (f32, f32, f32)
+    ensures {
+        (canonicalize result.0, canonicalize result.1, canonicalize result.2)
+        ≡ specs.svf_step_f32 lp bp f q x
+    }
+{
+    let lp1 = dsp_core::add32(dsp_core::mul32(bp, f), lp);
+    let hp1 = dsp_core::sub32(dsp_core::sub32(x, lp1), dsp_core::mul32(bp, q));
+    let bp1 = dsp_core::add32(dsp_core::mul32(hp1, f), bp);
+    (lp1, hp1, bp1)
+}
+
+pub fn svf_slice_base(
+    f: f32,
+    q: f32,
+    state: &mut [f32],
+    xs: &[f32],
+    out_lp: &mut [f32],
+    out_hp: &mut [f32],
+    out_bp: &mut [f32],
+    n: usize,
+)
+    requires {
+        (3 ≤ length state.old)
+        × (n ≤ length xs.now)
+        × (n ≤ length out_lp.old)
+        × (n ≤ length out_hp.old)
+        × (n ≤ length out_bp.old)
+    }
+    ensures {
+        (length state.new ≡ length state.old)
+        × (length out_lp.new ≡ length out_lp.old)
+        × (length out_hp.new ≡ length out_hp.old)
+        × (length out_bp.new ≡ length out_bp.old)
+    }
+{
+    let mut lp: f32 = state[0];
+    let mut hp: f32 = state[1];
+    let mut bp: f32 = state[2];
+    let mut i: usize = 0;
+    while i < n {
+        let (nlp, nhp, nbp) = svf_step_base(lp, bp, f, q, xs[i]);
+        lp = nlp;
+        hp = nhp;
+        bp = nbp;
+        out_lp[i] = lp;
+        out_hp[i] = hp;
+        out_bp[i] = bp;
+        i += 1;
+    }
+    state[0] = lp;
+    state[1] = hp;
+    state[2] = bp;
+}
+
+#[test]
+fn test_idsp_base_smoke()
+    panics_only_if { ⊤ }
+{
+    let (c0, s0) = cossin_scalar(0);
+    assert!(c0 > 0x7fff_0000_i32);
+    assert!(s0 > -4096_i32 && s0 < 4096_i32);
+    assert_eq!(atan2_scalar(0, 1), 0);
+    assert_eq!(atan2_scalar(1, 0), 0x3fff_ffff_i32);
+    let (rx, _ry) = cordic_cos_sin_scalar(500_000_000, 0, 1_i32 << 29);
+    assert!(rx > 0);
+    assert_eq!(clamp_i32_base(10, -5, 5), 5);
+    assert_eq!(clamp_i32_base(-10, -5, 5), -5);
+    let (lp, hp, bp) = svf_step_base(1.0, 0.0, 0.25, 1.0, 1.0);
+    assert_eq!(lp, 1.0);
+    assert_eq!(hp, 0.0);
+    assert_eq!(bp, 0.0);
+}

@@ -1,0 +1,75 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.core.specs.Lemmas.Numbers.Integers.Signed use signed
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.core.specs.Numbers.Simd use i32 as simd_i32
+from Rattle.dsp_core.specs.Lanes use lane_z
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use simd_z_op
+use Rattle.idsp_opt.crate.needs
+from native.List use length-set
+from std.Path use ◌≡◌
+
+pub ruleset default_tactic = (with_elements, with_powers, signed, auto, lanes, length-set)
+
+pub branchless_cneg_i32x8-returns {𝓁} : needs.branchless_cneg_i32x8-returns-goal {𝓁}
+branchless_cneg_i32x8-returns known l lt =
+    let h1 = simd_z_op simd_i32.xor known.args.v known.args.m known.bitxor.result l
+        known.bitxor.ensures.value omega omega in
+    let h2 = simd_z_op simd_i32.sub known.bitxor.result known.args.m known.sub.result l
+        known.sub.ensures.value omega omega in
+    grind (h1, h2)
+
+pub cordic_circ_step_i32x8-returns {𝓁} : needs.cordic_circ_step_i32x8-returns-goal {𝓁}
+cordic_circ_step_i32x8-returns known l lt =
+    let h_dx = simd_z_op simd_i32.shr known.args.y known.args.sh known.shr-dx.result l
+        known.shr-dx.ensures.value omega omega in
+    let h_dy = simd_z_op simd_i32.shr known.args.x known.args.sh known.shr-dy.result l
+        known.shr-dy.ensures.value omega omega in
+    let h_xm = simd_z_op simd_i32.add known.args.x known.args.m known.add.result l
+        known.add.ensures.value omega omega in
+    let h_dxm = simd_z_op simd_i32.xor known.shr-dx.result known.args.m known.bitxor.result l
+        known.bitxor.ensures.value omega omega in
+    let h_nx = simd_z_op simd_i32.sub known.add.result known.bitxor.result known.sub-nx.result l
+        known.sub-nx.ensures.value omega omega in
+    let h_ym = simd_z_op simd_i32.sub known.args.y known.args.m known.sub.result l
+        known.sub.ensures.value omega omega in
+    let h_dym = simd_z_op simd_i32.xor known.shr-dy.result known.args.m known.bitxor-2.result l
+        known.bitxor-2.ensures.value omega omega in
+    let h_ny = simd_z_op simd_i32.add known.sub.result known.bitxor-2.result known.add-ny.result l
+        known.add-ny.ensures.value omega omega in
+    let h_zm = simd_z_op simd_i32.add known.args.z known.args.m known.add-2.result l
+        known.add-2.ensures.value omega omega in
+    let h_am = simd_z_op simd_i32.xor known.args.va known.args.m known.bitxor-3.result l
+        known.bitxor-3.ensures.value omega omega in
+    let h_nz = simd_z_op simd_i32.sub known.add-2.result known.bitxor-3.result known.sub-nz.result l
+        known.sub-nz.ensures.value omega omega in
+    grind (h_dx, h_dy, h_xm, h_dxm, h_nx, h_ym, h_dym, h_ny, h_zm, h_am, h_nz)
+
+pub cordic_hyp_step_i32x8-returns {𝓁} : needs.cordic_hyp_step_i32x8-returns-goal {𝓁}
+cordic_hyp_step_i32x8-returns known l lt =
+    let h_dx = simd_z_op simd_i32.shr known.args.y known.args.sh known.shr-dx.result l
+        known.shr-dx.ensures.value omega omega in
+    let h_dy = simd_z_op simd_i32.shr known.args.x known.args.sh known.shr-dy.result l
+        known.shr-dy.ensures.value omega omega in
+    let h_xm = simd_z_op simd_i32.sub known.args.x known.args.m known.sub.result l
+        known.sub.ensures.value omega omega in
+    let h_dxm = simd_z_op simd_i32.xor known.shr-dx.result known.args.m known.bitxor.result l
+        known.bitxor.ensures.value omega omega in
+    let h_nx = simd_z_op simd_i32.add known.sub.result known.bitxor.result known.add-nx.result l
+        known.add-nx.ensures.value omega omega in
+    let h_ym = simd_z_op simd_i32.sub known.args.y known.args.m known.sub-2.result l
+        known.sub-2.ensures.value omega omega in
+    let h_dym = simd_z_op simd_i32.xor known.shr-dy.result known.args.m known.bitxor-2.result l
+        known.bitxor-2.ensures.value omega omega in
+    let h_ny = simd_z_op simd_i32.add known.sub-2.result known.bitxor-2.result known.add-ny.result l
+        known.add-ny.ensures.value omega omega in
+    let h_zm = simd_z_op simd_i32.add known.args.z known.args.m known.add.result l
+        known.add.ensures.value omega omega in
+    let h_am = simd_z_op simd_i32.xor known.args.va known.args.m known.bitxor-3.result l
+        known.bitxor-3.ensures.value omega omega in
+    let h_nz = simd_z_op simd_i32.sub known.add.result known.bitxor-3.result known.sub-nz.result l
+        known.sub-nz.ensures.value omega omega in
+    grind (h_dx, h_dy, h_xm, h_dxm, h_nx, h_ym, h_dym, h_ny, h_zm, h_am, h_nz)

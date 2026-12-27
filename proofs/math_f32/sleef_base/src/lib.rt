@@ -1,0 +1,482 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved scalar baseline kernels for `shibatch/sleef` v4.0.0 (`u35` / `expf_u10`).
+//! Contract: Regime B (`f32`, SLEEF `u35` <= 3.5 ULP and `expf_u10` <= 2 ULP,
+//! 0 NaN/Inf on domain, exact `-0.0` sign preservation on `sinf` and `atanf`).
+
+use core::simd::Simd;
+use dsp_core::{add32, div32, mul32, sub32};
+
+ghost { from RattleIeee.Float use canonicalize };
+
+const M_1_PI_F: f32 = 0.318309886183790671537767526745028724_f32;
+const M_PI_2_F: f32 = 1.57079632679489661923132169163975144_f32;
+
+const PI_A2F: f32 = 3.1414794921875_f32;
+const PI_B2F: f32 = 0.00011315941810607910156_f32;
+const PI_C2F: f32 = 1.9841872589410058936e-09_f32;
+const TRIGRANGEMAX2F: f32 = 125.0_f32;
+
+const PI_AF: f32 = 3.140625_f32;
+const PI_BF: f32 = 0.0009670257568359375_f32;
+const PI_CF: f32 = 6.2771141529083251953e-07_f32;
+const PI_DF: f32 = 1.2154201256553420762e-10_f32;
+
+const R_LN2F: f32 = 1.442695040888963407359924681001892137426645954152985934135449406931_f32;
+const L2UF: f32 = 0.693145751953125_f32;
+const L2LF: f32 = 1.428606765330187045e-06_f32;
+
+const SIN_C3: f32 = 2.6083159809786593541503e-06_f32;
+const SIN_C2: f32 = -0.0001981069071916863322258_f32;
+const SIN_C1: f32 = 0.00833307858556509017944336_f32;
+const SIN_C0: f32 = -0.166666597127914428710938_f32;
+
+const EXP_C5: f32 = 0.000198527617612853646278381_f32;
+const EXP_C4: f32 = 0.00139304355252534151077271_f32;
+const EXP_C3: f32 = 0.00833336077630519866943359_f32;
+const EXP_C2: f32 = 0.0416664853692054748535156_f32;
+const EXP_C1: f32 = 0.166666671633720397949219_f32;
+const EXP_C0: f32 = 0.5_f32;
+
+const LOG_C4: f32 = 0.2392828464508056640625_f32;
+const LOG_C3: f32 = 0.28518211841583251953125_f32;
+const LOG_C2: f32 = 0.400005877017974853515625_f32;
+const LOG_C1: f32 = 0.666666686534881591796875_f32;
+const LOG_C0: f32 = 2.0_f32;
+
+const ATAN_C7: f32 = 0.00282363896258175373077393_f32;
+const ATAN_C6: f32 = -0.0159569028764963150024414_f32;
+const ATAN_C5: f32 = 0.0425049886107444763183594_f32;
+const ATAN_C4: f32 = -0.0748900920152664184570312_f32;
+const ATAN_C3: f32 = 0.106347933411598205566406_f32;
+const ATAN_C2: f32 = -0.142027363181114196777344_f32;
+const ATAN_C1: f32 = 0.199926957488059997558594_f32;
+const ATAN_C0: f32 = -0.333331018686294555664062_f32;
+
+const CBRT_C5: f32 = -0.601564466953277587890625_f32;
+const CBRT_C4: f32 = 2.8208892345428466796875_f32;
+const CBRT_C3: f32 = -5.532182216644287109375_f32;
+const CBRT_C2: f32 = 5.898262500762939453125_f32;
+const CBRT_C1: f32 = -3.8095417022705078125_f32;
+const CBRT_C0: f32 = 2.2241256237030029296875_f32;
+const TWO_THIRDS_F: f32 = 0.6666666666666666_f32;
+
+/// Exact non-FMA multiply-accumulate `a * b + c` in IEEE-754 binary32.
+#[inline(always)]
+pub fn mla32(a: f32, b: f32, c: f32) -> f32
+    ensures { canonicalize result ≡ specs.sleef_mla32 a b c }
+{
+    add32(mul32(a, b), c)
+}
+
+/// Exact Horner step for the odd `sin`/`cos` polynomial: `(s * (u * d)) + d`.
+#[inline(always)]
+pub fn sin_poly32(d: f32, s: f32) -> f32
+    ensures { canonicalize result ≡ specs.sleef_sin_poly32 d s }
+{
+    let u = mla32(SIN_C3, s, SIN_C2);
+    let u = mla32(u, s, SIN_C1);
+    let u = mla32(u, s, SIN_C0);
+    add32(mul32(s, mul32(u, d)), d)
+}
+
+/// Exact Horner polynomial for `exp(s)` on reduced `s`: `1.0 + ((s * s) * u + s)`.
+#[inline(always)]
+pub fn exp_poly32(s: f32) -> f32
+    ensures { canonicalize result ≡ specs.sleef_exp_poly32 s }
+{
+    let u = mla32(EXP_C5, s, EXP_C4);
+    let u = mla32(u, s, EXP_C3);
+    let u = mla32(u, s, EXP_C2);
+    let u = mla32(u, s, EXP_C1);
+    let u = mla32(u, s, EXP_C0);
+    add32(1.0_f32, mla32(mul32(s, s), u, s))
+}
+
+/// Exact Horner polynomial for `log(m) + e*ln2`: `x * t + e_ln2`.
+#[inline(always)]
+pub fn log_poly32(x: f32, x2: f32, e_ln2: f32) -> f32
+    ensures { canonicalize result ≡ specs.sleef_log_poly32 x x2 e_ln2 }
+{
+    let t = mla32(LOG_C4, x2, LOG_C3);
+    let t = mla32(t, x2, LOG_C2);
+    let t = mla32(t, x2, LOG_C1);
+    let t = mla32(t, x2, LOG_C0);
+    mla32(x, t, e_ln2)
+}
+
+/// Exact Estrin polynomial for `atan(s)` on `s in [0, 1]`.
+#[inline(always)]
+pub fn atan_poly32(s: f32, t: f32) -> f32
+    ensures { canonicalize result ≡ specs.sleef_atan_poly32 s t }
+{
+    let t2 = mul32(t, t);
+    let t4 = mul32(t2, t2);
+    let p_hi = mla32(t2, mla32(t, ATAN_C7, ATAN_C6), mla32(t, ATAN_C5, ATAN_C4));
+    let p_lo = mla32(t2, mla32(t, ATAN_C3, ATAN_C2), mla32(t, ATAN_C1, ATAN_C0));
+    let u = mla32(t4, p_hi, p_lo);
+    mla32(s, mul32(t, u), s)
+}
+
+/// Exact Horner + Halley/Newton refinement step for `cbrt(d) * q`.
+#[inline(always)]
+pub fn cbrt_poly_newton32(d: f32, q: f32) -> f32
+    ensures { canonicalize result ≡ specs.sleef_cbrt_poly_newton32 d q }
+{
+    let x = mla32(CBRT_C5, d, CBRT_C4);
+    let x = mla32(x, d, CBRT_C3);
+    let x = mla32(x, d, CBRT_C2);
+    let x = mla32(x, d, CBRT_C1);
+    let x = mla32(x, d, CBRT_C0);
+    let y = mul32(mul32(d, x), x);
+    let resid = mla32(y, x, -1.0_f32);
+    let step = sub32(y, mul32(mul32(TWO_THIRDS_F, y), resid));
+    mul32(step, q)
+}
+
+/// Exact scaled hypotenuse core `mx * sqrt((mn/mx)^2 + 1)`.
+#[inline(always)]
+pub fn hypot_core32(mn: f32, mx: f32) -> f32
+    ensures { canonicalize result ≡ specs.sleef_hypot_core32 mn mx }
+{
+    let t = div32(mn, mx);
+    let inside = mla32(t, t, 1.0_f32);
+    mul32(mx, inside.sqrt())
+}
+
+#[inline(always)]
+fn f32_to_i32_sat(x: f32) -> i32 {
+    Simd::<f32, 1>::from_array([x]).cast::<i32>().to_array()[0]
+}
+
+#[inline(always)]
+fn i32_to_f32_round(q: i32) -> f32 {
+    Simd::<i32, 1>::from_array([q]).cast::<f32>().to_array()[0]
+}
+
+#[inline(always)]
+fn rint_i32(x: f32) -> i32 {
+    f32_to_i32_sat(x.round_ties_even())
+}
+
+#[inline(always)]
+fn pow2i_f32(q: i32) -> f32 {
+    let biased = q.wrapping_add(0x7f).wrapping_shl(23);
+    f32::from_bits(biased.cast_unsigned())
+}
+
+#[inline(always)]
+fn ldexp2_f32(d: f32, e: i32) -> f32 {
+    let e1 = e >> 1;
+    let e2 = e.wrapping_sub(e1);
+    mul32(mul32(d, pow2i_f32(e1)), pow2i_f32(e2))
+}
+
+#[inline(always)]
+fn ldexp3_f32(d: f32, q: i32) -> f32 {
+    let bits = d.to_bits().cast_signed().wrapping_add(q.wrapping_shl(23));
+    f32::from_bits(bits.cast_unsigned())
+}
+
+#[inline(always)]
+fn ilogb2k_f32(d: f32) -> i32 {
+    let exp = ((d.to_bits() >> 23) & 0xff).cast_signed();
+    exp.wrapping_sub(0x7f)
+}
+
+#[inline(always)]
+fn ilogbk_f32(d_in: f32) -> i32 {
+    let o = d_in < 5.421010862427522e-20_f32;
+    let d = if o {
+        mul32(d_in, 1.8446744073709552e19_f32)
+    } else {
+        d_in
+    };
+    let q = ((d.to_bits() >> 23) & 0xff).cast_signed();
+    let bias: i32 = if o { 64 + 0x7f } else { 0x7f };
+    q.wrapping_sub(bias)
+}
+
+#[inline(always)]
+fn mulsign_f32(x: f32, y: f32) -> f32 {
+    f32::from_bits(x.to_bits() ^ (y.to_bits() & 0x8000_0000_u32))
+}
+
+#[inline(always)]
+pub fn sleef_sinf_u35_scalar(r: f32) -> f32 {
+    let q = rint_i32(mul32(r, M_1_PI_F));
+    let qf = i32_to_f32_round(q);
+    let mut d = if r.abs() < TRIGRANGEMAX2F {
+        let t = mla32(qf, -PI_A2F, r);
+        let t = mla32(qf, -PI_B2F, t);
+        mla32(qf, -PI_C2F, t)
+    } else {
+        let t = mla32(qf, -PI_AF, r);
+        let t = mla32(qf, -PI_BF, t);
+        let t = mla32(qf, -PI_CF, t);
+        mla32(qf, -PI_DF, t)
+    };
+    let s = mul32(d, d);
+    if (q & 1) == 1 {
+        d = f32::from_bits(d.to_bits() ^ 0x8000_0000_u32);
+    }
+    let res = sin_poly32(d, s);
+    if r.to_bits() == 0x8000_0000_u32 { r } else { res }
+}
+
+#[inline(always)]
+pub fn sleef_cosf_u35_scalar(r: f32) -> f32 {
+    let q0 = rint_i32(sub32(mul32(r, M_1_PI_F), 0.5_f32));
+    let q = q0.wrapping_add(q0).wrapping_add(1);
+    let qf = i32_to_f32_round(q);
+    let mut d = if r.abs() < TRIGRANGEMAX2F {
+        let t = mla32(qf, -PI_A2F * 0.5_f32, r);
+        let t = mla32(qf, -PI_B2F * 0.5_f32, t);
+        mla32(qf, -PI_C2F * 0.5_f32, t)
+    } else {
+        let t = mla32(qf, -PI_AF * 0.5_f32, r);
+        let t = mla32(qf, -PI_BF * 0.5_f32, t);
+        let t = mla32(qf, -PI_CF * 0.5_f32, t);
+        mla32(qf, -PI_DF * 0.5_f32, t)
+    };
+    let s = mul32(d, d);
+    if (q & 2) == 0 {
+        d = f32::from_bits(d.to_bits() ^ 0x8000_0000_u32);
+    }
+    sin_poly32(d, s)
+}
+
+#[inline(always)]
+pub fn sleef_expf_u10_scalar(d: f32) -> f32 {
+    let q = rint_i32(mul32(d, R_LN2F));
+    let qf = i32_to_f32_round(q);
+    let s = mla32(qf, -L2UF, d);
+    let s = mla32(qf, -L2LF, s);
+    let u = ldexp2_f32(exp_poly32(s), q);
+    if d < -104.0_f32 {
+        0.0_f32
+    } else if d > 100.0_f32 {
+        f32::INFINITY
+    } else {
+        u
+    }
+}
+
+#[inline(always)]
+pub fn sleef_logf_u35_scalar(d_in: f32) -> f32 {
+    let orig = d_in;
+    let o = d_in < f32::MIN_POSITIVE;
+    let d = if o {
+        mul32(d_in, 1.8446744073709552e19_f32)
+    } else {
+        d_in
+    };
+    let e0 = ilogb2k_f32(mul32(d, 1.3333333333333333_f32));
+    let m = ldexp3_f32(d, 0_i32.wrapping_sub(e0));
+    let e = if o { e0.wrapping_sub(64) } else { e0 };
+    let x = div32(sub32(m, 1.0_f32), add32(1.0_f32, m));
+    let x2 = mul32(x, x);
+    let e_ln2 = mul32(0.693147180559945286226764_f32, i32_to_f32_round(e));
+    let res = log_poly32(x, x2, e_ln2);
+    if orig == 0.0_f32 {
+        f32::NEG_INFINITY
+    } else if orig < 0.0_f32 || orig.is_nan() {
+        f32::NAN
+    } else if orig.is_infinite() {
+        f32::INFINITY
+    } else {
+        res
+    }
+}
+
+#[inline(always)]
+pub fn sleef_atanf_u35_scalar(d: f32) -> f32 {
+    let mut q: i32 = if (d.to_bits() & 0x8000_0000_u32) != 0 { 2 } else { 0 };
+    let mut s = d.abs();
+    if 1.0_f32 < s {
+        q = q.wrapping_add(1);
+        s = div32(1.0_f32, s);
+    }
+    let t = mul32(s, s);
+    let mut res = atan_poly32(s, t);
+    if (q & 1) == 1 {
+        res = sub32(M_PI_2_F, res);
+    }
+    if (q & 2) == 2 {
+        res = f32::from_bits(res.to_bits() ^ 0x8000_0000_u32);
+    }
+    res
+}
+
+#[inline(always)]
+pub fn sleef_cbrtf_u35_scalar(d_in: f32) -> f32 {
+    if d_in == 0.0_f32 {
+        return d_in;
+    }
+    let e = ilogbk_f32(d_in.abs()).wrapping_add(1);
+    let d_scaled = ldexp2_f32(d_in, 0_i32.wrapping_sub(e));
+    let t = add32(i32_to_f32_round(e), 6144.0_f32);
+    let qu = f32_to_i32_sat(mul32(t, 0.3333333333333333_f32).trunc());
+    let re = f32_to_i32_sat(sub32(t, mul32(i32_to_f32_round(qu), 3.0_f32)).trunc());
+
+    let mut q = 1.0_f32;
+    if re == 1 {
+        q = 1.2599210498948731647672106_f32;
+    } else if re == 2 {
+        q = 1.5874010519681994747517056_f32;
+    }
+    q = ldexp2_f32(q, qu.wrapping_sub(2048));
+    q = mulsign_f32(q, d_scaled);
+    let d = d_scaled.abs();
+    cbrt_poly_newton32(d, q)
+}
+
+#[inline(always)]
+pub fn sleef_hypotf_u35_scalar(x: f32, y: f32) -> f32 {
+    let ax = x.abs();
+    let ay = y.abs();
+    let (mn, mx) = if ax < ay { (ax, ay) } else { (ay, ax) };
+    if ax.is_infinite() || ay.is_infinite() {
+        return f32::INFINITY;
+    }
+    if ax.is_nan() || ay.is_nan() {
+        return f32::NAN;
+    }
+    if mn == 0.0_f32 {
+        return mx;
+    }
+    hypot_core32(mn, mx)
+}
+
+// ============================================================================
+// Slice-level proved baseline kernels
+// ============================================================================
+
+pub fn sinf_u35_base(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = sleef_sinf_u35_scalar(inp[i]);
+        i += 1;
+    }
+}
+
+pub fn cosf_u35_base(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = sleef_cosf_u35_scalar(inp[i]);
+        i += 1;
+    }
+}
+
+pub fn expf_u10_base(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = sleef_expf_u10_scalar(inp[i]);
+        i += 1;
+    }
+}
+
+pub fn logf_u35_base(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = sleef_logf_u35_scalar(inp[i]);
+        i += 1;
+    }
+}
+
+pub fn atanf_u35_base(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = sleef_atanf_u35_scalar(inp[i]);
+        i += 1;
+    }
+}
+
+pub fn cbrtf_u35_base(inp: &[f32], out: &mut [f32])
+    requires { length inp.now ≡ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = sleef_cbrtf_u35_scalar(inp[i]);
+        i += 1;
+    }
+}
+
+pub fn hypotf_u35_base(xs: &[f32], ys: &[f32], out: &mut [f32])
+    requires { (length xs.now ≡ length ys.now) × (length xs.now ≡ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let n = xs.len();
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = sleef_hypotf_u35_scalar(xs[i], ys[i]);
+        i += 1;
+    }
+}
+
+#[test]
+fn test_sleef_base_smoke()
+    panics_only_if { ⊤ }
+{
+    let trig: [f32; 4] = [0.0_f32, -0.0_f32, 1.5707964_f32, -3.1415927_f32];
+    let mut out: [f32; 4] = [0.0_f32; 4];
+    sinf_u35_base(&trig, &mut out);
+    assert_eq!(out[1].to_bits(), (-0.0_f32).to_bits());
+    assert!(sub32(out[2], 1.0_f32).abs() < 1e-6_f32);
+
+    cosf_u35_base(&trig, &mut out);
+    assert!(sub32(out[0], 1.0_f32).abs() < 1e-6_f32);
+    assert!(add32(out[3], 1.0_f32).abs() < 1e-6_f32);
+
+    let exps: [f32; 4] = [0.0_f32, 1.0_f32, -1.0_f32, 2.0_f32];
+    expf_u10_base(&exps, &mut out);
+    assert!(sub32(out[0], 1.0_f32).abs() < 1e-6_f32);
+    assert!(sub32(out[1], 2.7182817_f32).abs() < 1e-5_f32);
+
+    let logs: [f32; 4] = [1.0_f32, 2.7182817_f32, 0.5_f32, 4.0_f32];
+    logf_u35_base(&logs, &mut out);
+    assert!(out[0].abs() < 1e-6_f32);
+    assert!(sub32(out[1], 1.0_f32).abs() < 1e-5_f32);
+
+    let atans: [f32; 4] = [0.0_f32, -0.0_f32, 1.0_f32, -1.0_f32];
+    atanf_u35_base(&atans, &mut out);
+    assert_eq!(out[1].to_bits(), (-0.0_f32).to_bits());
+    assert!(sub32(out[2], 0.7853982_f32).abs() < 1e-5_f32);
+
+    let cbrts: [f32; 4] = [0.0_f32, -1.0_f32, 8.0_f32, -27.0_f32];
+    cbrtf_u35_base(&cbrts, &mut out);
+    assert_eq!(out[0], 0.0_f32);
+    assert!(sub32(out[2], 2.0_f32).abs() < 1e-5_f32);
+    assert!(add32(out[3], 3.0_f32).abs() < 1e-5_f32);
+
+    let hx: [f32; 4] = [0.0_f32, 3.0_f32, 5.0_f32, -8.0_f32];
+    let hy: [f32; 4] = [0.0_f32, 4.0_f32, 12.0_f32, 15.0_f32];
+    hypotf_u35_base(&hx, &hy, &mut out);
+    assert_eq!(out[0], 0.0_f32);
+    assert!(sub32(out[1], 5.0_f32).abs() < 1e-5_f32);
+    assert!(sub32(out[2], 13.0_f32).abs() < 1e-5_f32);
+    assert!(sub32(out[3], 17.0_f32).abs() < 1e-5_f32);
+}

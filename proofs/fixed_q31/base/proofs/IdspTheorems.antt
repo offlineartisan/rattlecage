@@ -1,0 +1,130 @@
+-- Mechanized algebraic and fixed-point theorems for `quartiq/idsp` (zero external assumptions).
+
+from Rattle.dsp_core.specs.Lemmas.ZRing use to_rat, to_rat_inj, z_to_rat
+from Rattle.idsp_base.specs use biquad_df1_acc_z, biquad_df1_split_z, clamp_z, cneg_z
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Path use refl, ◌≡◌
+
+-- 1. Branchless conditional-negate identities over Z:
+
+pub cneg-zero-z : (v : ℤ) → cneg_z v (pos 0) ≡ v
+cneg-zero-z v = grind
+
+pub cneg-neg1-z : (v : ℤ) → cneg_z v (negsuc 0) ≡ neg_ℤ v
+cneg-neg1-z v = grind
+
+pub branchless-sub-zero-z : (x d : ℤ) → (x +ℤ pos 0) -ℤ d ≡ x -ℤ d
+branchless-sub-zero-z x d =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+pub branchless-sub-neg1-z : (x d : ℤ) → (x +ℤ negsuc 0) -ℤ (neg_ℤ d -ℤ pos 1) ≡ x +ℤ d
+branchless-sub-neg1-z x d =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+pub branchless-add-zero-z : (y d : ℤ) → (y -ℤ pos 0) +ℤ d ≡ y +ℤ d
+branchless-add-zero-z y d =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+pub branchless-add-neg1-z : (y d : ℤ) → (y -ℤ negsuc 0) +ℤ (neg_ℤ d -ℤ pos 1) ≡ y -ℤ d
+branchless-add-neg1-z y d =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+-- 2. CORDIC circular & hyperbolic geometric invariants over Q:
+
+pub cordic-circular-norm-pos : (x y s : ℚ) →
+    let x1 = x -ℚ s *ℚ y in
+    let y1 = y +ℚ s *ℚ x in
+    (x1 *ℚ x1 +ℚ y1 *ℚ y1) ≡ (𝟙 +ℚ s *ℚ s) *ℚ (x *ℚ x +ℚ y *ℚ y)
+cordic-circular-norm-pos x y s = ring (reify atom) unfold alike in tt
+
+pub cordic-circular-norm-neg : (x y s : ℚ) →
+    let x1 = x +ℚ s *ℚ y in
+    let y1 = y -ℚ s *ℚ x in
+    (x1 *ℚ x1 +ℚ y1 *ℚ y1) ≡ (𝟙 +ℚ s *ℚ s) *ℚ (x *ℚ x +ℚ y *ℚ y)
+cordic-circular-norm-neg x y s = ring (reify atom) unfold alike in tt
+
+pub cordic-hyperbolic-minkowski-pos : (x y s : ℚ) →
+    let x1 = x +ℚ s *ℚ y in
+    let y1 = y +ℚ s *ℚ x in
+    (x1 *ℚ x1 -ℚ y1 *ℚ y1) ≡ (𝟙 -ℚ s *ℚ s) *ℚ (x *ℚ x -ℚ y *ℚ y)
+cordic-hyperbolic-minkowski-pos x y s = ring (reify atom) unfold alike in tt
+
+pub cordic-hyperbolic-minkowski-neg : (x y s : ℚ) →
+    let x1 = x -ℚ s *ℚ y in
+    let y1 = y -ℚ s *ℚ x in
+    (x1 *ℚ x1 -ℚ y1 *ℚ y1) ≡ (𝟙 -ℚ s *ℚ s) *ℚ (x *ℚ x -ℚ y *ℚ y)
+cordic-hyperbolic-minkowski-neg x y s = ring (reify atom) unfold alike in tt
+
+pub cordic-quadrant-fold-circular : (x y : ℚ) →
+    ((𝟘 -ℚ x) *ℚ (𝟘 -ℚ x) +ℚ (𝟘 -ℚ y) *ℚ (𝟘 -ℚ y)) ≡ (x *ℚ x +ℚ y *ℚ y)
+cordic-quadrant-fold-circular x y = ring (reify atom) unfold alike in tt
+
+pub cordic-quadrant-fold-hyperbolic : (x y : ℚ) →
+    ((𝟘 -ℚ x) *ℚ (𝟘 -ℚ x) -ℚ (𝟘 -ℚ y) *ℚ (𝟘 -ℚ y)) ≡ (x *ℚ x -ℚ y *ℚ y)
+cordic-quadrant-fold-hyperbolic x y = ring (reify atom) unfold alike in tt
+
+-- 3. CIC comb/integrator linearity, telescoping, and cancellation over Z:
+
+pub cic-comb-linear-z : (x1 x2 p1 p2 : ℤ) →
+    (x1 +ℤ x2) -ℤ (p1 +ℤ p2) ≡ (x1 -ℤ p1) +ℤ (x2 -ℤ p2)
+cic-comb-linear-z x1 x2 p1 p2 =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+pub cic-comb-telescope4-z : (x0 x1 x2 x3 x4 : ℤ) →
+    (((x1 -ℤ x0) +ℤ (x2 -ℤ x1)) +ℤ (x3 -ℤ x2)) +ℤ (x4 -ℤ x3) ≡ x4 -ℤ x0
+cic-comb-telescope4-z x0 x1 x2 x3 x4 =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+pub cic-integrator-comb-cancel-z : (acc x : ℤ) →
+    (acc +ℤ x) -ℤ acc ≡ x
+cic-integrator-comb-cancel-z acc x =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+-- 4. Half-band FIR even-symmetric tap folding identities over Z:
+
+pub hbf-even-sym-pair-comm-z : (a b t : ℤ) →
+    (a +ℤ b) *ℤ t ≡ (b +ℤ a) *ℤ t
+hbf-even-sym-pair-comm-z a b t =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+pub hbf-even-sym-linear-z : (a1 a2 b1 b2 t : ℤ) →
+    ((a1 +ℤ a2) +ℤ (b1 +ℤ b2)) *ℤ t ≡ (a1 +ℤ b1) *ℤ t +ℤ (a2 +ℤ b2) *ℤ t
+hbf-even-sym-linear-z a1 a2 b1 b2 t =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+-- 5. Clamp bounds, idempotence, and exact pass-through over Z:
+
+pub clamp-lower-z : (lo hi x : ℤ) → lo ≤ℤ hi → lo ≤ℤ clamp_z lo hi x
+clamp-lower-z lo hi x h = grind
+
+pub clamp-upper-z : (lo hi x : ℤ) → lo ≤ℤ hi → clamp_z lo hi x ≤ℤ hi
+clamp-upper-z lo hi x h = grind
+
+pub clamp-in-range-z : (lo hi x : ℤ) → lo ≤ℤ x → x ≤ℤ hi → clamp_z lo hi x ≡ x
+clamp-in-range-z lo hi x hlo hhi = grind
+
+pub clamp-idempotent-z : (lo hi x : ℤ) → lo ≤ℤ hi → clamp_z lo hi (clamp_z lo hi x) ≡ clamp_z lo hi x
+clamp-idempotent-z lo hi x h = grind
+
+-- 6. Biquad DF1 FIR/IIR separation identity over Z:
+
+pub biquad-df1-fir-iir-split-z :
+    (b0 b1 b2 a1 a2 x0 x1 x2 y1 y2 : ℤ)
+    → biquad_df1_acc_z b0 b1 b2 a1 a2 x0 x1 x2 y1 y2
+      ≡ biquad_df1_split_z b0 b1 b2 a1 a2 x0 x1 x2 y1 y2
+biquad-df1-fir-iir-split-z b0 b1 b2 a1 a2 x0 x1 x2 y1 y2 =
+    to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+-- 7. State Variable Filter (SVF) DC equilibrium identity over Q:
+pub svf-dc-equilibrium : (x f q : ℚ) →
+    let lp1 = 𝟘 *ℚ f +ℚ x in
+    let hp1 = (x -ℚ lp1) -ℚ 𝟘 *ℚ q in
+    let bp1 = hp1 *ℚ f +ℚ 𝟘 in
+    (lp1 ≡ x) × (hp1 ≡ 𝟘) × (bp1 ≡ 𝟘)
+svf-dc-equilibrium x f q =
+    ( ring (reify atom) unfold alike in tt
+    , ring (reify atom) unfold alike in tt
+    , ring (reify atom) unfold alike in tt
+    )

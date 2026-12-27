@@ -1,0 +1,39 @@
+-- Exact lane-level AVX2 SIMD specifications for `idsp_opt` (reusing `dsp_core.specs.Lanes`).
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Simd use i32 as simd_i32
+from Rattle.dsp_core.specs.Lanes use lane_z
+from RattleIntegers.Integer use ℤ
+from std.List use List
+
+-- Wrapping 32-bit branchless conditional-negate lane spec: (v ^ m) - m
+abbrev pub cneg_lane_z : ℤ → ℤ → ℤ
+cneg_lane_z v m = simd_i32.sub (simd_i32.xor v m) m
+
+-- Exact circular CORDIC branchless SIMD lane step:
+-- dx = y >> sh, dy = x >> sh
+-- nx = (x + m) - (dx ^ m)
+-- ny = (y - m) + (dy ^ m)
+-- nz = (z + m) - (a ^ m)
+abbrev pub cordic_circ_lane_z : ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ × ℤ × ℤ
+cordic_circ_lane_z x y z sh a m =
+    let dx = simd_i32.shr y sh in
+    let dy = simd_i32.shr x sh in
+    ( simd_i32.sub (simd_i32.add x m) (simd_i32.xor dx m)
+    , simd_i32.add (simd_i32.sub y m) (simd_i32.xor dy m)
+    , simd_i32.sub (simd_i32.add z m) (simd_i32.xor a m)
+    )
+
+-- Exact hyperbolic CORDIC branchless SIMD lane step:
+-- dx = y >> sh, dy = x >> sh
+-- nx = (x - m) + (dx ^ m)
+-- ny = (y - m) + (dy ^ m)
+-- nz = (z + m) - (a ^ m)
+abbrev pub cordic_hyp_lane_z : ℤ → ℤ → ℤ → ℤ → ℤ → ℤ → ℤ × ℤ × ℤ
+cordic_hyp_lane_z x y z sh a m =
+    let dx = simd_i32.shr y sh in
+    let dy = simd_i32.shr x sh in
+    ( simd_i32.add (simd_i32.sub x m) (simd_i32.xor dx m)
+    , simd_i32.add (simd_i32.sub y m) (simd_i32.xor dy m)
+    , simd_i32.sub (simd_i32.add z m) (simd_i32.xor a m)
+    )

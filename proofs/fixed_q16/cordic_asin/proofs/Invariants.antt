@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cordic_asin.crate.given use asin_side_by_side-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, false, true, cond, length, ltb, take, ℕ, ℤ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌, ◌^◌, ◌*◌, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, pos
+
+abbrev pub asin_side_by_side {𝓁} : asin_side_by_side-given {𝓁, _}
+asin_side_by_side = record {
+  loop-j = λ now. (now.theta_a ≡ now.theta_b) × (now.x_a ≡ now.x_b) × (now.y_a ≡ now.y_b) × (now.val_a ≡ now.val_b);
+}

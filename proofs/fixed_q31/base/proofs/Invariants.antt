@@ -1,0 +1,307 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.idsp_base.crate.given use
+    atan2_slice_base-given,
+    biquad_cascade4_slice_base-given,
+    biquad_dither_clamp_slice_base-given,
+    biquad_wide_clamp_slice_base-given,
+    cic_dec4_slice_base-given,
+    cic_int4_slice_base-given,
+    clamp_wrap_slice_base-given,
+    cordic_cos_sin_scalar-given,
+    cordic_cos_sin_slice_base-given,
+    cordic_sqrt_atan2_scalar-given,
+    cordic_sqrt_atan2_slice_base-given,
+    cordic_sqrt_atanh2_scalar-given,
+    cordic_sqrt_atanh2_slice_base-given,
+    cossin_slice_base-given,
+    hbf_dec_stage_base-given,
+    hbf_int_stage_base-given,
+    lockin_slice_base-given,
+    lowpass1_slice_base-given,
+    lowpass2_slice_base-given,
+    pll_slice_base-given,
+    rpll_slice_base-given,
+    saturating_scale_slice_base-given,
+    svf_slice_base-given,
+    unwrapper_slice_base-given,
+    wdf3_slice_base-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub cossin_slice_base {𝓁} : cossin_slice_base-given {𝓁, _}
+cossin_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.out_cos.old ≡ length now.args.out_cos.old)
+    × (length now.out_sin.old ≡ length now.args.out_sin.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub atan2_slice_base {𝓁} : atan2_slice_base-given {𝓁, _}
+atan2_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub cordic_cos_sin_scalar {𝓁} : cordic_cos_sin_scalar-given {𝓁, _}
+cordic_cos_sin_scalar = record {
+  loop-i = λ now. now.i ≤ 30;
+  loop-i-measure = λ now. 30 - now.i;
+}
+
+abbrev pub cordic_sqrt_atan2_scalar {𝓁} : cordic_sqrt_atan2_scalar-given {𝓁, _}
+cordic_sqrt_atan2_scalar = record {
+  loop-i = λ now. now.i ≤ 30;
+  loop-i-measure = λ now. 30 - now.i;
+}
+
+abbrev pub cordic_sqrt_atanh2_scalar {𝓁} : cordic_sqrt_atanh2_scalar-given {𝓁, _}
+cordic_sqrt_atanh2_scalar = record {
+  loop-s = λ now. now.s ≤ 32;
+  loop-s-measure = λ now. 32 - now.s;
+}
+
+abbrev pub cordic_cos_sin_slice_base {𝓁} : cordic_cos_sin_slice_base-given {𝓁, _}
+cordic_cos_sin_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.out_x.old ≡ length now.args.out_x.old)
+    × (length now.out_y.old ≡ length now.args.out_y.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub cordic_sqrt_atan2_slice_base {𝓁} : cordic_sqrt_atan2_slice_base-given {𝓁, _}
+cordic_sqrt_atan2_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.out_r.old ≡ length now.args.out_r.old)
+    × (length now.out_z.old ≡ length now.args.out_z.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub cordic_sqrt_atanh2_slice_base {𝓁} : cordic_sqrt_atanh2_slice_base-given {𝓁, _}
+cordic_sqrt_atanh2_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.out_r.old ≡ length now.args.out_r.old)
+    × (length now.out_z.old ≡ length now.args.out_z.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub lowpass1_slice_base {𝓁} : lowpass1_slice_base-given {𝓁, _}
+lowpass1_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.ys.old ≡ length now.args.ys.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub lowpass2_slice_base {𝓁} : lowpass2_slice_base-given {𝓁, _}
+lowpass2_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.ys.old ≡ length now.args.ys.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub lockin_slice_base {𝓁} : lockin_slice_base-given {𝓁, _}
+lockin_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.out_re.old ≡ length now.args.out_re.old)
+    × (length now.out_im.old ≡ length now.args.out_im.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub cic_dec4_slice_base {𝓁} : cic_dec4_slice_base-given {𝓁, _}
+cic_dec4_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.total)
+    × (now.out_i ≤ now.args.out_n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-i-measure = λ now. now.total - now.i;
+}
+
+abbrev pub cic_int4_slice_base {𝓁} : cic_int4_slice_base-given {𝓁, _}
+cic_int4_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.in_n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-i-measure = λ now. now.args.in_n - now.i;
+  loop-s = λ now.
+    (now.s ≤ 4)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-s-measure = λ now. 4 - now.s;
+}
+
+abbrev pub hbf_dec_stage_base {𝓁} : hbf_dec_stage_base-given {𝓁, _}
+hbf_dec_stage_base = record {
+  loop-pos = λ now.
+    (now.pos ≤ now.args.out_n)
+    × (length now.even.old ≡ length now.args.even.old)
+    × (length now.odd.old ≡ length now.args.odd.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-pos-measure = λ now. now.args.out_n - now.pos;
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.even.old ≡ length now.args.even.old)
+    × (length now.odd.old ≡ length now.args.odd.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.n)
+    × (length now.even.old ≡ length now.args.even.old)
+    × (length now.odd.old ≡ length now.args.odd.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-j-measure = λ now. now.n - now.j;
+  loop-k = λ now.
+    (now.k ≤ now.args.m)
+    × (length now.even.old ≡ length now.args.even.old)
+    × (length now.odd.old ≡ length now.args.odd.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-k-measure = λ now. now.args.m - now.k;
+  loop-ce = λ now.
+    (now.ce + 1 ≤ now.args.m)
+    × (length now.even.old ≡ length now.args.even.old)
+    × (length now.odd.old ≡ length now.args.odd.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-ce-measure = λ now. now.args.m - 1 - now.ce;
+  loop-co = λ now.
+    (now.co ≤ now.len)
+    × (length now.even.old ≡ length now.args.even.old)
+    × (length now.odd.old ≡ length now.args.odd.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-co-measure = λ now. now.len - now.co;
+}
+
+abbrev pub hbf_int_stage_base {𝓁} : hbf_int_stage_base-given {𝓁, _}
+hbf_int_stage_base = record {
+  loop-pos = λ now.
+    (now.pos ≤ now.args.in_n)
+    × (length now.x_buf.old ≡ length now.args.x_buf.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-pos-measure = λ now. now.args.in_n - now.pos;
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.x_buf.old ≡ length now.args.x_buf.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.n)
+    × (length now.x_buf.old ≡ length now.args.x_buf.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-j-measure = λ now. now.n - now.j;
+  loop-k = λ now.
+    (now.k ≤ now.args.m)
+    × (length now.x_buf.old ≡ length now.args.x_buf.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-k-measure = λ now. now.args.m - now.k;
+  loop-cx = λ now.
+    (now.cx ≤ now.len)
+    × (length now.x_buf.old ≡ length now.args.x_buf.old)
+    × (length now.output.old ≡ length now.args.output.old);
+  loop-cx-measure = λ now. now.len - now.cx;
+}
+
+abbrev pub unwrapper_slice_base {𝓁} : unwrapper_slice_base-given {𝓁, _}
+unwrapper_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.out_y.old ≡ length now.args.out_y.old)
+    × (length now.out_dx.old ≡ length now.args.out_dx.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub clamp_wrap_slice_base {𝓁} : clamp_wrap_slice_base-given {𝓁, _}
+clamp_wrap_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub saturating_scale_slice_base {𝓁} : saturating_scale_slice_base-given {𝓁, _}
+saturating_scale_slice_base = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub rpll_slice_base {𝓁} : rpll_slice_base-given {𝓁, _}
+rpll_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.out_phase.old ≡ length now.args.out_phase.old)
+    × (length now.out_freq.old ≡ length now.args.out_freq.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub pll_slice_base {𝓁} : pll_slice_base-given {𝓁, _}
+pll_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.state_i32.old ≡ length now.args.state_i32.old)
+    × (length now.state_i64.old ≡ length now.args.state_i64.old)
+    × (length now.out_phase.old ≡ length now.args.out_phase.old)
+    × (length now.out_freq.old ≡ length now.args.out_freq.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub biquad_cascade4_slice_base {𝓁} : biquad_cascade4_slice_base-given {𝓁, _}
+biquad_cascade4_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.ys.old ≡ length now.args.ys.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub biquad_wide_clamp_slice_base {𝓁} : biquad_wide_clamp_slice_base-given {𝓁, _}
+biquad_wide_clamp_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.st_x.old ≡ length now.args.st_x.old)
+    × (length now.st_y.old ≡ length now.args.st_y.old)
+    × (length now.ys.old ≡ length now.args.ys.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub biquad_dither_clamp_slice_base {𝓁} : biquad_dither_clamp_slice_base-given {𝓁, _}
+biquad_dither_clamp_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.st.old ≡ length now.args.st.old)
+    × (length now.ys.old ≡ length now.args.ys.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub wdf3_slice_base {𝓁} : wdf3_slice_base-given {𝓁, _}
+wdf3_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.ys.old ≡ length now.args.ys.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}
+
+abbrev pub svf_slice_base {𝓁} : svf_slice_base-given {𝓁, _}
+svf_slice_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.args.n)
+    × (length now.state.old ≡ length now.args.state.old)
+    × (length now.out_lp.old ≡ length now.args.out_lp.old)
+    × (length now.out_hp.old ≡ length now.args.out_hp.old)
+    × (length now.out_bp.old ≡ length now.args.out_bp.old);
+  loop-i-measure = λ now. now.args.n - now.i;
+}

@@ -1,0 +1,51 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.sleef_base.crate.given use
+    atanf_u35_base-given, cbrtf_u35_base-given, cosf_u35_base-given, expf_u10_base-given,
+    hypotf_u35_base-given, logf_u35_base-given, sinf_u35_base-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub sinf_u35_base {𝓁} : sinf_u35_base-given {𝓁, _}
+sinf_u35_base = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub cosf_u35_base {𝓁} : cosf_u35_base-given {𝓁, _}
+cosf_u35_base = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub expf_u10_base {𝓁} : expf_u10_base-given {𝓁, _}
+expf_u10_base = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub logf_u35_base {𝓁} : logf_u35_base-given {𝓁, _}
+logf_u35_base = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub atanf_u35_base {𝓁} : atanf_u35_base-given {𝓁, _}
+atanf_u35_base = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub cbrtf_u35_base {𝓁} : cbrtf_u35_base-given {𝓁, _}
+cbrtf_u35_base = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub hypotf_u35_base {𝓁} : hypotf_u35_base-given {𝓁, _}
+hypotf_u35_base = record {
+  loop-i = λ now. (now.i ≤ now.n) × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}

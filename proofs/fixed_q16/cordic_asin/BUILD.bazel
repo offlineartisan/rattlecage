@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "cordic_asin",
+    proved = True,
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

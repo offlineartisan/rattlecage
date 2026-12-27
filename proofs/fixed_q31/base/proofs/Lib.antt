@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod IdspTheorems
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.core.specs.Lemmas.Numbers.Integers.Signed use signed
+from Rattle.dsp_core.specs.Lemmas.Canon use add-canon-l, mul-canon-l, sub-canon-l, sub-canon-r
+from Rattle.idsp_base.crate.needs use svf_step_base-returns-goal
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Float use binary32, canonicalize
+from native.List use length-set
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (with_elements, with_powers, signed, auto, length-set)
+
+pub svf_step_base-returns {𝓁} : svf_step_base-returns-goal {𝓁}
+svf_step_base-returns known =
+    let lp_eq =
+        known.add32-lp1.ensures.value
+        ∙ sym (add-canon-l binary32 known.mul32.result known.args.lp)
+        ∙ ap (λ v. add binary32 v known.args.lp) known.mul32.ensures.value in
+    let sub1_eq =
+        known.sub32.ensures.value
+        ∙ sym (sub-canon-r binary32 known.args.x known.add32-lp1.result)
+        ∙ ap (λ v. sub binary32 known.args.x v) lp_eq in
+    let hp_eq =
+        known.sub32-hp1.ensures.value
+        ∙ sym (sub-canon-l binary32 known.sub32.result known.mul32-2.result)
+        ∙ sym (sub-canon-r binary32 (canonicalize known.sub32.result) known.mul32-2.result)
+        ∙ ap (λ v. sub binary32 v (canonicalize known.mul32-2.result)) sub1_eq
+        ∙ ap (λ v. sub binary32 (sub binary32 known.args.x (add binary32 (mul binary32 known.args.bp known.args.f) known.args.lp)) v) known.mul32-2.ensures.value in
+    let mul3_eq =
+        known.mul32-3.ensures.value
+        ∙ sym (mul-canon-l binary32 known.sub32-hp1.result known.args.f)
+        ∙ ap (λ v. mul binary32 v known.args.f) hp_eq in
+    let bp_eq =
+        known.add32-bp1.ensures.value
+        ∙ sym (add-canon-l binary32 known.mul32-3.result known.args.bp)
+        ∙ ap (λ v. add binary32 v known.args.bp) mul3_eq in
+    λ i. (lp_eq i, hp_eq i, bp_eq i)

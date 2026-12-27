@@ -1,0 +1,6 @@
+-- Re-export SLEEF binary32 FMA lane specifications from `sleef_base`.
+
+pub from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32
+pub from Rattle.sleef_base.specs use
+    sleef_atan_poly_fma32, sleef_cbrt_poly_newton_fma32, sleef_exp_poly_fma32,
+    sleef_hypot_core_fma32, sleef_log_poly_fma32, sleef_sin_poly_fma32

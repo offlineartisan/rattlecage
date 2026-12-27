@@ -1,0 +1,8 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, false, true, cond, length, ltb, take, ℕ, ℤ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌, ◌^◌, ◌*◌, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, pos
+from Rattle.core.specs.Numbers.Int use negated, wrapped
+
+-- `a` or `-a` as a 64-bit signed word.
+abbrev pub signed_by : Bool → ℤ → ℤ
+signed_by negative a = cond negative (wrapped 64 (negated a)) a
