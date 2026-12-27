@@ -1,0 +1,523 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved `#![total]` Regime A SIMD & algebraic optimized kernels for `wolfpld/etcpak` (BSD-3-Clause).
+//! Every kernel proves bit-exact (`0` bit drift) equivalence to the exact same `etcpak_base` specs:
+//! 1. `bc4_encode_blocks_opt` — `u8x16` reduce_min/max + `u32x8` mulhi + bit-parallel nibble LUT + hierarchical 3-bit packing
+//! 2. `bc1_encode_blocks_opt` — `u32x8` solid/minmax/quant + proved bit-parallel 32-bit DXT1 index remap (zero `DxtcIndexTable`)
+//! 3. `bc4_decode_blocks_opt` — zero-division exact multiply-shift `/7` (`*9363>>16`) & `/5` (`*13108>>16`) + `u32x8` palette/unpack
+//! 4. `etc_rgb_decode_blocks_opt` — 2-op `u8x16` `saturating_add`/`saturating_sub` 4-color clamped palette per subblock + row-major `u32x4` stores
+
+mod tables;
+
+use core::simd::prelude::*;
+use etcpak_base::{
+    bswap32_scalar, diff5_scalar, etc_mod0_scalar, etc_mod1_scalar, exp4_scalar, exp5_scalar,
+    px_to565_scalar, to565_scalar,
+};
+use tables::{DIV_TABLE_ALPHA, DIV_TABLE_RGB};
+
+ghost { from native.List use get_or };
+
+// ============================================================================
+// 1. BC4 / BC5 / BC3-Alpha Single-Channel Block Encoder (SIMD + Hierarchical Pack)
+// ============================================================================
+
+#[inline(always)]
+pub fn div_table_alpha_opt(range: u8) -> u32
+    ensures { result ≡ specs.div_table_alpha_spec range }
+{
+    DIV_TABLE_ALPHA[range as usize]
+}
+
+#[inline(always)]
+pub fn div_table_rgb_opt(range: u32) -> u32
+    requires { range ≤ 765 }
+    ensures { result ≡ specs.div_table_rgb_spec range }
+{
+    DIV_TABLE_RGB[range as usize]
+}
+
+/// Bit-parallel 32-bit DXT1 2-bit index LUT remap: maps every 2-bit lane
+/// (0 -> 1, 1 -> 3, 2 -> 2, 3 -> 0) in 6 bitwise ops, zero table lookup.
+#[inline(always)]
+pub fn dxtc_remap_u32(v: u32) -> u32
+    ensures {
+        result ≡ bit_or
+            (bit_and ((4294967295 - v) / 2) 1431655765)
+            (bit_and (bit_xor v ((v * 2) % 4294967296)) 2863311530)
+    }
+{
+    let lo_bits: u32 = ((!v) >> 1) & 0x5555_5555_u32;
+    let hi_bits: u32 = (v ^ (v << 1)) & 0xAAAA_AAAA_u32;
+    lo_bits | hi_bits
+}
+
+#[inline(always)]
+pub fn bc4_encode_block_opt(src: &[u8], base_off: usize) -> u64
+    requires { base_off + 16 ≤ length src.now }
+    ensures { result ≡ specs.bc4_encode_block_spec src.now base_off }
+{
+    let block_slice = src.split_at(base_off).1;
+    let px: u8x16 = u8x16::from_slice(block_slice);
+    let lo: u8 = px.reduce_min();
+    let hi: u8 = px.reduce_max();
+
+    if lo == hi {
+        return lo as u64;
+    }
+
+    let range: u8 = hi - lo;
+    let rv: u32 = div_table_alpha_opt(range);
+
+    let diff: u8x16 = px - u8x16::splat(lo);
+    let diff_lo: u32x8 = diff.extract::<0, 8>().cast::<u32>();
+    let diff_hi: u32x8 = diff.extract::<8, 8>().cast::<u32>();
+
+    let rv_v: u32x8 = u32x8::splat(rv);
+    let sh16: u32x8 = u32x8::splat(16);
+    let q0: u32x8 = (diff_lo * rv_v) >> sh16;
+    let q1: u32x8 = (diff_hi * rv_v) >> sh16;
+
+    // Bit-parallel 8-entry 4-bit-nibble LUT in a single u32x8 shift+mask:
+    // 0x0234_5671 nibbles [0..7] = [1, 7, 6, 5, 4, 3, 2, 0] (zero swizzle_dyn / zero table load).
+    let lut_v: u32x8 = u32x8::splat(0x0234_5671_u32);
+    let sh2: u32x8 = u32x8::splat(2);
+    let m7: u32x8 = u32x8::splat(7);
+    let idx0 = ((lut_v >> (q0 << sh2)) & m7).cast::<u8>().to_array();
+    let idx1 = ((lut_v >> (q1 << sh2)) & m7).cast::<u8>().to_array();
+
+    // Hierarchical 3-bit x 16 multiply-add packing (pairs -> quads -> 24-bit halves -> 48 bits)
+    let p0: u64 = (idx0[0] as u64) + 8 * (idx0[1] as u64);
+    let p1: u64 = (idx0[2] as u64) + 8 * (idx0[3] as u64);
+    let p2: u64 = (idx0[4] as u64) + 8 * (idx0[5] as u64);
+    let p3: u64 = (idx0[6] as u64) + 8 * (idx0[7] as u64);
+    let lo24: u64 = (p0 + 64 * p1) + 4096 * (p2 + 64 * p3);
+
+    let p4: u64 = (idx1[0] as u64) + 8 * (idx1[1] as u64);
+    let p5: u64 = (idx1[2] as u64) + 8 * (idx1[3] as u64);
+    let p6: u64 = (idx1[4] as u64) + 8 * (idx1[5] as u64);
+    let p7: u64 = (idx1[6] as u64) + 8 * (idx1[7] as u64);
+    let hi24: u64 = (p4 + 64 * p5) + 4096 * (p6 + 64 * p7);
+
+    let pack48: u64 = lo24 + (hi24 << 24);
+    (hi as u64) + ((lo as u64) << 8) + (pack48 << 16)
+}
+
+#[inline(never)]
+pub fn bc4_encode_blocks_opt(src: &[u8], dst: &mut [u64], nblocks: usize)
+    requires { (16 * nblocks ≤ length src.now) × (nblocks ≤ length dst.old) }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((b : ℕ) → b < nblocks → get_or dst.new b 0 ≡ specs.bc4_encode_block_spec src.now (16 * b))
+    }
+{
+    let mut b: usize = 0;
+    'blocks: while b < nblocks {
+        dst[b] = bc4_encode_block_opt(src, 16 * b);
+        b += 1;
+    }
+}
+
+// ============================================================================
+// 2. BC1 / BC3-RGB Color Block Encoder (AVX2 u32x8 + Bit-Parallel Index Remap)
+// ============================================================================
+
+#[inline(always)]
+pub fn u32x8_pair_minmax_u8(v0: u32x8, v1: u32x8) -> (u32, u32)
+    requires {
+        (l : ℕ) → l < 8 → (get_or v0 l 0 < 256) × (get_or v1 l 0 < 256)
+    }
+    ensures {
+        (result.0 ≤ result.1)
+        × (result.1 < 256)
+        × (result.0 ≡ specs.min16_pair v0 v1)
+        × (result.1 ≡ specs.max16_pair v0 v1)
+        × ((l : ℕ) → l < 8
+            → (result.0 ≤ get_or v0 l 0) × (get_or v0 l 0 ≤ result.1)
+            × (result.0 ≤ get_or v1 l 0) × (get_or v1 l 0 ≤ result.1))
+    }
+{
+    let lo: u32 = v0.simd_min(v1).reduce_min();
+    let hi: u32 = v0.simd_max(v1).reduce_max();
+    (lo, hi)
+}
+
+#[inline(always)]
+pub fn bc1_quant8_opt(
+    r: u32x8, g: u32x8, b: u32x8,
+    rmin: u32, gmin: u32, bmin: u32,
+    vrange: u32, rv: u32,
+) -> [u8; 8]
+    requires {
+        (vrange ≤ 765)
+        × (rv ≡ specs.div_table_rgb_spec vrange)
+        × ((l : ℕ) → l < 8
+            → (rmin ≤ get_or r l 0) × (gmin ≤ get_or g l 0) × (bmin ≤ get_or b l 0)
+            × ((get_or r l 0 - rmin) + (get_or g l 0 - gmin) + (get_or b l 0 - bmin) ≤ vrange))
+    }
+    ensures {
+        (l : ℕ) → l < 8
+            → (get_or result l 0 < 4)
+            × (get_or result l 0 ≡ (((get_or r l 0 - rmin) + (get_or g l 0 - gmin) + (get_or b l 0 - bmin)) * rv) / 65536)
+    }
+{
+    let rv_v: u32x8 = u32x8::splat(rv);
+    let sh16: u32x8 = u32x8::splat(16);
+    let sum: u32x8 = (r - u32x8::splat(rmin)) + (g - u32x8::splat(gmin)) + (b - u32x8::splat(bmin));
+    ((sum * rv_v) >> sh16).cast::<u8>().to_array()
+}
+
+#[inline(always)]
+pub fn bc1_encode_block_opt(src: &[u32], base_off: usize) -> u64
+    requires { base_off + 16 ≤ length src.now }
+    ensures { result ≡ specs.bc1_encode_block_spec src.now base_off }
+{
+    let s0 = src.split_at(base_off).1;
+    let p0: u32x8 = u32x8::from_slice(s0);
+    let p1: u32x8 = u32x8::from_slice(s0.split_at(8).1);
+
+    let smask: u32x8 = u32x8::splat(0x00F8_FCF8_u32);
+    let first: u32 = src[base_off];
+    let ref_m: u32x8 = u32x8::splat(first & 0x00F8_FCF8_u32);
+
+    if (p0 & smask).simd_eq(ref_m).all() && (p1 & smask).simd_eq(ref_m).all() {
+        return (px_to565_scalar(first) << 16) + (0x5555_5555_u64 << 32);
+    }
+
+    let ff: u32x8 = u32x8::splat(0xFF);
+    let sh8: u32x8 = u32x8::splat(8);
+    let sh16: u32x8 = u32x8::splat(16);
+
+    let r0: u32x8 = p0 & ff;
+    let r1: u32x8 = p1 & ff;
+    let g0: u32x8 = (p0 >> sh8) & ff;
+    let g1: u32x8 = (p1 >> sh8) & ff;
+    let b0: u32x8 = (p0 >> sh16) & ff;
+    let b1: u32x8 = (p1 >> sh16) & ff;
+
+    let (rmin, rmax) = u32x8_pair_minmax_u8(r0, r1);
+    let (gmin, gmax) = u32x8_pair_minmax_u8(g0, g1);
+    let (bmin, bmax) = u32x8_pair_minmax_u8(b0, b1);
+
+    let dr: u32 = rmax - rmin;
+    let dg: u32 = gmax - gmin;
+    let db: u32 = bmax - bmin;
+    let vrange: u32 = dr + dg + db;
+    let rv: u32 = div_table_rgb_opt(vrange);
+
+    let min_r: u8 = (rmin + (dr >> 4)) as u8;
+    let max_r: u8 = (rmax - (dr >> 4)) as u8;
+    let min_g: u8 = (gmin + (dg >> 4)) as u8;
+    let max_g: u8 = (gmax - (dg >> 4)) as u8;
+    let min_b: u8 = (bmin + (db >> 4)) as u8;
+    let max_b: u8 = (bmax - (db >> 4)) as u8;
+
+    let q0 = bc1_quant8_opt(r0, g0, b0, rmin, gmin, bmin, vrange, rv);
+    let q1 = bc1_quant8_opt(r1, g1, b1, rmin, gmin, bmin, vrange, rv);
+
+    let raw_lo: u32 = (q0[0] as u32) + (q0[1] as u32) * 4 + (q0[2] as u32) * 16 + (q0[3] as u32) * 64
+        + (q0[4] as u32) * 256 + (q0[5] as u32) * 1024 + (q0[6] as u32) * 4096 + (q0[7] as u32) * 16384;
+    let raw_hi: u32 = (q1[0] as u32) + (q1[1] as u32) * 4 + (q1[2] as u32) * 16 + (q1[3] as u32) * 64
+        + (q1[4] as u32) * 256 + (q1[5] as u32) * 1024 + (q1[6] as u32) * 4096 + (q1[7] as u32) * 16384;
+    let raw32: u32 = raw_lo + (raw_hi << 16);
+
+    let mapped32: u64 = dxtc_remap_u32(raw32) as u64;
+    to565_scalar(max_r, max_g, max_b) + (to565_scalar(min_r, min_g, min_b) << 16) + (mapped32 << 32)
+}
+
+#[inline(never)]
+pub fn bc1_encode_blocks_opt(src: &[u32], dst: &mut [u64], nblocks: usize)
+    requires { (16 * nblocks ≤ length src.now) × (nblocks ≤ length dst.old) }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((b : ℕ) → b < nblocks → get_or dst.new b 0 ≡ specs.bc1_encode_block_spec src.now (16 * b))
+    }
+{
+    let mut b: usize = 0;
+    'blocks: while b < nblocks {
+        dst[b] = bc1_encode_block_opt(src, 16 * b);
+        b += 1;
+    }
+}
+
+// ============================================================================
+// 3. BC4 / BC3-Alpha Block Decoder (Zero-Division Multiply-Shift + SIMD Unpack)
+// ============================================================================
+
+#[inline(always)]
+pub fn bc4_build_palette_opt(a0: u8, a1: u8) -> [u32; 8]
+    ensures {
+        (l : ℕ) → l < 8 → get_or result l 0 ≡ 4278190080 + specs.bc4_palette_spec a0 a1 l
+    }
+{
+    let x0: u32 = a0 as u32;
+    let x1: u32 = a1 as u32;
+    let alpha_mask: u32 = 0xFF00_0000_u32;
+    if a0 > a1 {
+        let w0: u32x8 = u32x8::from_array([7, 0, 6, 5, 4, 3, 2, 1]);
+        let w1: u32x8 = u32x8::from_array([0, 7, 1, 2, 3, 4, 5, 6]);
+        let num: u32x8 = w0 * u32x8::splat(x0) + w1 * u32x8::splat(x1);
+        let q: u32x8 = (num * u32x8::splat(9363)) >> u32x8::splat(16);
+        (q + u32x8::splat(alpha_mask)).to_array()
+    } else {
+        let p2: u32 = (((4 * x0 + x1) * 13108) >> 16) + alpha_mask;
+        let p3: u32 = (((3 * x0 + 2 * x1) * 13108) >> 16) + alpha_mask;
+        let p4: u32 = (((2 * x0 + 3 * x1) * 13108) >> 16) + alpha_mask;
+        let p5: u32 = (((x0 + 4 * x1) * 13108) >> 16) + alpha_mask;
+        [x0 + alpha_mask, x1 + alpha_mask, p2, p3, p4, p5, alpha_mask, 255 + alpha_mask]
+    }
+}
+
+#[inline(always)]
+pub fn bc4_unpack8_opt(w24: u32) -> [u32; 8]
+    ensures {
+        (l : ℕ) → l < 8 → (get_or result l 0 < 8) × (get_or result l 0 ≡ (w24 / (2 ^ (3 * l))) % 8)
+    }
+{
+    let sh: u32x8 = u32x8::from_array([0, 3, 6, 9, 12, 15, 18, 21]);
+    let m7: u32x8 = u32x8::splat(7);
+    ((u32x8::splat(w24) >> sh) & m7).to_array()
+}
+
+#[inline(always)]
+pub fn bc4_decode_block_opt(blk: u64, dst: &mut [u32], dst_off: usize)
+    requires { dst_off + 16 ≤ length dst.old }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((k : ℕ) → k < dst_off → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((k : ℕ) → dst_off + 16 ≤ k → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((i : ℕ) → i < 16 → get_or dst.new (dst_off + i) 0 ≡ specs.bc4_decode_pixel_spec blk i)
+    }
+{
+    let a0: u8 = (blk & 0xFF) as u8;
+    let a1: u8 = ((blk >> 8) & 0xFF) as u8;
+    let pal = bc4_build_palette_opt(a0, a1);
+
+    let lo24: u32 = ((blk >> 16) & 0xFF_FFFF_u64) as u32;
+    let hi24: u32 = ((blk >> 40) & 0xFF_FFFF_u64) as u32;
+
+    let i0 = bc4_unpack8_opt(lo24);
+    let i1 = bc4_unpack8_opt(hi24);
+
+    let out0: u32x8 = u32x8::from_array([
+        pal[i0[0] as usize], pal[i0[1] as usize], pal[i0[2] as usize], pal[i0[3] as usize],
+        pal[i0[4] as usize], pal[i0[5] as usize], pal[i0[6] as usize], pal[i0[7] as usize],
+    ]);
+    let out1: u32x8 = u32x8::from_array([
+        pal[i1[0] as usize], pal[i1[1] as usize], pal[i1[2] as usize], pal[i1[3] as usize],
+        pal[i1[4] as usize], pal[i1[5] as usize], pal[i1[6] as usize], pal[i1[7] as usize],
+    ]);
+
+    let tail = dst.split_at_mut(dst_off).1;
+    let (h0, h1) = tail.split_at_mut(8);
+    out0.copy_to_slice(h0);
+    out1.copy_to_slice(h1);
+}
+
+#[inline(never)]
+pub fn bc4_decode_blocks_opt(src: &[u64], dst: &mut [u32], nblocks: usize)
+    requires { (nblocks ≤ length src.now) × (16 * nblocks ≤ length dst.old) }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((b : ℕ) → (i : ℕ) → b < nblocks → i < 16
+            → get_or dst.new (16 * b + i) 0 ≡ specs.bc4_decode_pixel_spec (get_or src.now b 0) i)
+    }
+{
+    let mut b: usize = 0;
+    'blocks: while b < nblocks {
+        bc4_decode_block_opt(src[b], dst, 16 * b);
+        b += 1;
+    }
+}
+
+// ============================================================================
+// 4. ETC1 Individual/Differential RGB Block Decoder
+//    (2-op u8x16 saturating_add/sub 4-color palette + row-major u32x4 stores)
+// ============================================================================
+
+#[inline(always)]
+pub fn etc_build_subblock_palette_opt(br: u8, bg: u8, bb: u8, tbl: u8) -> [u32; 4]
+    ensures {
+        (s : ℕ) → s < 4 → get_or result s 0 ≡ specs.etc_color_spec br bg bb tbl s
+    }
+{
+    let m0: u8 = etc_mod0_scalar(tbl);
+    let m1: u8 = etc_mod1_scalar(tbl);
+    let base_v: u8x16 = u8x16::from_array([
+        br, bg, bb, 255, br, bg, bb, 255,
+        br, bg, bb, 255, br, bg, bb, 255,
+    ]);
+    let add_v: u8x16 = u8x16::from_array([
+        m0, m0, m0, 0, m1, m1, m1, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
+    let sub_v: u8x16 = u8x16::from_array([
+        0, 0, 0, 0, 0, 0, 0, 0,
+        m0, m0, m0, 0, m1, m1, m1, 0,
+    ]);
+    let p = base_v.saturating_add(add_v).saturating_sub(sub_v).to_array();
+    let c0: u32 = (p[0] as u32) + ((p[1] as u32) << 8) + ((p[2] as u32) << 16) + ((p[3] as u32) << 24);
+    let c1: u32 = (p[4] as u32) + ((p[5] as u32) << 8) + ((p[6] as u32) << 16) + ((p[7] as u32) << 24);
+    let c2: u32 = (p[8] as u32) + ((p[9] as u32) << 8) + ((p[10] as u32) << 16) + ((p[11] as u32) << 24);
+    let c3: u32 = (p[12] as u32) + ((p[13] as u32) << 8) + ((p[14] as u32) << 16) + ((p[15] as u32) << 24);
+    [c0, c1, c2, c3]
+}
+
+#[inline(always)]
+pub fn etc_rgb_decode_block_opt(
+    br0: u8, bg0: u8, bb0: u8,
+    br1: u8, bg1: u8, bb1: u8,
+    tcw0: u8, tcw1: u8,
+    flip: u8,
+    b1: u16, b2: u16,
+    dst: &mut [u32],
+    dst_off: usize,
+)
+    requires { dst_off + 16 ≤ length dst.old }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((k : ℕ) → k < dst_off → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((k : ℕ) → dst_off + 16 ≤ k → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((i : ℕ) → (j : ℕ) → i < 4 → j < 4
+            → get_or dst.new (dst_off + j * 4 + i) 0
+              ≡ specs.etc_decode_pixel_spec br0 bg0 bb0 br1 bg1 bb1 tcw0 tcw1 flip b1 b2 i j)
+    }
+{
+    let pal0 = etc_build_subblock_palette_opt(br0, bg0, bb0, tcw0);
+    let pal1 = etc_build_subblock_palette_opt(br1, bg1, bb1, tcw1);
+    let b1u: u32 = b1 as u32;
+    let b2u: u32 = b2 as u32;
+
+    let mut j: usize = 0;
+    'rows: while j < 4 {
+        let s0: usize = (((b1u >> j) & 1) + (((b2u >> j) & 1) << 1)) as usize;
+        let s1: usize = (((b1u >> (4 + j)) & 1) + (((b2u >> (4 + j)) & 1) << 1)) as usize;
+        let s2: usize = (((b1u >> (8 + j)) & 1) + (((b2u >> (8 + j)) & 1) << 1)) as usize;
+        let s3: usize = (((b1u >> (12 + j)) & 1) + (((b2u >> (12 + j)) & 1) << 1)) as usize;
+
+        let row: u32x4 = if flip == 0 {
+            u32x4::from_array([pal0[s0], pal0[s1], pal1[s2], pal1[s3]])
+        } else if j < 2 {
+            u32x4::from_array([pal0[s0], pal0[s1], pal0[s2], pal0[s3]])
+        } else {
+            u32x4::from_array([pal1[s0], pal1[s1], pal1[s2], pal1[s3]])
+        };
+        row.copy_to_slice(dst.split_at_mut(dst_off + j * 4).1);
+        j += 1;
+    }
+}
+
+#[inline(always)]
+pub fn etc1_decode_raw_block_opt(raw: u64, dst: &mut [u32], dst_off: usize)
+    requires { dst_off + 16 ≤ length dst.old }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((k : ℕ) → k < dst_off → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((k : ℕ) → dst_off + 16 ≤ k → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((i : ℕ) → (j : ℕ) → i < 4 → j < 4
+            → get_or dst.new (dst_off + j * 4 + i) 0 ≡ specs.etc1_block_pixel_spec raw i j)
+    }
+{
+    let w0: u32 = bswap32_scalar((raw & 0xFFFF_FFFF_u64) as u32);
+    let w1: u32 = bswap32_scalar((raw >> 32) as u32);
+    let b1: u16 = (w1 & 0xFFFF) as u16;
+    let b2: u16 = ((w1 >> 16) & 0xFFFF) as u16;
+    let tcw0: u8 = ((w0 >> 5) & 7) as u8;
+    let tcw1: u8 = ((w0 >> 2) & 7) as u8;
+    let flip: u8 = (w0 & 1) as u8;
+
+    if ((w0 >> 1) & 1) == 0 {
+        let br0 = exp4_scalar(((w0 >> 28) & 15) as u8);
+        let bg0 = exp4_scalar(((w0 >> 20) & 15) as u8);
+        let bb0 = exp4_scalar(((w0 >> 12) & 15) as u8);
+        let br1 = exp4_scalar(((w0 >> 24) & 15) as u8);
+        let bg1 = exp4_scalar(((w0 >> 16) & 15) as u8);
+        let bb1 = exp4_scalar(((w0 >> 8) & 15) as u8);
+        etc_rgb_decode_block_opt(br0, bg0, bb0, br1, bg1, bb1, tcw0, tcw1, flip, b1, b2, dst, dst_off);
+    } else {
+        let r0 = ((w0 >> 27) & 31) as u8;
+        let g0 = ((w0 >> 19) & 31) as u8;
+        let b0 = ((w0 >> 11) & 31) as u8;
+        let r1 = diff5_scalar(r0, ((w0 >> 24) & 7) as u8);
+        let g1 = diff5_scalar(g0, ((w0 >> 16) & 7) as u8);
+        let b1c = diff5_scalar(b0, ((w0 >> 8) & 7) as u8);
+        let br0 = exp5_scalar(r0);
+        let bg0 = exp5_scalar(g0);
+        let bb0 = exp5_scalar(b0);
+        let br1 = exp5_scalar(r1);
+        let bg1 = exp5_scalar(g1);
+        let bb1 = exp5_scalar(b1c);
+        etc_rgb_decode_block_opt(br0, bg0, bb0, br1, bg1, bb1, tcw0, tcw1, flip, b1, b2, dst, dst_off);
+    }
+}
+
+#[inline(never)]
+pub fn etc_rgb_decode_blocks_opt(src: &[u64], dst: &mut [u32], nblocks: usize)
+    requires { (nblocks ≤ length src.now) × (16 * nblocks ≤ length dst.old) }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((b : ℕ) → (i : ℕ) → (j : ℕ) → b < nblocks → i < 4 → j < 4
+            → get_or dst.new (16 * b + j * 4 + i) 0 ≡ specs.etc1_block_pixel_spec (get_or src.now b 0) i j)
+    }
+{
+    let mut b: usize = 0;
+    'blocks: while b < nblocks {
+        etc1_decode_raw_block_opt(src[b], dst, 16 * b);
+        b += 1;
+    }
+}
+
+#[test]
+fn test_opt_matches_base()
+    panics_only_if { ⊤ }
+{
+    let src_a: [u8; 32] = [
+        77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77,
+        0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255,
+    ];
+    let mut b_bc4: [u64; 2] = [0; 2];
+    let mut o_bc4: [u64; 2] = [0; 2];
+    etcpak_base::bc4_encode_blocks_base(&src_a, &mut b_bc4, 2);
+    bc4_encode_blocks_opt(&src_a, &mut o_bc4, 2);
+    assert!(b_bc4[0] == o_bc4[0]);
+    assert!(b_bc4[1] == o_bc4[1]);
+
+    let dec_in: [u64; 2] = [o_bc4[1], 0x7654_3210_FEDC_C832_u64];
+    let mut b_d4: [u32; 32] = [0; 32];
+    let mut o_d4: [u32; 32] = [0; 32];
+    etcpak_base::bc4_decode_blocks_base(&dec_in, &mut b_d4, 2);
+    bc4_decode_blocks_opt(&dec_in, &mut o_d4, 2);
+    assert!(b_d4[0] == o_d4[0]);
+    assert!(b_d4[15] == o_d4[15]);
+    assert!(b_d4[16] == o_d4[16]);
+    assert!(b_d4[31] == o_d4[31]);
+
+    let src_rgb: [u32; 32] = [
+        0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64,
+        0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64,
+        0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64,
+        0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64,
+        0xFF00_0000, 0xFF11_1111, 0xFF22_2222, 0xFF33_3333,
+        0xFF44_4444, 0xFF55_5555, 0xFF66_6666, 0xFF77_7777,
+        0xFF88_8888, 0xFF99_9999, 0xFFAA_AAAA, 0xFFBB_BBBB,
+        0xFFCC_CCCC, 0xFFDD_DDDD, 0xFFEE_EEEE, 0xFFFF_FFFF,
+    ];
+    let mut b_bc1: [u64; 2] = [0; 2];
+    let mut o_bc1: [u64; 2] = [0; 2];
+    etcpak_base::bc1_encode_blocks_base(&src_rgb, &mut b_bc1, 2);
+    bc1_encode_blocks_opt(&src_rgb, &mut o_bc1, 2);
+    assert!(b_bc1[0] == o_bc1[0]);
+    assert!(b_bc1[1] == o_bc1[1]);
+
+    let etc_blks: [u64; 2] = [0x00FF_00AA_0048_1234_u64, 0xFFFF_0000_0380_8080_u64];
+    let mut b_etc: [u32; 32] = [0; 32];
+    let mut o_etc: [u32; 32] = [0; 32];
+    etcpak_base::etc_rgb_decode_blocks_base(&etc_blks, &mut b_etc, 2);
+    etc_rgb_decode_blocks_opt(&etc_blks, &mut o_etc, 2);
+    assert!(b_etc[0] == o_etc[0]);
+    assert!(b_etc[15] == o_etc[15]);
+    assert!(b_etc[16] == o_etc[16]);
+    assert!(b_etc[31] == o_etc[31]);
+}

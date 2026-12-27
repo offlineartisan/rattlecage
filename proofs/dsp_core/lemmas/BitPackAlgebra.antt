@@ -1,0 +1,266 @@
+-- Cleanroom bit-packing and bit-parallel 2-bit LUT remap theorems (0 axioms).
+-- 1. Hierarchical 3-bit x 16 packing equals sequential 48-bit shift-sum packing.
+-- 2. Bit-parallel 32-bit DXT1 2-bit remap (((!v) >> 1) & 0x55555555) | ((v ^ (v << 1)) & 0xAAAAAAAA)
+--    equals applying dxtc_idx_lut_spec (0->1, 1->3, 2->2, 3->0) to all 16 2-bit lanes.
+-- 3. Bitmask 0x00F8FCF8 equality is equivalent to RGB565 equality.
+-- Promoted from wolfpld/etcpak (`BSD-3-Clause`).
+
+pub from Rattle.dsp_core.specs.BitPack use
+    dxtc_hi_bitpar, dxtc_idx_lut_spec, dxtc_remap_bitpar, dxtc_remap_rec, mask55, maskAA, pow4,
+    px_b, px_g, px_r, px_to565_spec, to565_spec
+
+from Prim.Native.Nat use
+    bit_and, bit_or, bit_xor, max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bits use
+    bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-zero, bit_and_step, bit_or_step, bit_xor_step
+from native.Bool use eqb
+from std.Path use refl, sym, ◌≡◌
+
+-- 1. Hierarchical 3-bit x 16 packing (pairs -> quads -> halves -> 48-bit word).
+pub pack3_16_hierarchical :
+    (d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 d14 d15 : ℕ)
+    → (((d0 + 8 * d1) + 64 * (d2 + 8 * d3)) + 4096 * ((d4 + 8 * d5) + 64 * (d6 + 8 * d7)))
+      + 16777216 * (((d8 + 8 * d9) + 64 * (d10 + 8 * d11)) + 4096 * ((d12 + 8 * d13) + 64 * (d14 + 8 * d15)))
+      ≡ d0
+        + d1 * 8 + d2 * 64 + d3 * 512
+        + d4 * 4096 + d5 * 32768 + d6 * 262144 + d7 * 2097152
+        + d8 * 16777216 + d9 * 134217728 + d10 * 1073741824 + d11 * 8589934592
+        + d12 * 68719476736 + d13 * 549755813888 + d14 * 4398046511104 + d15 * 35184372088832
+pack3_16_hierarchical d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 d14 d15 = omega
+
+-- 2. 2-bit step decompositions for bitwise AND, OR, XOR.
+pub bit_and_step2 :
+    (a b : ℕ)
+    → bit_and a b
+      ≡ bit_and (a / 4) (b / 4) * 4
+        + min ((a / 2) % 2) ((b / 2) % 2) * 2
+        + min (a % 2) (b % 2)
+bit_and_step2 a b =
+    let s1 = bit_and_step a b in
+    let s2 = bit_and_step (a / 2) (b / 2) in
+    let d1 : (a / 2) / 2 ≡ a / 4 = omega in
+    let d2 : (b / 2) / 2 ≡ b / 4 = omega in
+    grind only (s1, s2, d1, d2)
+
+pub bit_or_step2 :
+    (a b : ℕ)
+    → bit_or a b
+      ≡ bit_or (a / 4) (b / 4) * 4
+        + max ((a / 2) % 2) ((b / 2) % 2) * 2
+        + max (a % 2) (b % 2)
+bit_or_step2 a b =
+    let s1 = bit_or_step a b in
+    let s2 = bit_or_step (a / 2) (b / 2) in
+    let d1 : (a / 2) / 2 ≡ a / 4 = omega in
+    let d2 : (b / 2) / 2 ≡ b / 4 = omega in
+    grind only (s1, s2, d1, d2)
+
+pub bit_xor_step2 :
+    (a b : ℕ)
+    → bit_xor a b
+      ≡ bit_xor (a / 4) (b / 4) * 4
+        + (((a / 2) % 2 + (b / 2) % 2) % 2) * 2
+        + ((a % 2 + b % 2) % 2)
+bit_xor_step2 a b =
+    let s1 = bit_xor_step a b in
+    let s2 = bit_xor_step (a / 2) (b / 2) in
+    let d1 : (a / 2) / 2 ≡ a / 4 = omega in
+    let d2 : (b / 2) / 2 ≡ b / 4 = omega in
+    grind only (s1, s2, d1, d2)
+
+-- 3. Bit-parallel 2-bit DXT1 remap equivalence over arbitrary k lanes (and k = 16 for u32).
+pub dxtc_lane_formula :
+    (q : ℕ) → q < 4
+    → ((3 - q) / 2) + 2 * (((q / 2) + (q % 2)) % 2) ≡ dxtc_idx_lut_spec q
+dxtc_lane_formula zero _ = refl
+dxtc_lane_formula (suc zero) _ = refl
+dxtc_lane_formula (suc (suc zero)) _ = refl
+dxtc_lane_formula (suc (suc (suc zero))) _ = refl
+dxtc_lane_formula (suc (suc (suc (suc _)))) h = absurd omega
+
+pub pow4_pos : (k : ℕ) → 1 ≤ pow4 k
+pow4_pos zero = omega
+pow4_pos (suc k) = omega (pow4_pos k)
+
+pub mod_mul2_div4 :
+    (m v c : ℕ) → 1 ≤ m → v < 4 * m → c < 2
+    → (((v * 2 + c) % (4 * m)) / 4 ≡ ((v / 4) * 2 + (v % 4) / 2) % m)
+      × ((((v * 2 + c) % (4 * m)) / 2) % 2 ≡ v % 2)
+mod_mul2_div4 m v c hm hv hc =
+    let q = (v * 2 + c) / (4 * m) in
+    let rem = (v * 2 + c) % (4 * m) in
+    let hrem : rem < 4 * m = omega hm in
+    let hdiv : v * 2 + c ≡ q * (4 * m) + rem = omega hm in
+    let d4 : rem / 4 + q * m ≡ (v / 4) * 2 + (v % 4) / 2 = omega (hdiv, hrem, hc) in
+    let r4 : rem / 4 < m = omega hrem in
+    let eq1 : rem / 4 ≡ ((v / 4) * 2 + (v % 4) / 2) % m =
+        let e : (v / 4) * 2 + (v % 4) / 2 ≡ rem / 4 + q * m = sym d4 in
+        grind only (e, r4, hm) in
+    let eq2 : (rem / 2) % 2 ≡ v % 2 = omega (hdiv, hrem, hc) in
+    (eq1, eq2)
+
+pub dxtc_remap_bitpar_gen :
+    (k v c : ℕ) → v < pow4 k → c < 2
+    → bit_or
+        (bit_and ((pow4 k - 1 - v) / 2) (mask55 k))
+        (dxtc_hi_bitpar k v c)
+      ≡ dxtc_remap_rec k v
+dxtc_remap_bitpar_gen zero v c h hc =
+    let vz : v ≡ 0 = omega in
+    let a0 : bit_and 0 0 ≡ 0 = bit_and-zero 0 in
+    let a1 : bit_and (bit_xor v ((v * 2 + c) % 1)) 0 ≡ 0 =
+        bit_and-zero (bit_xor v ((v * 2 + c) % 1)) in
+    grind only (vz, a0, a1, bit_or_step 0 0)
+dxtc_remap_bitpar_gen (suc k) v c h hc =
+    let pk = pow4_pos k in
+    let r = v / 4 in
+    let q = v % 4 in
+    let hr : r < pow4 k = omega in
+    let cnext = q / 2 in
+    let hcnext : cnext < 2 = omega in
+    let ih = dxtc_remap_bitpar_gen k r cnext hr hcnext in
+    let not_div : ((4 * pow4 k - 1 - v) / 2) / 4 ≡ (pow4 k - 1 - r) / 2 = omega pk in
+    let not_mod0 : ((4 * pow4 k - 1 - v) / 2) % 2 ≡ (3 - q) / 2 = omega pk in
+    let lhs_and = bit_and_step2 ((4 * pow4 k - 1 - v) / 2) (1 + mask55 k * 4) in
+    let lhs_eq : bit_and ((4 * pow4 k - 1 - v) / 2) (1 + mask55 k * 4)
+                 ≡ bit_and ((pow4 k - 1 - r) / 2) (mask55 k) * 4 + (3 - q) / 2 =
+        grind only (lhs_and, not_div, not_mod0) in
+    let shl_facts = mod_mul2_div4 (pow4 k) v c pk h hc in
+    let x_step = bit_xor_step2 v ((v * 2 + c) % (4 * pow4 k)) in
+    let x_div : bit_xor v ((v * 2 + c) % (4 * pow4 k)) / 4 ≡ bit_xor r ((r * 2 + cnext) % pow4 k) =
+        grind only (x_step, shl_facts.0) in
+    let x_b1 : (bit_xor v ((v * 2 + c) % (4 * pow4 k)) / 2) % 2 ≡ ((q / 2) + (q % 2)) % 2 =
+        grind only (x_step, shl_facts.1) in
+    let rhs_and = bit_and_step2 (bit_xor v ((v * 2 + c) % (4 * pow4 k))) (2 + maskAA k * 4) in
+    let rhs_eq : bit_and (bit_xor v ((v * 2 + c) % (4 * pow4 k))) (2 + maskAA k * 4)
+                 ≡ bit_and (bit_xor r ((r * 2 + cnext) % pow4 k)) (maskAA k) * 4 + (((q / 2) + (q % 2)) % 2) * 2 =
+        grind only (rhs_and, x_div, x_b1) in
+    let or_step = bit_or_step2
+        (bit_and ((4 * pow4 k - 1 - v) / 2) (1 + mask55 k * 4))
+        (bit_and (bit_xor v ((v * 2 + c) % (4 * pow4 k))) (2 + maskAA k * 4)) in
+    let lane = dxtc_lane_formula q omega in
+    grind only (or_step, lhs_eq, rhs_eq, ih, lane)
+
+pub dxtc_remap_bitpar_eq : (k v : ℕ) → v < pow4 k → dxtc_remap_bitpar k v ≡ dxtc_remap_rec k v
+dxtc_remap_bitpar_eq k v h = dxtc_remap_bitpar_gen k v 0 h omega
+
+-- Specialization at k = 16 (32-bit DXT1 index word):
+pub dxtc_remap_u32_eq :
+    (v : ℕ) → v < 4294967296
+    → bit_or
+        (bit_and ((4294967295 - v) / 2) 1431655765)
+        (bit_and (bit_xor v ((v * 2) % 4294967296)) 2863311530)
+      ≡ dxtc_remap_rec 16 v
+dxtc_remap_u32_eq v h =
+    let eq0 : v * 2 + 0 ≡ v * 2 = omega in
+    let g = dxtc_remap_bitpar_eq 16 v h in
+    grind only (eq0, g)
+
+pub dxtc_remap_rec_step :
+    (k q r : ℕ) → q < 4
+    → dxtc_remap_rec (suc k) (q + r * 4) ≡ dxtc_idx_lut_spec q + dxtc_remap_rec k r * 4
+dxtc_remap_rec_step k q r hq =
+    let m : (q + r * 4) % 4 ≡ q = omega in
+    let d : (q + r * 4) / 4 ≡ r = omega in
+    grind only (m, d)
+
+pub dxtc_remap_16_lanes :
+    (q0 q1 q2 q3 q4 q5 q6 q7 q8 q9 q10 q11 q12 q13 q14 q15 : ℕ)
+    → q0 < 4 → q1 < 4 → q2 < 4 → q3 < 4
+    → q4 < 4 → q5 < 4 → q6 < 4 → q7 < 4
+    → q8 < 4 → q9 < 4 → q10 < 4 → q11 < 4
+    → q12 < 4 → q13 < 4 → q14 < 4 → q15 < 4
+    → dxtc_remap_rec 16
+        (q0 + q1 * 4 + q2 * 16 + q3 * 64
+         + q4 * 256 + q5 * 1024 + q6 * 4096 + q7 * 16384
+         + q8 * 65536 + q9 * 262144 + q10 * 1048576 + q11 * 4194304
+         + q12 * 16777216 + q13 * 67108864 + q14 * 268435456 + q15 * 1073741824)
+      ≡ dxtc_idx_lut_spec q0
+        + dxtc_idx_lut_spec q1 * 4 + dxtc_idx_lut_spec q2 * 16 + dxtc_idx_lut_spec q3 * 64
+        + dxtc_idx_lut_spec q4 * 256 + dxtc_idx_lut_spec q5 * 1024
+        + dxtc_idx_lut_spec q6 * 4096 + dxtc_idx_lut_spec q7 * 16384
+        + dxtc_idx_lut_spec q8 * 65536 + dxtc_idx_lut_spec q9 * 262144
+        + dxtc_idx_lut_spec q10 * 1048576 + dxtc_idx_lut_spec q11 * 4194304
+        + dxtc_idx_lut_spec q12 * 16777216 + dxtc_idx_lut_spec q13 * 67108864
+        + dxtc_idx_lut_spec q14 * 268435456 + dxtc_idx_lut_spec q15 * 1073741824
+dxtc_remap_16_lanes q0 q1 q2 q3 q4 q5 q6 q7 q8 q9 q10 q11 q12 q13 q14 q15
+    h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 =
+    let s15 = dxtc_remap_rec_step 0 q15 0 h15 in
+    let s14 = dxtc_remap_rec_step 1 q14 q15 h14 in
+    let s13 = dxtc_remap_rec_step 2 q13 (q14 + q15 * 4) h13 in
+    let s12 = dxtc_remap_rec_step 3 q12 (q13 + (q14 + q15 * 4) * 4) h12 in
+    let s11 = dxtc_remap_rec_step 4 q11 (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) h11 in
+    let s10 = dxtc_remap_rec_step 5 q10 (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) h10 in
+    let s9  = dxtc_remap_rec_step 6 q9  (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) h9 in
+    let s8  = dxtc_remap_rec_step 7 q8  (q9 + (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) * 4) h8 in
+    let s7  = dxtc_remap_rec_step 8 q7  (q8 + (q9 + (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) * 4) * 4) h7 in
+    let s6  = dxtc_remap_rec_step 9 q6  (q7 + (q8 + (q9 + (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) h6 in
+    let s5  = dxtc_remap_rec_step 10 q5 (q6 + (q7 + (q8 + (q9 + (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) h5 in
+    let s4  = dxtc_remap_rec_step 11 q4 (q5 + (q6 + (q7 + (q8 + (q9 + (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) h4 in
+    let s3  = dxtc_remap_rec_step 12 q3 (q4 + (q5 + (q6 + (q7 + (q8 + (q9 + (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) h3 in
+    let s2  = dxtc_remap_rec_step 13 q2 (q3 + (q4 + (q5 + (q6 + (q7 + (q8 + (q9 + (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) h2 in
+    let s1  = dxtc_remap_rec_step 14 q1 (q2 + (q3 + (q4 + (q5 + (q6 + (q7 + (q8 + (q9 + (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) h1 in
+    let s0  = dxtc_remap_rec_step 15 q0 (q1 + (q2 + (q3 + (q4 + (q5 + (q6 + (q7 + (q8 + (q9 + (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) h0 in
+    let fold_eq :
+        q0 + (q1 + (q2 + (q3 + (q4 + (q5 + (q6 + (q7 + (q8 + (q9 + (q10 + (q11 + (q12 + (q13 + (q14 + q15 * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4) * 4
+        ≡ q0 + q1 * 4 + q2 * 16 + q3 * 64
+          + q4 * 256 + q5 * 1024 + q6 * 4096 + q7 * 16384
+          + q8 * 65536 + q9 * 262144 + q10 * 1048576 + q11 * 4194304
+          + q12 * 16777216 + q13 * 67108864 + q14 * 268435456 + q15 * 1073741824 = omega in
+    grind only (fold_eq, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15)
+
+-- 4. Bitmask 0x00F8FCF8 decomposition and equivalence to RGB565 equality:
+--    bit_and p 0x00F8FCF8 = ((r/8)*8) + ((g/4)*4)*256 + ((b/8)*8)*65536.
+pub bit_and_248 : (x : ℕ) → x < 256 → bit_and x 248 ≡ (x / 8) * 8
+bit_and_248 x hx =
+    let s1 = bit_and_step x 248 in
+    let s2 = bit_and_step (x / 2) 124 in
+    let s3 = bit_and_step (x / 4) 62 in
+    let s4 = bit_and_step (x / 8) 31 in
+    let s5 = bit_and_step (x / 16) 15 in
+    let s6 = bit_and_step (x / 32) 7 in
+    let s7 = bit_and_step (x / 64) 3 in
+    let s8 = bit_and_step (x / 128) 1 in
+    let z : bit_and (x / 256) 0 ≡ 0 =
+        let zx : x / 256 ≡ 0 = omega in
+        grind only (zx, bit_and_step 0 0) in
+    grind only (hx, s1, s2, s3, s4, s5, s6, s7, s8, z)
+
+pub bit_and_252 : (x : ℕ) → x < 256 → bit_and x 252 ≡ (x / 4) * 4
+bit_and_252 x hx =
+    let s1 = bit_and_step x 252 in
+    let s2 = bit_and_step (x / 2) 126 in
+    let s3 = bit_and_step (x / 4) 63 in
+    let s4 = bit_and_step (x / 8) 31 in
+    let s5 = bit_and_step (x / 16) 15 in
+    let s6 = bit_and_step (x / 32) 7 in
+    let s7 = bit_and_step (x / 64) 3 in
+    let s8 = bit_and_step (x / 128) 1 in
+    let z : bit_and (x / 256) 0 ≡ 0 =
+        let zx : x / 256 ≡ 0 = omega in
+        grind only (zx, bit_and_step 0 0) in
+    grind only (hx, s1, s2, s3, s4, s5, s6, s7, s8, z)
+
+pub bit_and_mask565 :
+    (p : ℕ)
+    → bit_and p 16317688 ≡ (px_r p / 8) * 8 + ((px_g p / 4) * 4) * 256 + ((px_b p / 8) * 8) * 65536
+bit_and_mask565 p =
+    let m0 = bit_and-mod-two-pow 8 p 16317688 in
+    let d8 = bit_and-div-two-pow 8 p 16317688 in
+    let m1 = bit_and-mod-two-pow 8 (p / 256) 63740 in
+    let d16 = bit_and-div-two-pow 16 p 16317688 in
+    let m2 = bit_and-mod-two-pow 8 (p / 65536) 248 in
+    let d24 = bit_and-div-two-pow 24 p 16317688 in
+    let z24 : bit_and (p / 16777216) 0 ≡ 0 = bit_and-zero (p / 16777216) in
+    let b0 = bit_and_248 (p % 256) omega in
+    let b1 = bit_and_252 ((p / 256) % 256) omega in
+    let b2 = bit_and_248 ((p / 65536) % 256) omega in
+    grind only (m0, d8, m1, d16, m2, d24, z24, b0, b1, b2)
+
+pub mask565_eq_iff_to565 :
+    (a b : ℕ)
+    → eqb (bit_and a 16317688) (bit_and b 16317688) ≡ eqb (px_to565_spec a) (px_to565_spec b)
+mask565_eq_iff_to565 a b =
+    let ha = bit_and_mask565 a in
+    let hb = bit_and_mask565 b in
+    grind only (ha, hb)

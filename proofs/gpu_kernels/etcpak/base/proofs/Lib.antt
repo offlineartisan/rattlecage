@@ -1,0 +1,274 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], bit_and, bit_or, bit_xor, cond, eqb, false, inl, inr,
+    leb, length, ltb, max, min, refl, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌≡◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.dsp_core.specs.Lemmas.ScheduleAlgebra use bit_and_two_pow_sub_one
+from native.List use elements, get_elem?, get_elem?-eq-get_or, get_or, lengths, set
+from std.Path use ap, sym, ◌∙◌
+from Rattle.etcpak_base.specs use
+    alpha_lut_spec, div_table_alpha_spec, dxtc_idx_lut_spec, div_table_rgb_spec,
+    min_prefix, max_prefix, bc4_pack_prefix, bc4_idx_at,
+    bc1_solid_prefix, min_ch_prefix, max_ch_prefix, bc1_pack_mapped_prefix, bc1_q_at,
+    px_to565_spec, etc_mod0, etc_mod1, etc_apply_ch, bc4_palette_spec,
+    etc_decode_pixel_spec
+from Rattle.etcpak_base.crate.needs use
+    bc4_encode_block_base-overflow_sub-diff-goal,
+    bc1_encode_block_base-returns-then-is_solid-goal,
+    bc1_encode_block_base-overflow_sub-r-goal,
+    bc1_encode_block_base-overflow_sub-g-goal,
+    bc1_encode_block_base-overflow_sub-b-goal,
+    bc1_encode_block_base-pack-preserved-goal,
+    bc1_encode_blocks_base-blocks-preserved-goal,
+    etc_rgb_decode_block_base-row-preserved-goal,
+    etc_rgb_decode_blocks_base-blocks-preserved-goal
+
+pub bit_and_255 : (x : ℕ) → bit_and x 255 ≡ x % 256
+bit_and_255 x = bit_and_two_pow_sub_one 8 x
+
+pub bit_and_31 : (x : ℕ) → bit_and x 31 ≡ x % 32
+bit_and_31 x = bit_and_two_pow_sub_one 5 x
+
+pub bit_and_15 : (x : ℕ) → bit_and x 15 ≡ x % 16
+bit_and_15 x = bit_and_two_pow_sub_one 4 x
+
+pub bit_and_7 : (x : ℕ) → bit_and x 7 ≡ x % 8
+bit_and_7 x = bit_and_two_pow_sub_one 3 x
+
+pub bit_and_1 : (x : ℕ) → bit_and x 1 ≡ x % 2
+bit_and_1 x = bit_and_two_pow_sub_one 1 x
+
+pub bit_and_65535 : (x : ℕ) → bit_and x 65535 ≡ x % 65536
+bit_and_65535 x = bit_and_two_pow_sub_one 16 x
+
+pub bit_and_u32 : (x : ℕ) → bit_and x 4294967295 ≡ x % 4294967296
+bit_and_u32 x = bit_and_two_pow_sub_one 32 x
+
+pub px_to565_lt : (p : ℕ) → px_to565_spec p < 65536
+px_to565_lt p = omega
+
+pub alpha_lut_lt8 : (q : ℕ) → alpha_lut_spec q < 8
+alpha_lut_lt8 zero = omega
+alpha_lut_lt8 (suc zero) = omega
+alpha_lut_lt8 (suc (suc zero)) = omega
+alpha_lut_lt8 (suc (suc (suc zero))) = omega
+alpha_lut_lt8 (suc (suc (suc (suc zero)))) = omega
+alpha_lut_lt8 (suc (suc (suc (suc (suc zero))))) = omega
+alpha_lut_lt8 (suc (suc (suc (suc (suc (suc zero)))))) = omega
+alpha_lut_lt8 (suc (suc (suc (suc (suc (suc (suc _))))))) = omega
+
+pub dxtc_idx_lut_lt4 : (q : ℕ) → dxtc_idx_lut_spec q < 4
+dxtc_idx_lut_lt4 zero = omega
+dxtc_idx_lut_lt4 (suc zero) = omega
+dxtc_idx_lut_lt4 (suc (suc zero)) = omega
+dxtc_idx_lut_lt4 (suc (suc (suc _))) = omega
+
+pub div_table_rgb_le : (r : ℕ) → div_table_rgb_spec r ≤ 65535
+div_table_rgb_le r = grind
+
+pub pow2_3_step : (k : ℕ) → 2 ^ (3 * (k + 1)) ≡ 8 * (2 ^ (3 * k))
+pow2_3_step zero = refl
+pow2_3_step (suc k) = grind (with_powers, pow2_3_step k)
+
+pub pow2_3_le_48 : (k : ℕ) → k ≤ 16 → 2 ^ (3 * k) ≤ 2 ^ 48
+pow2_3_le_48 zero _ = omega
+pow2_3_le_48 (suc k) h = grind (with_powers, pow2_3_le_48 k omega)
+
+pub pow2_2_step : (k : ℕ) → 2 ^ (2 * (k + 1)) ≡ 4 * (2 ^ (2 * k))
+pow2_2_step zero = refl
+pow2_2_step (suc k) = grind (with_powers, pow2_2_step k)
+
+pub pow2_2_le_32 : (k : ℕ) → k ≤ 16 → 2 ^ (2 * k) ≤ 2 ^ 32
+pow2_2_le_32 zero _ = omega
+pow2_2_le_32 (suc k) h = grind (with_powers, pow2_2_le_32 k omega)
+
+pub min_prefix_step :
+    (src : List ℕ) (base i : ℕ) → 1 ≤ i
+    → min_prefix src base i ≡ min (min_prefix src base (i - 1)) (get_or src (base + i) 0)
+min_prefix_step _ _ zero h = absurd omega
+min_prefix_step src base (suc k) _ =
+    let e : k ≡ suc k - 1 = omega in
+    ap (λ n. min (min_prefix src base n) (get_or src (base + suc k) 0)) e
+
+pub max_prefix_step :
+    (src : List ℕ) (base i : ℕ) → 1 ≤ i
+    → max_prefix src base i ≡ max (max_prefix src base (i - 1)) (get_or src (base + i) 0)
+max_prefix_step _ _ zero h = absurd omega
+max_prefix_step src base (suc k) _ =
+    let e : k ≡ suc k - 1 = omega in
+    ap (λ n. max (max_prefix src base n) (get_or src (base + suc k) 0)) e
+
+pub bc4_pack_prefix_step :
+    (src : List ℕ) (base lo rv k : ℕ)
+    → bc4_pack_prefix src base lo rv (k + 1)
+      ≡ bc4_pack_prefix src base lo rv k + bc4_idx_at src base lo rv k * (2 ^ (3 * k))
+bc4_pack_prefix_step src base lo rv k =
+    let e : k + 1 ≡ suc k = omega in
+    ap (bc4_pack_prefix src base lo rv) e
+
+pub bc1_solid_prefix_step :
+    (src : List ℕ) (base s : ℕ) → 1 ≤ s
+    → bc1_solid_prefix src base s
+      ≡ (bc1_solid_prefix src base (s - 1)
+         && eqb (px_to565_spec (get_or src (base + s) 0)) (px_to565_spec (get_or src base 0)))
+bc1_solid_prefix_step _ _ zero h = absurd omega
+bc1_solid_prefix_step src base (suc k) _ =
+    let e : k ≡ suc k - 1 = omega in
+    ap (λ n. bc1_solid_prefix src base n
+        && eqb (px_to565_spec (get_or src (base + suc k) 0)) (px_to565_spec (get_or src base 0))) e
+
+pub min_ch_prefix_step :
+    (ch : ℕ → ℕ) (src : List ℕ) (base i : ℕ) → 1 ≤ i
+    → min_ch_prefix ch src base i
+      ≡ min (min_ch_prefix ch src base (i - 1)) (ch (get_or src (base + i) 0))
+min_ch_prefix_step _ _ _ zero h = absurd omega
+min_ch_prefix_step ch src base (suc k) _ =
+    let e : k ≡ suc k - 1 = omega in
+    ap (λ n. min (min_ch_prefix ch src base n) (ch (get_or src (base + suc k) 0))) e
+
+pub max_ch_prefix_step :
+    (ch : ℕ → ℕ) (src : List ℕ) (base i : ℕ) → 1 ≤ i
+    → max_ch_prefix ch src base i
+      ≡ max (max_ch_prefix ch src base (i - 1)) (ch (get_or src (base + i) 0))
+max_ch_prefix_step _ _ _ zero h = absurd omega
+max_ch_prefix_step ch src base (suc k) _ =
+    let e : k ≡ suc k - 1 = omega in
+    ap (λ n. max (max_ch_prefix ch src base n) (ch (get_or src (base + suc k) 0))) e
+
+pub bc1_pack_mapped_prefix_step :
+    (src : List ℕ) (base rmin gmin bmin rv k : ℕ)
+    → bc1_pack_mapped_prefix src base rmin gmin bmin rv (k + 1)
+      ≡ bc1_pack_mapped_prefix src base rmin gmin bmin rv k
+        + dxtc_idx_lut_spec (bc1_q_at src base rmin gmin bmin rv k) * (2 ^ (2 * k))
+bc1_pack_mapped_prefix_step src base rmin gmin bmin rv k =
+    let e : k + 1 ≡ suc k = omega in
+    ap (bc1_pack_mapped_prefix src base rmin gmin bmin rv) e
+
+pub ruleset default_tactic = (
+    with_elements, with_powers, elements, lengths,
+    bit_and_255, bit_and_31, bit_and_15, bit_and_7, bit_and_1, bit_and_65535, bit_and_u32,
+    px_to565_lt,
+    alpha_lut_lt8, dxtc_idx_lut_lt4, div_table_rgb_le,
+    pow2_3_step, pow2_3_le_48, pow2_2_step, pow2_2_le_32,
+    min_prefix_step, max_prefix_step, bc4_pack_prefix_step,
+    bc1_solid_prefix_step, min_ch_prefix_step, max_ch_prefix_step,
+    bc1_pack_mapped_prefix_step
+)
+
+pub bc4_encode_block_base-overflow_sub-diff {𝓁} : bc4_encode_block_base-overflow_sub-diff-goal {𝓁}
+bc4_encode_block_base-overflow_sub-diff known =
+    let h = known.minmax.invariant.4 known.pack.k omega in
+    grind (with_elements, h)
+
+pub bc1_encode_block_base-returns-then-is_solid {𝓁} : bc1_encode_block_base-returns-then-is_solid-goal {𝓁}
+bc1_encode_block_base-returns-then-is_solid known =
+    let s15 : known.solid.s - 1 ≡ 15 = omega in
+    let p0 : known.element-src.value ≡ get_or known.args.src.now known.args.base_off 0 =
+        grind (with_elements, known.element-src.is) in
+    let lt : known.px_to565_scalar-ref565.result < 65536 =
+        grind (px_to565_lt, known.px_to565_scalar-ref565.ensures.value) in
+    let sol_t : bc1_solid_prefix known.args.src.now known.args.base_off 15 ≡ true =
+        grind only (s15, known.solid.invariant.2, known.if-is_solid.is) in
+    grind only (with_powers, p0, lt, sol_t, known.px_to565_scalar-ref565.ensures.value)
+
+pub bc1_encode_block_base-overflow_sub-r {𝓁} : bc1_encode_block_base-overflow_sub-r-goal {𝓁}
+bc1_encode_block_base-overflow_sub-r known =
+    let h = known.minmax.invariant.8 known.pack.k omega in
+    grind (with_elements, bit_and_255, h)
+
+pub bc1_encode_block_base-overflow_sub-g {𝓁} : bc1_encode_block_base-overflow_sub-g-goal {𝓁}
+bc1_encode_block_base-overflow_sub-g known =
+    let h = known.minmax.invariant.8 known.pack.k omega in
+    grind (with_elements, bit_and_255, h)
+
+pub bc1_encode_block_base-overflow_sub-b {𝓁} : bc1_encode_block_base-overflow_sub-b-goal {𝓁}
+bc1_encode_block_base-overflow_sub-b known =
+    let h = known.minmax.invariant.8 known.pack.k omega in
+    grind (with_elements, bit_and_255, h)
+
+pub bc1_encode_block_base-pack-preserved {𝓁} : bc1_encode_block_base-pack-preserved-goal {𝓁}
+bc1_encode_block_base-pack-preserved known =
+    let pk : known.element-src-2.value ≡ get_or known.args.src.now (known.args.base_off + known.pack.k) 0 =
+        grind (with_elements, known.element-src-2.is) in
+    let q_eq : known.q.result ≡ bc1_q_at known.args.src.now known.args.base_off known.minmax.rmin known.minmax.gmin known.minmax.bmin known.div_table_rgb_scalar-rv.result known.pack.k =
+        grind only (bit_and_255, pk, known.r.is, known.g.is, known.b.is, known.q.is) in
+    let idx_lt : known.dxtc_idx_lut_scalar-idx.result < 4 =
+        grind only (dxtc_idx_lut_lt4, known.dxtc_idx_lut_scalar-idx.ensures.value) in
+    let p_le : 2 ^ (2 * known.pack.k) ≤ 2 ^ 32 = pow2_2_le_32 known.pack.k omega in
+    let p_step : 2 ^ (2 * (known.pack.k + 1)) ≡ 4 * (2 ^ (2 * known.pack.k)) = pow2_2_step known.pack.k in
+    let m_eq : (known.dxtc_idx_lut_scalar-idx.result * (2 ^ (2 * known.pack.k))) % (2 ^ 64)
+               ≡ known.dxtc_idx_lut_scalar-idx.result * (2 ^ (2 * known.pack.k)) =
+        grind only (idx_lt, p_le) in
+    let pack_step = bc1_pack_mapped_prefix_step known.args.src.now known.args.base_off known.minmax.rmin known.minmax.gmin known.minmax.bmin known.div_table_rgb_scalar-rv.result known.pack.k in
+    ( omega
+    , grind only (m_eq, q_eq, pack_step, known.k.is, known.data.is, known.pack.invariant.1, known.dxtc_idx_lut_scalar-idx.ensures.value)
+    , grind only (m_eq, idx_lt, p_step, known.k.is, known.data.is, known.pack.invariant.2)
+    )
+
+pub bc1_encode_blocks_base-blocks-preserved {𝓁} : bc1_encode_blocks_base-blocks-preserved-goal {𝓁}
+bc1_encode_blocks_base-blocks-preserved known =
+    ( omega
+    , grind (lengths)
+    , λ j hj.
+        let cases : (j < known.blocks.b) ⊎ (j ≡ known.blocks.b) = omega in
+        elim cases
+            [ inl lt ↦ grind (elements, lengths, known.blocks.invariant.2 j lt)
+            | inr eq ↦ grind (elements, lengths, eq, known.bc1_encode_block_base-dst.ensures.value)
+            ]
+    )
+
+pub etc_rgb_decode_block_base-row-preserved {𝓁} : etc_rgb_decode_block_base-row-preserved-goal {𝓁}
+etc_rgb_decode_block_base-row-preserved known =
+    let px_eq : known.if-sub-eq0.px
+                ≡ etc_decode_pixel_spec known.args.br0 known.args.bg0 known.args.bb0
+                    known.args.br1 known.args.bg1 known.args.bb1
+                    known.args.tcw0 known.args.tcw1 known.args.flip
+                    known.args.b1 known.args.b2 known.col.i known.row.j =
+        elim known.if-flip-eq0.branch
+            [ inl wf ↦ elim known.if-sub-eq0.branch
+                [ inl ws ↦ grind (bit_and_1, wf.if-flip-eq0.is, wf.sub.is, wf.sub-is, ws.if-sub-eq0.is, ws.etc_color_scalar-px.ensures.value, ws.px-is)
+                | inr ws ↦ grind (bit_and_1, wf.if-flip-eq0.is, wf.sub.is, wf.sub-is, ws.if-sub-eq0.is, ws.etc_color_scalar-px-else-sub-eq0.ensures.value, ws.px-is)
+                ]
+            | inr wf ↦ elim known.if-sub-eq0.branch
+                [ inl ws ↦ grind (bit_and_1, wf.if-flip-eq0.is, wf.sub.is, wf.sub-is, ws.if-sub-eq0.is, ws.etc_color_scalar-px.ensures.value, ws.px-is)
+                | inr ws ↦ grind (bit_and_1, wf.if-flip-eq0.is, wf.sub.is, wf.sub-is, ws.if-sub-eq0.is, ws.etc_color_scalar-px-else-sub-eq0.ensures.value, ws.px-is)
+                ]
+            ]
+    in
+    ( omega
+    , omega
+    , grind (lengths)
+    , λ k hk. grind (elements, lengths, known.row.invariant.3 k hk)
+    , λ k hk. grind (elements, lengths, known.row.invariant.4 k hk)
+    , λ c r hc hr. grind (elements, lengths, known.row.invariant.5 c r hc hr)
+    , λ r hr.
+        let cases : (r < known.row.j) ⊎ (r ≡ known.row.j) = omega in
+        elim cases
+            [ inl lt ↦ grind (elements, lengths, known.row.invariant.6 r lt)
+            | inr eq ↦ grind (elements, lengths, eq, px_eq)
+            ]
+    )
+
+pub etc_rgb_decode_blocks_base-blocks-preserved {𝓁} : etc_rgb_decode_blocks_base-blocks-preserved-goal {𝓁}
+etc_rgb_decode_blocks_base-blocks-preserved known =
+    let sb : known.element-src.value ≡ get_or known.args.src.now known.blocks.b 0 =
+        grind (with_elements, known.element-src.is) in
+    ( omega
+    , grind (known.etc1_decode_raw_block_base.ensures.value.0, known.blocks.invariant.1)
+    , λ bk i j hbk hi hj.
+        let cases : (bk < known.blocks.b) ⊎ (bk ≡ known.blocks.b) = omega in
+        elim cases
+            [ inl lt ↦
+                let eq1 = known.etc1_decode_raw_block_base.ensures.value.1 (16 * bk + j * 4 + i) omega in
+                let eq2 = known.blocks.invariant.2 bk i j lt hi hj in
+                eq1 ∙ eq2
+            | inr eq ↦
+                let eq1 = known.etc1_decode_raw_block_base.ensures.value.3 i j hi hj in
+                grind only (eq, sb, eq1)
+            ]
+    )

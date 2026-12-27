@@ -22,6 +22,7 @@ pub mod Morton
 pub mod CellHash
 pub mod XorShift64
 pub mod BlockQuant
+pub mod BitPack
 pub mod GridIndex
 pub mod Geom
 pub mod Lemmas
@@ -83,7 +84,11 @@ pub from Rattle.dsp_core.specs.XorShift64 use
     XORSHIFT64_DEFAULT_SEED, XORSHIFT64_MULT, xorshift64_init, xorshift64_mul,
     xorshift64_mul_vec, xorshift64_output, xorshift64_seq, xorshift64_state_after,
     xorshift64_step_state, xorshift64_step_vec
-pub from Rattle.dsp_core.specs.BlockQuant use abs_diff_nat, lerp6_nat, list_sum_nat, sq_diff_nat, sum_upto
+pub from Rattle.dsp_core.specs.BlockQuant use
+    abs_diff_nat, div_table_alpha_spec, div_table_rgb_spec, lerp6_nat, list_sum_nat, sq_diff_nat, sum_upto
+pub from Rattle.dsp_core.specs.BitPack use
+    dxtc_hi_bitpar, dxtc_idx_lut_spec, dxtc_remap_bitpar, dxtc_remap_rec, mask55, maskAA, pow4,
+    px_b, px_g, px_r, px_to565_spec, to565_spec
 pub from Rattle.dsp_core.specs.GridIndex use box3d_out_idx, box3d_src_idx
 pub from Rattle.dsp_core.specs.Geom use
     bbox_half_area32, bbox_half_area_q, cross_q_x, cross_q_y, cross_q_z,

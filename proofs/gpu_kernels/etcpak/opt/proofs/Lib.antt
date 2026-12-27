@@ -1,0 +1,993 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false, inl, inr,
+    leb, length, ltb, max, min, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌≡◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from std.List use append-nil, foldl, map, zip_with, ◌∷◌
+from std.Option use some
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.core.specs.Lemmas.Numbers.Simd use all_set, get_or-zip_with, lanes
+from Rattle.core.specs.Numbers.Simd use all
+from Rattle.dsp_core.specs.Lemmas.BitPackAlgebra use
+    bit_and_mask565, dxtc_remap_16_lanes, dxtc_remap_u32_eq, mask565_eq_iff_to565,
+    pack3_16_hierarchical
+from Rattle.dsp_core.specs.Lemmas.ExactSmallDiv use
+    alpha_quant_lt8, div3_mulhi_exact, div5_mulhi_exact, div7_mulhi_exact, rgb_quant_lt4
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use
+    bool_list_eq_8, check_list_from, check_list_from_sound, fin4_cases, fin8_cases,
+    get_elem_to_get_or, list_eq_8, max16_congr, max16_u8_fold, max_pair_8_eq, min16_congr,
+    min16_u8_fold, min_pair_8_eq
+from Rattle.dsp_core.specs.Lemmas.ScheduleAlgebra use bit_and_two_pow_sub_one
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use get_or-map-lt, get_or_replicate, u_bin_lane, u_splat_lane
+from native.List use drop-drop, elements, get_elem?, get_elem?-eq-get_or, get_or, lengths, set
+from std.Path use ap, sym, ◌∙◌
+from Rattle.etcpak_base.specs use
+    alpha_lut_spec, div_table_alpha_spec, div_table_rgb_spec,
+    dxtc_idx_lut_spec, bc4_palette_spec, bc4_decode_pixel_spec,
+    bc4_encode_block_spec, bc4_pack_prefix, bc4_idx_at,
+    min_prefix, max_prefix,
+    bc1_encode_block_spec, bc1_encode_nonsolid_spec, bc1_solid_prefix,
+    min_ch_prefix, max_ch_prefix, bc1_pack_mapped_prefix, bc1_q_at,
+    px_r, px_g, px_b, px_to565_spec, to565_spec,
+    etc_mod0, etc_mod1, etc_apply_ch, etc_color_spec, etc_decode_pixel_spec, etc1_block_pixel_spec
+from Rattle.etcpak_opt.specs use min16_pair, max16_pair
+from Rattle.etcpak_opt.crate.contracts use tables-DIV_TABLE_ALPHA-value, tables-DIV_TABLE_RGB-value
+from Rattle.etcpak_opt.crate.needs use
+    div_table_alpha_opt-returns-goal,
+    div_table_rgb_opt-returns-goal,
+    bc4_encode_block_opt-returns-then-lo-hi-goal,
+    bc4_encode_block_opt-returns-goal,
+    u32x8_pair_minmax_u8-returns-goal,
+    bc1_quant8_opt-returns-goal,
+    bc1_encode_block_opt-returns-then-all-goal,
+    bc1_encode_block_opt-u32x8_pair_minmax_u8-rmin-requires-goal,
+    bc1_encode_block_opt-u32x8_pair_minmax_u8-gmin-requires-goal,
+    bc1_encode_block_opt-u32x8_pair_minmax_u8-bmin-requires-goal,
+    bc1_encode_block_opt-returns-goal,
+    bc1_encode_blocks_opt-blocks-preserved-goal,
+    bc4_build_palette_opt-returns-goal,
+    bc4_unpack8_opt-returns-goal,
+    bc4_decode_block_opt-returns-goal,
+    etc_build_subblock_palette_opt-returns-goal,
+    etc_rgb_decode_block_opt-rows-preserved-goal,
+    etc1_decode_raw_block_opt-returns-goal,
+    etc_rgb_decode_blocks_opt-blocks-preserved-goal
+
+-- ============================================================================
+-- etcpak-specific helper lemmas (all generic lemmas live in `//dsp_core`)
+-- ============================================================================
+
+min_prefix_le :
+    (src : List ℕ) (base k i : ℕ) → i ≤ k
+    → min_prefix src base k ≤ get_or src (base + i) 0
+min_prefix_le src base zero i hi =
+    let eq0 : base + i ≡ base = omega in
+    grind only (eq0)
+min_prefix_le src base (suc k) i hi =
+    let cases : (i ≤ k) ⊎ (i ≡ suc k) = omega in
+    elim cases
+        [ inl le ↦
+            let ih = min_prefix_le src base k i le in
+            omega ih
+        | inr eq ↦
+            let e : base + i ≡ base + suc k = omega eq in
+            grind only (e)
+        ]
+
+max_prefix_ge :
+    (src : List ℕ) (base k i : ℕ) → i ≤ k
+    → get_or src (base + i) 0 ≤ max_prefix src base k
+max_prefix_ge src base zero i hi =
+    let eq0 : base + i ≡ base = omega in
+    grind only (eq0)
+max_prefix_ge src base (suc k) i hi =
+    let cases : (i ≤ k) ⊎ (i ≡ suc k) = omega in
+    elim cases
+        [ inl le ↦
+            let ih = max_prefix_ge src base k i le in
+            omega ih
+        | inr eq ↦
+            let e : base + i ≡ base + suc k = omega eq in
+            grind only (e)
+        ]
+
+lut_alpha_lt8 : (q : ℕ) → alpha_lut_spec q < 8
+lut_alpha_lt8 zero = omega
+lut_alpha_lt8 (suc zero) = omega
+lut_alpha_lt8 (suc (suc zero)) = omega
+lut_alpha_lt8 (suc (suc (suc zero))) = omega
+lut_alpha_lt8 (suc (suc (suc (suc zero)))) = omega
+lut_alpha_lt8 (suc (suc (suc (suc (suc zero))))) = omega
+lut_alpha_lt8 (suc (suc (suc (suc (suc (suc zero)))))) = omega
+lut_alpha_lt8 (suc (suc (suc (suc (suc (suc (suc _))))))) = omega
+
+packed_alpha_lut_eq :
+    (q : ℕ) → q < 8
+    → (36984433 / (2 ^ (q * 4))) % 8 ≡ alpha_lut_spec q
+packed_alpha_lut_eq zero _ = refl
+packed_alpha_lut_eq (suc zero) _ = refl
+packed_alpha_lut_eq (suc (suc zero)) _ = refl
+packed_alpha_lut_eq (suc (suc (suc zero))) _ = refl
+packed_alpha_lut_eq (suc (suc (suc (suc zero)))) _ = refl
+packed_alpha_lut_eq (suc (suc (suc (suc (suc zero))))) _ = refl
+packed_alpha_lut_eq (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+packed_alpha_lut_eq (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+packed_alpha_lut_eq (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd omega
+
+pub ruleset default_tactic = (
+    with_elements, with_powers, elements, lengths, lanes,
+    bit_and_two_pow_sub_one,
+    u_bin_lane, u_splat_lane, get_or-map-lt, get_or_replicate,
+    div3_mulhi_exact, div5_mulhi_exact, div7_mulhi_exact,
+    alpha_quant_lt8, rgb_quant_lt4
+)
+
+-- ============================================================================
+-- 1. Table lookup proofs (reflective O(N) check via `dsp_core.IntSimdLanes`)
+-- ============================================================================
+
+pub div_table_alpha_opt-returns {𝓁} : div_table_alpha_opt-returns-goal {𝓁}
+div_table_alpha_opt-returns known =
+    let ok : check_list_from (tables-DIV_TABLE_ALPHA-value {𝓁}) div_table_alpha_spec 0 ≡ true = refl in
+    let h = check_list_from_sound (tables-DIV_TABLE_ALPHA-value {𝓁}) div_table_alpha_spec 0 known.args.range ok omega in
+    let g = get_elem_to_get_or (tables-DIV_TABLE_ALPHA-value {𝓁}) known.args.range known.element-value.value known.element-value.is in
+    let eq0 : 0 + known.args.range ≡ known.args.range = omega in
+    g ∙ h ∙ ap div_table_alpha_spec eq0
+
+pub div_table_rgb_opt-returns {𝓁} : div_table_rgb_opt-returns-goal {𝓁}
+div_table_rgb_opt-returns known =
+    let ok : check_list_from (tables-DIV_TABLE_RGB-value {𝓁}) div_table_rgb_spec 0 ≡ true = refl in
+    let h = check_list_from_sound (tables-DIV_TABLE_RGB-value {𝓁}) div_table_rgb_spec 0 known.args.range ok omega in
+    let g = get_elem_to_get_or (tables-DIV_TABLE_RGB-value {𝓁}) known.args.range known.element-value.value known.element-value.is in
+    let eq0 : 0 + known.args.range ≡ known.args.range = omega in
+    g ∙ h ∙ ap div_table_rgb_spec eq0
+
+-- ============================================================================
+-- 2. BC4 encoder opt proofs
+-- ============================================================================
+
+pub bc4_encode_block_opt-returns-then-lo-hi {𝓁} : bc4_encode_block_opt-returns-then-lo-hi-goal {𝓁}
+bc4_encode_block_opt-returns-then-lo-hi known =
+    let px_at : (i : ℕ) → i < 16 → get_or known.from_slice-px.result i 0 ≡ get_or known.args.src.now (known.args.base_off + i) 0 =
+        λ i hi. grind (elements, lengths, known.split_at-block_slice.ensures.rest, known.from_slice-px.ensures.value, hi) in
+    let px0 : get_or known.from_slice-px.result 0 0 ≡ get_or known.args.src.now known.args.base_off 0 =
+        px_at 0 omega ∙ ap (λ k. get_or known.args.src.now k 0) omega in
+    let p0_lt : get_or known.from_slice-px.result 0 0 < 256 =
+        grind (with_elements, px_at 0 omega) in
+    let fmin = min16_u8_fold known.from_slice-px.result known.from_slice-px.range-length p0_lt in
+    let fmax = max16_u8_fold known.from_slice-px.result known.from_slice-px.range-length in
+    let lo_eq : known.reduce_min-lo.result ≡ min_prefix known.args.src.now known.args.base_off 15 =
+        known.reduce_min-lo.ensures.value ∙ fmin
+        ∙ min16_congr _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+            px0 (px_at 1 omega) (px_at 2 omega) (px_at 3 omega)
+            (px_at 4 omega) (px_at 5 omega) (px_at 6 omega) (px_at 7 omega)
+            (px_at 8 omega) (px_at 9 omega) (px_at 10 omega) (px_at 11 omega)
+            (px_at 12 omega) (px_at 13 omega) (px_at 14 omega) (px_at 15 omega) in
+    let hi_eq : known.reduce_max-hi.result ≡ max_prefix known.args.src.now known.args.base_off 15 =
+        known.reduce_max-hi.ensures.value ∙ fmax
+        ∙ max16_congr _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+            px0 (px_at 1 omega) (px_at 2 omega) (px_at 3 omega)
+            (px_at 4 omega) (px_at 5 omega) (px_at 6 omega) (px_at 7 omega)
+            (px_at 8 omega) (px_at 9 omega) (px_at 10 omega) (px_at 11 omega)
+            (px_at 12 omega) (px_at 13 omega) (px_at 14 omega) (px_at 15 omega) in
+    grind only (lo_eq, hi_eq, known.if-lo-hi.is)
+
+pub bc4_encode_block_opt-returns {𝓁} : bc4_encode_block_opt-returns-goal {𝓁}
+bc4_encode_block_opt-returns known =
+    let px_at : (i : ℕ) → i < 16 → get_or known.from_slice-px.result i 0 ≡ get_or known.args.src.now (known.args.base_off + i) 0 =
+        λ i hi. grind (elements, lengths, known.split_at-block_slice.ensures.rest, known.from_slice-px.ensures.value, hi) in
+    let px0 : get_or known.from_slice-px.result 0 0 ≡ get_or known.args.src.now known.args.base_off 0 =
+        px_at 0 omega ∙ ap (λ k. get_or known.args.src.now k 0) omega in
+    let p0_lt : get_or known.from_slice-px.result 0 0 < 256 =
+        grind (with_elements, px_at 0 omega) in
+    let fmin = min16_u8_fold known.from_slice-px.result known.from_slice-px.range-length p0_lt in
+    let fmax = max16_u8_fold known.from_slice-px.result known.from_slice-px.range-length in
+    let lo_eq : known.reduce_min-lo.result ≡ min_prefix known.args.src.now known.args.base_off 15 =
+        known.reduce_min-lo.ensures.value ∙ fmin
+        ∙ min16_congr _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+            px0 (px_at 1 omega) (px_at 2 omega) (px_at 3 omega)
+            (px_at 4 omega) (px_at 5 omega) (px_at 6 omega) (px_at 7 omega)
+            (px_at 8 omega) (px_at 9 omega) (px_at 10 omega) (px_at 11 omega)
+            (px_at 12 omega) (px_at 13 omega) (px_at 14 omega) (px_at 15 omega) in
+    let hi_eq : known.reduce_max-hi.result ≡ max_prefix known.args.src.now known.args.base_off 15 =
+        known.reduce_max-hi.ensures.value ∙ fmax
+        ∙ max16_congr _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+            px0 (px_at 1 omega) (px_at 2 omega) (px_at 3 omega)
+            (px_at 4 omega) (px_at 5 omega) (px_at 6 omega) (px_at 7 omega)
+            (px_at 8 omega) (px_at 9 omega) (px_at 10 omega) (px_at 11 omega)
+            (px_at 12 omega) (px_at 13 omega) (px_at 14 omega) (px_at 15 omega) in
+    let range_eq : known.range.result ≡ known.reduce_max-hi.result - known.reduce_min-lo.result = known.range.is in
+    let rv_eq : known.div_table_alpha_opt-rv.result ≡ div_table_alpha_spec (known.reduce_max-hi.result - known.reduce_min-lo.result) =
+        grind only (range_eq, known.div_table_alpha_opt-rv.ensures.value) in
+    let lo_le_hi : (i : ℕ) → i < 16 → (known.reduce_min-lo.result ≤ get_or known.from_slice-px.result i 0) × (get_or known.from_slice-px.result i 0 ≤ known.reduce_max-hi.result) =
+        λ i hi.
+            let h1 = min_prefix_le known.args.src.now known.args.base_off 15 i omega in
+            let h2 = max_prefix_ge known.args.src.now known.args.base_off 15 i omega in
+            let pi = px_at i hi in
+            ( grind only (lo_eq, pi, h1)
+            , grind only (hi_eq, pi, h2)
+            ) in
+    let idx0_at : (l : ℕ) → l < 8 → get_or known.to_array-idx0.result l 0 ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result l =
+        λ l hl.
+            let bd = lo_le_hi l omega in
+            let sp_lo = u_splat_lane 16 known.reduce_min-lo.result l known.splat.result known.splat.ensures.value omega in
+            let l_sub = u_bin_lane _ known.from_slice-px.result known.splat.result known.sub-diff.result l known.sub-diff.ensures.value omega omega in
+            let diff_l : get_or known.sub-diff.result l 0 ≡ get_or known.from_slice-px.result l 0 - known.reduce_min-lo.result =
+                grind only (with_powers, sp_lo, l_sub, bd.0, bd.1, known.reduce_max-hi.range) in
+            let l_ext : get_or known.extract.result l 0 ≡ get_or known.sub-diff.result l 0 =
+                grind only (elements, lengths, known.extract.ensures.value, known.sub-diff.range-length, hl) in
+            let l_cd = ap (λ xs. get_or xs l 0) known.cast-diff_lo.ensures.value ∙ get_or-map-lt _ known.extract.result l 0 0 omega in
+            let sp_rv = u_splat_lane 8 known.div_table_alpha_opt-rv.result l known.splat-rv_v.result known.splat-rv_v.ensures.value hl in
+            let sp_16 = u_splat_lane 8 16 l known.splat-sh16.result known.splat-sh16.ensures.value hl in
+            let l_mul = u_bin_lane _ known.cast-diff_lo.result known.splat-rv_v.result known.mul.result l known.mul.ensures.value omega omega in
+            let l_shr = u_bin_lane _ known.mul.result known.splat-sh16.result known.shr-q0.result l known.shr-q0.ensures.value omega omega in
+            let q_lt : ((get_or known.from_slice-px.result l 0 - known.reduce_min-lo.result) * known.div_table_alpha_opt-rv.result) / 65536 < 8 =
+                let aq = alpha_quant_lt8 (get_or known.from_slice-px.result l 0 - known.reduce_min-lo.result) (known.reduce_max-hi.result - known.reduce_min-lo.result) omega omega in
+                grind only (rv_eq, aq) in
+            let q0_l : get_or known.shr-q0.result l 0 ≡ ((get_or known.from_slice-px.result l 0 - known.reduce_min-lo.result) * known.div_table_alpha_opt-rv.result) / 65536 =
+                grind only (with_powers, diff_l, l_ext, l_cd, sp_rv, sp_16, l_mul, l_shr, q_lt, bd.0, bd.1,
+                    known.reduce_max-hi.range, rv_eq) in
+            let sp_lut = u_splat_lane 8 36984433 l known.splat-lut_v.result known.splat-lut_v.ensures.value hl in
+            let sp_sh2 = u_splat_lane 8 2 l known.splat-sh2.result known.splat-sh2.ensures.value hl in
+            let sp_m7 = u_splat_lane 8 7 l known.splat-m7.result known.splat-m7.ensures.value hl in
+            let l_shl = u_bin_lane _ known.shr-q0.result known.splat-sh2.result known.shl.result l known.shl.ensures.value omega omega in
+            let l_lut_shr = u_bin_lane _ known.splat-lut_v.result known.shl.result known.shr.result l known.shr.ensures.value omega omega in
+            let l_and = u_bin_lane bit_and known.shr.result known.splat-m7.result known.bitand.result l known.bitand.ensures.value omega omega in
+            let l_ca = ap (λ xs. get_or xs l 0) known.cast.ensures.value ∙ get_or-map-lt _ known.bitand.result l 0 0 omega in
+            let shl_eq : get_or known.shl.result l 0 ≡ get_or known.shr-q0.result l 0 * 4 =
+                grind only (with_powers, l_shl, sp_sh2, q0_l, q_lt) in
+            let shr_eq : get_or known.shr.result l 0 ≡ 36984433 / (2 ^ (get_or known.shr-q0.result l 0 * 4)) =
+                grind only (with_powers, l_lut_shr, sp_lut, shl_eq, q0_l, q_lt) in
+            let bm = bit_and_two_pow_sub_one 3 (get_or known.shr.result l 0) in
+            let lut_l = packed_alpha_lut_eq (get_or known.shr-q0.result l 0) (grind only (q0_l, q_lt)) in
+            grind only (with_powers, known.to_array-idx0.ensures.value, l_ca, l_and, sp_m7, bm, shr_eq, lut_l, q0_l, px_at l omega) in
+    let idx1_at : (l : ℕ) → l < 8 → get_or known.to_array-idx1.result l 0 ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result (8 + l) =
+        λ l hl.
+            let bd = lo_le_hi (8 + l) omega in
+            let sp_lo = u_splat_lane 16 known.reduce_min-lo.result (8 + l) known.splat.result known.splat.ensures.value omega in
+            let l_sub = u_bin_lane _ known.from_slice-px.result known.splat.result known.sub-diff.result (8 + l) known.sub-diff.ensures.value omega omega in
+            let diff_l : get_or known.sub-diff.result (8 + l) 0 ≡ get_or known.from_slice-px.result (8 + l) 0 - known.reduce_min-lo.result =
+                grind only (with_powers, sp_lo, l_sub, bd.0, bd.1, known.reduce_max-hi.range) in
+            let l_ext : get_or known.extract-2.result l 0 ≡ get_or known.sub-diff.result (8 + l) 0 =
+                grind only (elements, lengths, known.extract-2.ensures.value, known.sub-diff.range-length, hl) in
+            let l_cd = ap (λ xs. get_or xs l 0) known.cast-diff_hi.ensures.value ∙ get_or-map-lt _ known.extract-2.result l 0 0 omega in
+            let sp_rv = u_splat_lane 8 known.div_table_alpha_opt-rv.result l known.splat-rv_v.result known.splat-rv_v.ensures.value hl in
+            let sp_16 = u_splat_lane 8 16 l known.splat-sh16.result known.splat-sh16.ensures.value hl in
+            let l_mul = u_bin_lane _ known.cast-diff_hi.result known.splat-rv_v.result known.mul-2.result l known.mul-2.ensures.value omega omega in
+            let l_shr = u_bin_lane _ known.mul-2.result known.splat-sh16.result known.shr-q1.result l known.shr-q1.ensures.value omega omega in
+            let q_lt : ((get_or known.from_slice-px.result (8 + l) 0 - known.reduce_min-lo.result) * known.div_table_alpha_opt-rv.result) / 65536 < 8 =
+                let aq = alpha_quant_lt8 (get_or known.from_slice-px.result (8 + l) 0 - known.reduce_min-lo.result) (known.reduce_max-hi.result - known.reduce_min-lo.result) omega omega in
+                grind only (rv_eq, aq) in
+            let q1_l : get_or known.shr-q1.result l 0 ≡ ((get_or known.from_slice-px.result (8 + l) 0 - known.reduce_min-lo.result) * known.div_table_alpha_opt-rv.result) / 65536 =
+                grind only (with_powers, diff_l, l_ext, l_cd, sp_rv, sp_16, l_mul, l_shr, q_lt, bd.0, bd.1,
+                    known.reduce_max-hi.range, rv_eq) in
+            let sp_lut = u_splat_lane 8 36984433 l known.splat-lut_v.result known.splat-lut_v.ensures.value hl in
+            let sp_sh2 = u_splat_lane 8 2 l known.splat-sh2.result known.splat-sh2.ensures.value hl in
+            let sp_m7 = u_splat_lane 8 7 l known.splat-m7.result known.splat-m7.ensures.value hl in
+            let l_shl = u_bin_lane _ known.shr-q1.result known.splat-sh2.result known.shl-2.result l known.shl-2.ensures.value omega omega in
+            let l_lut_shr = u_bin_lane _ known.splat-lut_v.result known.shl-2.result known.shr-2.result l known.shr-2.ensures.value omega omega in
+            let l_and = u_bin_lane bit_and known.shr-2.result known.splat-m7.result known.bitand-2.result l known.bitand-2.ensures.value omega omega in
+            let l_ca = ap (λ xs. get_or xs l 0) known.cast-2.ensures.value ∙ get_or-map-lt _ known.bitand-2.result l 0 0 omega in
+            let shl_eq : get_or known.shl-2.result l 0 ≡ get_or known.shr-q1.result l 0 * 4 =
+                grind only (with_powers, l_shl, sp_sh2, q1_l, q_lt) in
+            let shr_eq : get_or known.shr-2.result l 0 ≡ 36984433 / (2 ^ (get_or known.shr-q1.result l 0 * 4)) =
+                grind only (with_powers, l_lut_shr, sp_lut, shl_eq, q1_l, q_lt) in
+            let bm = bit_and_two_pow_sub_one 3 (get_or known.shr-2.result l 0) in
+            let lut_l = packed_alpha_lut_eq (get_or known.shr-q1.result l 0) (grind only (q1_l, q_lt)) in
+            grind only (with_powers, known.to_array-idx1.ensures.value, l_ca, l_and, sp_m7, bm, shr_eq, lut_l, q1_l, px_at (8 + l) omega) in
+    let hp = pack3_16_hierarchical
+        known.element-idx0.value known.element-idx0-2.value known.element-idx0-3.value known.element-idx0-4.value
+        known.element-idx0-5.value known.element-idx0-6.value known.element-idx0-7.value known.element-idx0-8.value
+        known.element-idx1.value known.element-idx1-2.value known.element-idx1-3.value known.element-idx1-4.value
+        known.element-idx1-5.value known.element-idx1-6.value known.element-idx1-7.value known.element-idx1-8.value in
+    let e0  : known.element-idx0.value   ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 0  = grind (with_elements, known.element-idx0.is,   idx0_at 0 omega) in
+    let e1  : known.element-idx0-2.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 1  = grind (with_elements, known.element-idx0-2.is, idx0_at 1 omega) in
+    let e2  : known.element-idx0-3.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 2  = grind (with_elements, known.element-idx0-3.is, idx0_at 2 omega) in
+    let e3  : known.element-idx0-4.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 3  = grind (with_elements, known.element-idx0-4.is, idx0_at 3 omega) in
+    let e4  : known.element-idx0-5.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 4  = grind (with_elements, known.element-idx0-5.is, idx0_at 4 omega) in
+    let e5  : known.element-idx0-6.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 5  = grind (with_elements, known.element-idx0-6.is, idx0_at 5 omega) in
+    let e6  : known.element-idx0-7.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 6  = grind (with_elements, known.element-idx0-7.is, idx0_at 6 omega) in
+    let e7  : known.element-idx0-8.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 7  = grind (with_elements, known.element-idx0-8.is, idx0_at 7 omega) in
+    let e8  : known.element-idx1.value   ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 8  = grind (with_elements, known.element-idx1.is,   idx1_at 0 omega) in
+    let e9  : known.element-idx1-2.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 9  = grind (with_elements, known.element-idx1-2.is, idx1_at 1 omega) in
+    let e10 : known.element-idx1-3.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 10 = grind (with_elements, known.element-idx1-3.is, idx1_at 2 omega) in
+    let e11 : known.element-idx1-4.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 11 = grind (with_elements, known.element-idx1-4.is, idx1_at 3 omega) in
+    let e12 : known.element-idx1-5.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 12 = grind (with_elements, known.element-idx1-5.is, idx1_at 4 omega) in
+    let e13 : known.element-idx1-6.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 13 = grind (with_elements, known.element-idx1-6.is, idx1_at 5 omega) in
+    let e14 : known.element-idx1-7.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 14 = grind (with_elements, known.element-idx1-7.is, idx1_at 6 omega) in
+    let e15 : known.element-idx1-8.value ≡ bc4_idx_at known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 15 = grind (with_elements, known.element-idx1-8.is, idx1_at 7 omega) in
+    let b0 : known.element-idx0.value < 8   = grind only (e0, lut_alpha_lt8 _) in
+    let b1 : known.element-idx0-2.value < 8 = grind only (e1, lut_alpha_lt8 _) in
+    let b2 : known.element-idx0-3.value < 8 = grind only (e2, lut_alpha_lt8 _) in
+    let b3 : known.element-idx0-4.value < 8 = grind only (e3, lut_alpha_lt8 _) in
+    let b4 : known.element-idx0-5.value < 8 = grind only (e4, lut_alpha_lt8 _) in
+    let b5 : known.element-idx0-6.value < 8 = grind only (e5, lut_alpha_lt8 _) in
+    let b6 : known.element-idx0-7.value < 8 = grind only (e6, lut_alpha_lt8 _) in
+    let b7 : known.element-idx0-8.value < 8 = grind only (e7, lut_alpha_lt8 _) in
+    let b8 : known.element-idx1.value < 8   = grind only (e8, lut_alpha_lt8 _) in
+    let b9 : known.element-idx1-2.value < 8 = grind only (e9, lut_alpha_lt8 _) in
+    let b10 : known.element-idx1-3.value < 8 = grind only (e10, lut_alpha_lt8 _) in
+    let b11 : known.element-idx1-4.value < 8 = grind only (e11, lut_alpha_lt8 _) in
+    let b12 : known.element-idx1-5.value < 8 = grind only (e12, lut_alpha_lt8 _) in
+    let b13 : known.element-idx1-6.value < 8 = grind only (e13, lut_alpha_lt8 _) in
+    let b14 : known.element-idx1-7.value < 8 = grind only (e14, lut_alpha_lt8 _) in
+    let b15 : known.element-idx1-8.value < 8 = grind only (e15, lut_alpha_lt8 _) in
+    let pack_lin : known.pack48.result
+                   ≡ known.element-idx0.value
+                     + known.element-idx0-2.value * 8 + known.element-idx0-3.value * 64 + known.element-idx0-4.value * 512
+                     + known.element-idx0-5.value * 4096 + known.element-idx0-6.value * 32768 + known.element-idx0-7.value * 262144 + known.element-idx0-8.value * 2097152
+                     + known.element-idx1.value * 16777216 + known.element-idx1-2.value * 134217728 + known.element-idx1-3.value * 1073741824 + known.element-idx1-4.value * 8589934592
+                     + known.element-idx1-5.value * 68719476736 + known.element-idx1-6.value * 549755813888 + known.element-idx1-7.value * 4398046511104 + known.element-idx1-8.value * 35184372088832 =
+        grind only (with_powers, hp, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15,
+            known.p0.is, known.p1.is, known.p2.is, known.p3.is, known.lo24.is,
+            known.p4.is, known.p5.is, known.p6.is, known.p7.is, known.hi24.is, known.pack48.is) in
+    let pack_lt : known.pack48.result < 281474976710656 =
+        grind only (pack_lin, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15) in
+    let pack_eq : known.pack48.result ≡ bc4_pack_prefix known.args.src.now known.args.base_off known.reduce_min-lo.result known.div_table_alpha_opt-rv.result 16 =
+        grind only (with_powers, pack_lin, e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, e13, e14, e15) in
+    let neq : eqb (min_prefix known.args.src.now known.args.base_off 15) (max_prefix known.args.src.now known.args.base_off 15) ≡ false =
+        grind only (lo_eq, hi_eq, known.if-lo-hi.is) in
+    grind only (with_powers, lo_eq, hi_eq, rv_eq, pack_eq, pack_lt, neq, known.reduce_min-lo.range, known.reduce_max-hi.range)
+
+-- ============================================================================
+-- 3. BC1 helper & encoder opt proofs
+-- ============================================================================
+
+pub u32x8_pair_minmax_u8-returns {𝓁} : u32x8_pair_minmax_u8-returns-goal {𝓁}
+u32x8_pair_minmax_u8-returns known =
+    let m_at : (l : ℕ) → l < 8 → get_or known.simd_min.result l 0 ≡ min (get_or known.args.v0 l 0) (get_or known.args.v1 l 0) =
+        λ l hl. u_bin_lane min known.args.v0 known.args.v1 known.simd_min.result l known.simd_min.ensures.value omega omega in
+    let x_at : (l : ℕ) → l < 8 → get_or known.simd_max.result l 0 ≡ max (get_or known.args.v0 l 0) (get_or known.args.v1 l 0) =
+        λ l hl. u_bin_lane max known.args.v0 known.args.v1 known.simd_max.result l known.simd_max.ensures.value omega omega in
+    let ex_m = list_eq_8 known.simd_min.result known.simd_min.range-length in
+    let ex_x = list_eq_8 known.simd_max.result known.simd_max.range-length in
+    let fm = ap (foldl min 4294967295) ex_m in
+    let fx = ap (foldl max 0) ex_x in
+    let b0 = known.requires 0 omega in
+    let b1 = known.requires 1 omega in
+    let b2 = known.requires 2 omega in
+    let b3 = known.requires 3 omega in
+    let b4 = known.requires 4 omega in
+    let b5 = known.requires 5 omega in
+    let b6 = known.requires 6 omega in
+    let b7 = known.requires 7 omega in
+    let pmin = min_pair_8_eq
+        (get_or known.args.v0 0 0) (get_or known.args.v0 1 0) (get_or known.args.v0 2 0) (get_or known.args.v0 3 0)
+        (get_or known.args.v0 4 0) (get_or known.args.v0 5 0) (get_or known.args.v0 6 0) (get_or known.args.v0 7 0)
+        (get_or known.args.v1 0 0) (get_or known.args.v1 1 0) (get_or known.args.v1 2 0) (get_or known.args.v1 3 0)
+        (get_or known.args.v1 4 0) (get_or known.args.v1 5 0) (get_or known.args.v1 6 0) (get_or known.args.v1 7 0) in
+    let pmax = max_pair_8_eq
+        (get_or known.args.v0 0 0) (get_or known.args.v0 1 0) (get_or known.args.v0 2 0) (get_or known.args.v0 3 0)
+        (get_or known.args.v0 4 0) (get_or known.args.v0 5 0) (get_or known.args.v0 6 0) (get_or known.args.v0 7 0)
+        (get_or known.args.v1 0 0) (get_or known.args.v1 1 0) (get_or known.args.v1 2 0) (get_or known.args.v1 3 0)
+        (get_or known.args.v1 4 0) (get_or known.args.v1 5 0) (get_or known.args.v1 6 0) (get_or known.args.v1 7 0) in
+    let lo_eq : known.reduce_min-lo.result ≡ min16_pair known.args.v0 known.args.v1 =
+        grind only (known.reduce_min-lo.ensures.value, fm, pmin, b0.0,
+            m_at 0 omega, m_at 1 omega, m_at 2 omega, m_at 3 omega,
+            m_at 4 omega, m_at 5 omega, m_at 6 omega, m_at 7 omega) in
+    let hi_eq : known.reduce_max-hi.result ≡ max16_pair known.args.v0 known.args.v1 =
+        grind only (known.reduce_max-hi.ensures.value, fx, pmax,
+            x_at 0 omega, x_at 1 omega, x_at 2 omega, x_at 3 omega,
+            x_at 4 omega, x_at 5 omega, x_at 6 omega, x_at 7 omega) in
+    ( grind only (lo_eq, hi_eq)
+    , grind only (hi_eq, b0, b1, b2, b3, b4, b5, b6, b7)
+    , lo_eq
+    , hi_eq
+    , fin8_cases
+        (grind only (lo_eq, hi_eq)) (grind only (lo_eq, hi_eq)) (grind only (lo_eq, hi_eq)) (grind only (lo_eq, hi_eq))
+        (grind only (lo_eq, hi_eq)) (grind only (lo_eq, hi_eq)) (grind only (lo_eq, hi_eq)) (grind only (lo_eq, hi_eq))
+    )
+
+pub bc1_quant8_opt-returns {𝓁} : bc1_quant8_opt-returns-goal {𝓁}
+bc1_quant8_opt-returns known =
+    λ l hl.
+        let hreq = known.requires.2 l hl in
+        let sp_r = u_splat_lane 8 known.args.rmin l known.splat.result known.splat.ensures.value hl in
+        let sp_g = u_splat_lane 8 known.args.gmin l known.splat-2.result known.splat-2.ensures.value hl in
+        let sp_b = u_splat_lane 8 known.args.bmin l known.splat-3.result known.splat-3.ensures.value hl in
+        let sp_rv = u_splat_lane 8 known.args.rv l known.splat-rv_v.result known.splat-rv_v.ensures.value hl in
+        let sp_16 = u_splat_lane 8 16 l known.splat-sh16.result known.splat-sh16.ensures.value hl in
+        let l_sub_r = u_bin_lane _ known.args.r known.splat.result known.sub.result l known.sub.ensures.value omega omega in
+        let l_sub_g = u_bin_lane _ known.args.g known.splat-2.result known.sub-2.result l known.sub-2.ensures.value omega omega in
+        let l_sub_b = u_bin_lane _ known.args.b known.splat-3.result known.sub-3.result l known.sub-3.ensures.value omega omega in
+        let l_add1 = u_bin_lane _ known.sub.result known.sub-2.result known.add.result l known.add.ensures.value omega omega in
+        let l_sum = u_bin_lane _ known.add.result known.sub-3.result known.add-sum.result l known.add-sum.ensures.value omega omega in
+        let sum_l : get_or known.add-sum.result l 0
+                    ≡ (get_or known.args.r l 0 - known.args.rmin)
+                      + (get_or known.args.g l 0 - known.args.gmin)
+                      + (get_or known.args.b l 0 - known.args.bmin) =
+            grind only (with_powers, hreq, known.requires.0, sp_r, sp_g, sp_b, l_sub_r, l_sub_g, l_sub_b, l_add1, l_sum) in
+        let q_lt : (get_or known.add-sum.result l 0 * known.args.rv) / 65536 < 4 =
+            let rq = rgb_quant_lt4 (get_or known.add-sum.result l 0) known.args.vrange known.requires.0 (grind only (sum_l, hreq.3)) in
+            grind only (known.requires.1, rq) in
+        let l_mul = u_bin_lane _ known.add-sum.result known.splat-rv_v.result known.mul.result l known.mul.ensures.value omega omega in
+        let l_shr = u_bin_lane _ known.mul.result known.splat-sh16.result known.shr.result l known.shr.ensures.value omega omega in
+        let l_cast = ap (λ xs. get_or xs l 0) known.cast.ensures.value ∙ get_or-map-lt _ known.shr.result l 0 0 omega in
+        let res_l : get_or known.to_array.result l 0 ≡ (get_or known.add-sum.result l 0 * known.args.rv) / 65536 =
+            grind only (with_powers, sp_rv, sp_16, l_mul, l_shr, l_cast, known.to_array.ensures.value, q_lt,
+                sum_l, hreq.3, known.requires.0, known.requires.1) in
+        ( grind only (res_l, q_lt)
+        , grind only (res_l, sum_l)
+        )
+
+pub bc1_encode_block_opt-returns-then-all {𝓁} : bc1_encode_block_opt-returns-then-all-goal {𝓁}
+bc1_encode_block_opt-returns-then-all known =
+    let f0 : known.element-src.value ≡ get_or known.args.src.now known.args.base_off 0 =
+        grind (with_elements, known.element-src.is) in
+    let p0_at : (l : ℕ) → l < 8 → get_or known.from_slice-p0.result l 0 ≡ get_or known.args.src.now (known.args.base_off + l) 0 =
+        λ l hl. grind (elements, lengths, known.split_at-s0.ensures.rest, known.from_slice-p0.ensures.value, hl) in
+    let p1_at : (l : ℕ) → l < 8 → get_or known.from_slice-p1.result l 0 ≡ get_or known.args.src.now (known.args.base_off + 8 + l) 0 =
+        λ l hl. grind (elements, lengths, known.split_at-s0.ensures.rest, known.split_at.ensures.rest, known.from_slice-p1.ensures.value, hl) in
+    let eq_p0 : (l : ℕ) → l < 8 → eqb (px_to565_spec (get_or known.args.src.now (known.args.base_off + l) 0)) (px_to565_spec (get_or known.args.src.now known.args.base_off 0)) ≡ true =
+        λ l hl.
+            let m0 = zip_with eqb known.bitand.result known.splat-ref_m.result in
+            let s = all_set m0 l (grind only (known.all.ensures.value, known.simd_eq.ensures.value, known.if-all.is))
+                (grind (lengths, known.bitand.range-length, known.splat-ref_m.range-length, hl)) in
+            let z0 = get_or-zip_with eqb known.bitand.result known.splat-ref_m.result l 0 0 false omega omega in
+            let a0 = u_bin_lane bit_and known.from_slice-p0.result known.splat-smask.result known.bitand.result l known.bitand.ensures.value omega omega in
+            let sp_m = u_splat_lane 8 16317688 l known.splat-smask.result known.splat-smask.ensures.value hl in
+            let sp_r = u_splat_lane 8 (bit_and known.element-src.value 16317688) l known.splat-ref_m.result known.splat-ref_m.ensures.value hl in
+            let iff = mask565_eq_iff_to565 (get_or known.args.src.now (known.args.base_off + l) 0) (get_or known.args.src.now known.args.base_off 0) in
+            grind only (s, z0, a0, sp_m, sp_r, p0_at l hl, f0, iff) in
+    let eq_p1 : (l : ℕ) → l < 8 → eqb (px_to565_spec (get_or known.args.src.now (known.args.base_off + 8 + l) 0)) (px_to565_spec (get_or known.args.src.now known.args.base_off 0)) ≡ true =
+        λ l hl.
+            let m1 = zip_with eqb known.bitand-then-all.result known.splat-ref_m.result in
+            let s = all_set m1 l (grind only (known.all-then-all.ensures.value, known.simd_eq-then-all.ensures.value, known.if-all-then-all.is))
+                (grind (lengths, known.bitand-then-all.range-length, known.splat-ref_m.range-length, hl)) in
+            let z1 = get_or-zip_with eqb known.bitand-then-all.result known.splat-ref_m.result l 0 0 false omega omega in
+            let a1 = u_bin_lane bit_and known.from_slice-p1.result known.splat-smask.result known.bitand-then-all.result l known.bitand-then-all.ensures.value omega omega in
+            let sp_m = u_splat_lane 8 16317688 l known.splat-smask.result known.splat-smask.ensures.value hl in
+            let sp_r = u_splat_lane 8 (bit_and known.element-src.value 16317688) l known.splat-ref_m.result known.splat-ref_m.ensures.value hl in
+            let iff = mask565_eq_iff_to565 (get_or known.args.src.now (known.args.base_off + 8 + l) 0) (get_or known.args.src.now known.args.base_off 0) in
+            grind only (s, z1, a1, sp_m, sp_r, p1_at l hl, f0, iff) in
+    let sol_t : bc1_solid_prefix known.args.src.now known.args.base_off 15 ≡ true =
+        grind only (
+            eq_p0 1 omega, eq_p0 2 omega, eq_p0 3 omega, eq_p0 4 omega, eq_p0 5 omega, eq_p0 6 omega, eq_p0 7 omega,
+            eq_p1 0 omega, eq_p1 1 omega, eq_p1 2 omega, eq_p1 3 omega, eq_p1 4 omega, eq_p1 5 omega, eq_p1 6 omega, eq_p1 7 omega) in
+    let lt565 : known.px_to565_scalar.result < 65536 =
+        grind only (known.px_to565_scalar.ensures.value) in
+    grind only (with_powers, f0, sol_t, lt565, known.px_to565_scalar.ensures.value)
+
+pub bc1_encode_block_opt-u32x8_pair_minmax_u8-rmin-requires {𝓁} : bc1_encode_block_opt-u32x8_pair_minmax_u8-rmin-requires-goal {𝓁}
+bc1_encode_block_opt-u32x8_pair_minmax_u8-rmin-requires known =
+    λ l hl.
+        let sp = u_splat_lane 8 255 l known.splat-ff.result known.splat-ff.ensures.value hl in
+        let a0 = u_bin_lane bit_and known.from_slice-p0.result known.splat-ff.result known.bitand-r0.result l known.bitand-r0.ensures.value omega omega in
+        let a1 = u_bin_lane bit_and known.from_slice-p1.result known.splat-ff.result known.bitand-r1.result l known.bitand-r1.ensures.value omega omega in
+        let b0 = bit_and_two_pow_sub_one 8 (get_or known.from_slice-p0.result l 0) in
+        let b1 = bit_and_two_pow_sub_one 8 (get_or known.from_slice-p1.result l 0) in
+        ( grind only (sp, a0, b0)
+        , grind only (sp, a1, b1)
+        )
+
+pub bc1_encode_block_opt-u32x8_pair_minmax_u8-gmin-requires {𝓁} : bc1_encode_block_opt-u32x8_pair_minmax_u8-gmin-requires-goal {𝓁}
+bc1_encode_block_opt-u32x8_pair_minmax_u8-gmin-requires known =
+    λ l hl.
+        let sp = u_splat_lane 8 255 l known.splat-ff.result known.splat-ff.ensures.value hl in
+        let a0 = u_bin_lane bit_and known.shr.result known.splat-ff.result known.bitand-g0.result l known.bitand-g0.ensures.value omega omega in
+        let a1 = u_bin_lane bit_and known.shr-2.result known.splat-ff.result known.bitand-g1.result l known.bitand-g1.ensures.value omega omega in
+        let b0 = bit_and_two_pow_sub_one 8 (get_or known.shr.result l 0) in
+        let b1 = bit_and_two_pow_sub_one 8 (get_or known.shr-2.result l 0) in
+        ( grind only (sp, a0, b0)
+        , grind only (sp, a1, b1)
+        )
+
+pub bc1_encode_block_opt-u32x8_pair_minmax_u8-bmin-requires {𝓁} : bc1_encode_block_opt-u32x8_pair_minmax_u8-bmin-requires-goal {𝓁}
+bc1_encode_block_opt-u32x8_pair_minmax_u8-bmin-requires known =
+    λ l hl.
+        let sp = u_splat_lane 8 255 l known.splat-ff.result known.splat-ff.ensures.value hl in
+        let a0 = u_bin_lane bit_and known.shr-3.result known.splat-ff.result known.bitand-b0.result l known.bitand-b0.ensures.value omega omega in
+        let a1 = u_bin_lane bit_and known.shr-4.result known.splat-ff.result known.bitand-b1.result l known.bitand-b1.ensures.value omega omega in
+        let b0 = bit_and_two_pow_sub_one 8 (get_or known.shr-3.result l 0) in
+        let b1 = bit_and_two_pow_sub_one 8 (get_or known.shr-4.result l 0) in
+        ( grind only (sp, a0, b0)
+        , grind only (sp, a1, b1)
+        )
+
+pub bc1_encode_block_opt-returns {𝓁} : bc1_encode_block_opt-returns-goal {𝓁}
+bc1_encode_block_opt-returns known =
+    let f0 : known.element-src.value ≡ get_or known.args.src.now known.args.base_off 0 =
+        grind (with_elements, known.element-src.is) in
+    let p0_at : (l : ℕ) → l < 8 → get_or known.from_slice-p0.result l 0 ≡ get_or known.args.src.now (known.args.base_off + l) 0 =
+        λ l hl. grind (elements, lengths, known.split_at-s0.ensures.rest, known.from_slice-p0.ensures.value, hl) in
+    let p1_at : (l : ℕ) → l < 8 → get_or known.from_slice-p1.result l 0 ≡ get_or known.args.src.now (known.args.base_off + 8 + l) 0 =
+        λ l hl. grind (elements, lengths, known.split_at-s0.ensures.rest, known.split_at.ensures.rest, known.from_slice-p1.ensures.value, hl) in
+    let sol_f : bc1_solid_prefix known.args.src.now known.args.base_off 15 ≡ false =
+        elim known.not-then-all.branch
+            [ inl w ↦
+                let blen : length (zip_with eqb known.bitand.result known.splat-ref_m.result) ≡ 8 =
+                    grind (lengths, known.bitand.range-length, known.splat-ref_m.range-length) in
+                let bex = bool_list_eq_8 (zip_with eqb known.bitand.result known.splat-ref_m.result) blen in
+                let af : all (zip_with eqb known.bitand.result known.splat-ref_m.result) ≡ false =
+                    grind only (known.all.ensures.value, known.simd_eq.ensures.value, w.if-all.is) in
+                let lane : (l : ℕ) → l < 8 → get_or (zip_with eqb known.bitand.result known.splat-ref_m.result) l false ≡ eqb (px_to565_spec (get_or known.args.src.now (known.args.base_off + l) 0)) (px_to565_spec (get_or known.args.src.now known.args.base_off 0)) =
+                    λ l hl.
+                        let l0 = get_or-zip_with eqb known.bitand.result known.splat-ref_m.result l 0 0 false omega omega in
+                        let a0 = u_bin_lane bit_and known.from_slice-p0.result known.splat-smask.result known.bitand.result l known.bitand.ensures.value omega omega in
+                        let s0 = u_splat_lane 8 16317688 l known.splat-smask.result known.splat-smask.ensures.value hl in
+                        let r0 = u_splat_lane 8 (bit_and known.element-src.value 16317688) l known.splat-ref_m.result known.splat-ref_m.ensures.value hl in
+                        let iff = mask565_eq_iff_to565 (get_or known.args.src.now (known.args.base_off + l) 0) (get_or known.args.src.now known.args.base_off 0) in
+                        grind only (l0, a0, s0, r0, p0_at l hl, f0, iff) in
+                let aeq = ap all bex in
+                grind only (af, aeq, lane 0 omega, lane 1 omega, lane 2 omega, lane 3 omega, lane 4 omega, lane 5 omega, lane 6 omega, lane 7 omega)
+            | inr w ↦
+                let blen : length (zip_with eqb w.bitand-then-all.result known.splat-ref_m.result) ≡ 8 =
+                    grind (lengths, w.bitand-then-all.range-length, known.splat-ref_m.range-length) in
+                let bex = bool_list_eq_8 (zip_with eqb w.bitand-then-all.result known.splat-ref_m.result) blen in
+                let af : all (zip_with eqb w.bitand-then-all.result known.splat-ref_m.result) ≡ false =
+                    grind only (w.all-then-all.ensures.value, w.simd_eq-then-all.ensures.value, w.if-all-then-all.is) in
+                let lane : (l : ℕ) → l < 8 → get_or (zip_with eqb w.bitand-then-all.result known.splat-ref_m.result) l false ≡ eqb (px_to565_spec (get_or known.args.src.now (known.args.base_off + 8 + l) 0)) (px_to565_spec (get_or known.args.src.now known.args.base_off 0)) =
+                    λ l hl.
+                        let l0 = get_or-zip_with eqb w.bitand-then-all.result known.splat-ref_m.result l 0 0 false omega omega in
+                        let a0 = u_bin_lane bit_and known.from_slice-p1.result known.splat-smask.result w.bitand-then-all.result l w.bitand-then-all.ensures.value omega omega in
+                        let s0 = u_splat_lane 8 16317688 l known.splat-smask.result known.splat-smask.ensures.value hl in
+                        let r0 = u_splat_lane 8 (bit_and known.element-src.value 16317688) l known.splat-ref_m.result known.splat-ref_m.ensures.value hl in
+                        let iff = mask565_eq_iff_to565 (get_or known.args.src.now (known.args.base_off + 8 + l) 0) (get_or known.args.src.now known.args.base_off 0) in
+                        grind only (l0, a0, s0, r0, p1_at l hl, f0, iff) in
+                let aeq = ap all bex in
+                grind only (af, aeq, lane 0 omega, lane 1 omega, lane 2 omega, lane 3 omega, lane 4 omega, lane 5 omega, lane 6 omega, lane 7 omega)
+            ] in
+    let r0_at : (l : ℕ) → l < 8 → get_or known.bitand-r0.result l 0 ≡ px_r (get_or known.args.src.now (known.args.base_off + l) 0) =
+        λ l hl.
+            let sp = u_splat_lane 8 255 l known.splat-ff.result known.splat-ff.ensures.value hl in
+            let ba = u_bin_lane bit_and known.from_slice-p0.result known.splat-ff.result known.bitand-r0.result l known.bitand-r0.ensures.value omega omega in
+            let bm = bit_and_two_pow_sub_one 8 (get_or known.from_slice-p0.result l 0) in
+            grind only (sp, ba, bm, p0_at l hl) in
+    let r1_at : (l : ℕ) → l < 8 → get_or known.bitand-r1.result l 0 ≡ px_r (get_or known.args.src.now (known.args.base_off + 8 + l) 0) =
+        λ l hl.
+            let sp = u_splat_lane 8 255 l known.splat-ff.result known.splat-ff.ensures.value hl in
+            let ba = u_bin_lane bit_and known.from_slice-p1.result known.splat-ff.result known.bitand-r1.result l known.bitand-r1.ensures.value omega omega in
+            let bm = bit_and_two_pow_sub_one 8 (get_or known.from_slice-p1.result l 0) in
+            grind only (sp, ba, bm, p1_at l hl) in
+    let g0_at : (l : ℕ) → l < 8 → get_or known.bitand-g0.result l 0 ≡ px_g (get_or known.args.src.now (known.args.base_off + l) 0) =
+        λ l hl.
+            let sp8 = u_splat_lane 8 8 l known.splat-sh8.result known.splat-sh8.ensures.value hl in
+            let sp = u_splat_lane 8 255 l known.splat-ff.result known.splat-ff.ensures.value hl in
+            let sh = u_bin_lane _ known.from_slice-p0.result known.splat-sh8.result known.shr.result l known.shr.ensures.value omega omega in
+            let ba = u_bin_lane bit_and known.shr.result known.splat-ff.result known.bitand-g0.result l known.bitand-g0.ensures.value omega omega in
+            let bm = bit_and_two_pow_sub_one 8 (get_or known.shr.result l 0) in
+            grind only (with_powers, sp8, sp, sh, ba, bm, p0_at l hl) in
+    let g1_at : (l : ℕ) → l < 8 → get_or known.bitand-g1.result l 0 ≡ px_g (get_or known.args.src.now (known.args.base_off + 8 + l) 0) =
+        λ l hl.
+            let sp8 = u_splat_lane 8 8 l known.splat-sh8.result known.splat-sh8.ensures.value hl in
+            let sp = u_splat_lane 8 255 l known.splat-ff.result known.splat-ff.ensures.value hl in
+            let sh = u_bin_lane _ known.from_slice-p1.result known.splat-sh8.result known.shr-2.result l known.shr-2.ensures.value omega omega in
+            let ba = u_bin_lane bit_and known.shr-2.result known.splat-ff.result known.bitand-g1.result l known.bitand-g1.ensures.value omega omega in
+            let bm = bit_and_two_pow_sub_one 8 (get_or known.shr-2.result l 0) in
+            grind only (with_powers, sp8, sp, sh, ba, bm, p1_at l hl) in
+    let b0_at : (l : ℕ) → l < 8 → get_or known.bitand-b0.result l 0 ≡ px_b (get_or known.args.src.now (known.args.base_off + l) 0) =
+        λ l hl.
+            let sp16 = u_splat_lane 8 16 l known.splat-sh16.result known.splat-sh16.ensures.value hl in
+            let sp = u_splat_lane 8 255 l known.splat-ff.result known.splat-ff.ensures.value hl in
+            let sh = u_bin_lane _ known.from_slice-p0.result known.splat-sh16.result known.shr-3.result l known.shr-3.ensures.value omega omega in
+            let ba = u_bin_lane bit_and known.shr-3.result known.splat-ff.result known.bitand-b0.result l known.bitand-b0.ensures.value omega omega in
+            let bm = bit_and_two_pow_sub_one 8 (get_or known.shr-3.result l 0) in
+            grind only (with_powers, sp16, sp, sh, ba, bm, p0_at l hl) in
+    let b1_at : (l : ℕ) → l < 8 → get_or known.bitand-b1.result l 0 ≡ px_b (get_or known.args.src.now (known.args.base_off + 8 + l) 0) =
+        λ l hl.
+            let sp16 = u_splat_lane 8 16 l known.splat-sh16.result known.splat-sh16.ensures.value hl in
+            let sp = u_splat_lane 8 255 l known.splat-ff.result known.splat-ff.ensures.value hl in
+            let sh = u_bin_lane _ known.from_slice-p1.result known.splat-sh16.result known.shr-4.result l known.shr-4.ensures.value omega omega in
+            let ba = u_bin_lane bit_and known.shr-4.result known.splat-ff.result known.bitand-b1.result l known.bitand-b1.ensures.value omega omega in
+            let bm = bit_and_two_pow_sub_one 8 (get_or known.shr-4.result l 0) in
+            grind only (with_powers, sp16, sp, sh, ba, bm, p1_at l hl) in
+    let rmin_eq : known.u32x8_pair_minmax_u8-rmin.result.0 ≡ min_ch_prefix px_r known.args.src.now known.args.base_off 15 =
+        grind only (known.u32x8_pair_minmax_u8-rmin.ensures.value.2,
+            r0_at 0 omega, r0_at 1 omega, r0_at 2 omega, r0_at 3 omega, r0_at 4 omega, r0_at 5 omega, r0_at 6 omega, r0_at 7 omega,
+            r1_at 0 omega, r1_at 1 omega, r1_at 2 omega, r1_at 3 omega, r1_at 4 omega, r1_at 5 omega, r1_at 6 omega, r1_at 7 omega) in
+    let rmax_eq : known.u32x8_pair_minmax_u8-rmin.result.1 ≡ max_ch_prefix px_r known.args.src.now known.args.base_off 15 =
+        grind only (known.u32x8_pair_minmax_u8-rmin.ensures.value.3,
+            r0_at 0 omega, r0_at 1 omega, r0_at 2 omega, r0_at 3 omega, r0_at 4 omega, r0_at 5 omega, r0_at 6 omega, r0_at 7 omega,
+            r1_at 0 omega, r1_at 1 omega, r1_at 2 omega, r1_at 3 omega, r1_at 4 omega, r1_at 5 omega, r1_at 6 omega, r1_at 7 omega) in
+    let gmin_eq : known.u32x8_pair_minmax_u8-gmin.result.0 ≡ min_ch_prefix px_g known.args.src.now known.args.base_off 15 =
+        grind only (known.u32x8_pair_minmax_u8-gmin.ensures.value.2,
+            g0_at 0 omega, g0_at 1 omega, g0_at 2 omega, g0_at 3 omega, g0_at 4 omega, g0_at 5 omega, g0_at 6 omega, g0_at 7 omega,
+            g1_at 0 omega, g1_at 1 omega, g1_at 2 omega, g1_at 3 omega, g1_at 4 omega, g1_at 5 omega, g1_at 6 omega, g1_at 7 omega) in
+    let gmax_eq : known.u32x8_pair_minmax_u8-gmin.result.1 ≡ max_ch_prefix px_g known.args.src.now known.args.base_off 15 =
+        grind only (known.u32x8_pair_minmax_u8-gmin.ensures.value.3,
+            g0_at 0 omega, g0_at 1 omega, g0_at 2 omega, g0_at 3 omega, g0_at 4 omega, g0_at 5 omega, g0_at 6 omega, g0_at 7 omega,
+            g1_at 0 omega, g1_at 1 omega, g1_at 2 omega, g1_at 3 omega, g1_at 4 omega, g1_at 5 omega, g1_at 6 omega, g1_at 7 omega) in
+    let bmin_eq : known.u32x8_pair_minmax_u8-bmin.result.0 ≡ min_ch_prefix px_b known.args.src.now known.args.base_off 15 =
+        grind only (known.u32x8_pair_minmax_u8-bmin.ensures.value.2,
+            b0_at 0 omega, b0_at 1 omega, b0_at 2 omega, b0_at 3 omega, b0_at 4 omega, b0_at 5 omega, b0_at 6 omega, b0_at 7 omega,
+            b1_at 0 omega, b1_at 1 omega, b1_at 2 omega, b1_at 3 omega, b1_at 4 omega, b1_at 5 omega, b1_at 6 omega, b1_at 7 omega) in
+    let bmax_eq : known.u32x8_pair_minmax_u8-bmin.result.1 ≡ max_ch_prefix px_b known.args.src.now known.args.base_off 15 =
+        grind only (known.u32x8_pair_minmax_u8-bmin.ensures.value.3,
+            b0_at 0 omega, b0_at 1 omega, b0_at 2 omega, b0_at 3 omega, b0_at 4 omega, b0_at 5 omega, b0_at 6 omega, b0_at 7 omega,
+            b1_at 0 omega, b1_at 1 omega, b1_at 2 omega, b1_at 3 omega, b1_at 4 omega, b1_at 5 omega, b1_at 6 omega, b1_at 7 omega) in
+    let q0_at : (l : ℕ) → l < 8 → (get_or known.bc1_quant8_opt-q0.result l 0 < 4) × (get_or known.bc1_quant8_opt-q0.result l 0 ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result l) =
+        λ l hl.
+            let h = known.bc1_quant8_opt-q0.ensures.value l hl in
+            (h.0, grind only (h.1, r0_at l hl, g0_at l hl, b0_at l hl)) in
+    let q1_at : (l : ℕ) → l < 8 → (get_or known.bc1_quant8_opt-q1.result l 0 < 4) × (get_or known.bc1_quant8_opt-q1.result l 0 ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result (8 + l)) =
+        λ l hl.
+            let h = known.bc1_quant8_opt-q1.ensures.value l hl in
+            (h.0, grind only (h.1, r1_at l hl, g1_at l hl, b1_at l hl)) in
+    let e0  : (known.element-q0.value < 4)   × (known.element-q0.value   ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 0)  = grind (with_elements, known.element-q0.is,   q0_at 0 omega) in
+    let e1  : (known.element-q0-2.value < 4) × (known.element-q0-2.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 1)  = grind (with_elements, known.element-q0-2.is, q0_at 1 omega) in
+    let e2  : (known.element-q0-3.value < 4) × (known.element-q0-3.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 2)  = grind (with_elements, known.element-q0-3.is, q0_at 2 omega) in
+    let e3  : (known.element-q0-4.value < 4) × (known.element-q0-4.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 3)  = grind (with_elements, known.element-q0-4.is, q0_at 3 omega) in
+    let e4  : (known.element-q0-5.value < 4) × (known.element-q0-5.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 4)  = grind (with_elements, known.element-q0-5.is, q0_at 4 omega) in
+    let e5  : (known.element-q0-6.value < 4) × (known.element-q0-6.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 5)  = grind (with_elements, known.element-q0-6.is, q0_at 5 omega) in
+    let e6  : (known.element-q0-7.value < 4) × (known.element-q0-7.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 6)  = grind (with_elements, known.element-q0-7.is, q0_at 6 omega) in
+    let e7  : (known.element-q0-8.value < 4) × (known.element-q0-8.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 7)  = grind (with_elements, known.element-q0-8.is, q0_at 7 omega) in
+    let e8  : (known.element-q1.value < 4)   × (known.element-q1.value   ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 8)  = grind (with_elements, known.element-q1.is,   q1_at 0 omega) in
+    let e9  : (known.element-q1-2.value < 4) × (known.element-q1-2.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 9)  = grind (with_elements, known.element-q1-2.is, q1_at 1 omega) in
+    let e10 : (known.element-q1-3.value < 4) × (known.element-q1-3.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 10) = grind (with_elements, known.element-q1-3.is, q1_at 2 omega) in
+    let e11 : (known.element-q1-4.value < 4) × (known.element-q1-4.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 11) = grind (with_elements, known.element-q1-4.is, q1_at 3 omega) in
+    let e12 : (known.element-q1-5.value < 4) × (known.element-q1-5.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 12) = grind (with_elements, known.element-q1-5.is, q1_at 4 omega) in
+    let e13 : (known.element-q1-6.value < 4) × (known.element-q1-6.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 13) = grind (with_elements, known.element-q1-6.is, q1_at 5 omega) in
+    let e14 : (known.element-q1-7.value < 4) × (known.element-q1-7.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 14) = grind (with_elements, known.element-q1-7.is, q1_at 6 omega) in
+    let e15 : (known.element-q1-8.value < 4) × (known.element-q1-8.value ≡ bc1_q_at known.args.src.now known.args.base_off known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0 known.div_table_rgb_opt-rv.result 15) = grind (with_elements, known.element-q1-8.is, q1_at 7 omega) in
+    let raw_eq : known.raw32.result
+                 ≡ known.element-q0.value + known.element-q0-2.value * 4 + known.element-q0-3.value * 16 + known.element-q0-4.value * 64
+                   + known.element-q0-5.value * 256 + known.element-q0-6.value * 1024 + known.element-q0-7.value * 4096 + known.element-q0-8.value * 16384
+                   + known.element-q1.value * 65536 + known.element-q1-2.value * 262144 + known.element-q1-3.value * 1048576 + known.element-q1-4.value * 4194304
+                   + known.element-q1-5.value * 16777216 + known.element-q1-6.value * 67108864 + known.element-q1-7.value * 268435456 + known.element-q1-8.value * 1073741824 =
+        grind only (with_powers, known.raw_lo.is, known.raw_hi.is, known.raw32.is,
+            e0.0, e1.0, e2.0, e3.0, e4.0, e5.0, e6.0, e7.0,
+            e8.0, e9.0, e10.0, e11.0, e12.0, e13.0, e14.0, e15.0) in
+    let ru = dxtc_remap_u32_eq known.raw32.result known.raw32.range in
+    let rl = dxtc_remap_16_lanes
+        known.element-q0.value known.element-q0-2.value known.element-q0-3.value known.element-q0-4.value
+        known.element-q0-5.value known.element-q0-6.value known.element-q0-7.value known.element-q0-8.value
+        known.element-q1.value known.element-q1-2.value known.element-q1-3.value known.element-q1-4.value
+        known.element-q1-5.value known.element-q1-6.value known.element-q1-7.value known.element-q1-8.value
+        e0.0 e1.0 e2.0 e3.0 e4.0 e5.0 e6.0 e7.0 e8.0 e9.0 e10.0 e11.0 e12.0 e13.0 e14.0 e15.0 in
+    let mapped_eq : known.mapped32.result
+                    ≡ bc1_pack_mapped_prefix known.args.src.now known.args.base_off
+                        known.u32x8_pair_minmax_u8-rmin.result.0 known.u32x8_pair_minmax_u8-gmin.result.0 known.u32x8_pair_minmax_u8-bmin.result.0
+                        known.div_table_rgb_opt-rv.result 16 =
+        grind only (with_powers, known.mapped32.is, known.dxtc_remap_u32.ensures.value, ru, raw_eq, rl,
+            e0.1, e1.1, e2.1, e3.1, e4.1, e5.1, e6.1, e7.1,
+            e8.1, e9.1, e10.1, e11.1, e12.1, e13.1, e14.1, e15.1) in
+    let m_lt : known.mapped32.result < 4294967296 =
+        grind only (known.mapped32.is, known.dxtc_remap_u32.range) in
+    let t2_lt : known.to565_scalar-2.result < 65536 =
+        grind only (with_powers, known.to565_scalar-2.ensures.value, known.min_r.range, known.min_g.range, known.min_b.range) in
+    grind only (with_powers, sol_f, rmin_eq, rmax_eq, gmin_eq, gmax_eq, bmin_eq, bmax_eq,
+        known.dr.is, known.dg.is, known.db.is, known.vrange.is, known.div_table_rgb_opt-rv.ensures.value,
+        known.min_r.is, known.max_r.is, known.min_g.is, known.max_g.is, known.min_b.is, known.max_b.is,
+        known.to565_scalar.ensures.value, known.to565_scalar-2.ensures.value, mapped_eq, m_lt, t2_lt)
+
+pub bc1_encode_blocks_opt-blocks-preserved {𝓁} : bc1_encode_blocks_opt-blocks-preserved-goal {𝓁}
+bc1_encode_blocks_opt-blocks-preserved known =
+    ( omega
+    , grind (lengths)
+    , λ j hj.
+        let cases : (j < known.blocks.b) ⊎ (j ≡ known.blocks.b) = omega in
+        elim cases
+            [ inl lt ↦ grind (elements, lengths, known.blocks.invariant.2 j lt)
+            | inr eq ↦ grind (elements, lengths, eq, known.bc1_encode_block_opt-dst.ensures.value)
+            ]
+    )
+
+-- ============================================================================
+-- 4. BC4 decoder opt proofs
+-- ============================================================================
+
+pub bc4_build_palette_opt-returns {𝓁} : bc4_build_palette_opt-returns-goal {𝓁}
+bc4_build_palette_opt-returns known =
+    elim known.if-a0-a1.branch
+        [ inl w ↦
+            let lane : (l : ℕ) → l < 8
+                → get_or w.to_array.result l 0
+                  ≡ 4278190080 + ((get_or w.from_array-w0.result l 0 * known.args.a0 + get_or w.from_array-w1.result l 0 * known.args.a1) * 9363) / 65536 =
+                λ l hl.
+                    let num_le : get_or w.from_array-w0.result l 0 * known.args.a0 + get_or w.from_array-w1.result l 0 * known.args.a1 ≤ 1785 =
+                        fin8_cases {P = λ i. get_or w.from_array-w0.result i 0 * known.args.a0 + get_or w.from_array-w1.result i 0 * known.args.a1 ≤ 1785}
+                            (grind only (with_powers, known.ranges.a0, known.ranges.a1, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value))
+                            (grind only (with_powers, known.ranges.a0, known.ranges.a1, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value))
+                            (grind only (with_powers, known.ranges.a0, known.ranges.a1, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value))
+                            (grind only (with_powers, known.ranges.a0, known.ranges.a1, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value))
+                            (grind only (with_powers, known.ranges.a0, known.ranges.a1, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value))
+                            (grind only (with_powers, known.ranges.a0, known.ranges.a1, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value))
+                            (grind only (with_powers, known.ranges.a0, known.ranges.a1, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value))
+                            (grind only (with_powers, known.ranges.a0, known.ranges.a1, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value)) l hl in
+                    let sp_x0 = u_splat_lane 8 known.x0.result l w.splat.result w.splat.ensures.value hl in
+                    let sp_x1 = u_splat_lane 8 known.x1.result l w.splat-then-a0-a1.result w.splat-then-a0-a1.ensures.value hl in
+                    let sp_k  = u_splat_lane 8 9363 l w.splat-then-a0-a1-2.result w.splat-then-a0-a1-2.ensures.value hl in
+                    let sp_16 = u_splat_lane 8 16 l w.splat-then-a0-a1-3.result w.splat-then-a0-a1-3.ensures.value hl in
+                    let sp_am = u_splat_lane 8 4278190080 l w.splat-then-a0-a1-4.result w.splat-then-a0-a1-4.ensures.value hl in
+                    let l_m0 = u_bin_lane _ w.from_array-w0.result w.splat.result w.mul.result l w.mul.ensures.value omega omega in
+                    let l_m1 = u_bin_lane _ w.from_array-w1.result w.splat-then-a0-a1.result w.mul-then-a0-a1.result l w.mul-then-a0-a1.ensures.value omega omega in
+                    let l_add = u_bin_lane _ w.mul.result w.mul-then-a0-a1.result w.add-num.result l w.add-num.ensures.value omega omega in
+                    let l_mk = u_bin_lane _ w.add-num.result w.splat-then-a0-a1-2.result w.mul-then-a0-a1-2.result l w.mul-then-a0-a1-2.ensures.value omega omega in
+                    let l_sh = u_bin_lane _ w.mul-then-a0-a1-2.result w.splat-then-a0-a1-3.result w.shr-q.result l w.shr-q.ensures.value omega omega in
+                    let l_am = u_bin_lane _ w.shr-q.result w.splat-then-a0-a1-4.result w.add.result l w.add.ensures.value omega omega in
+                    let num_eq : get_or w.add-num.result l 0 ≡ get_or w.from_array-w0.result l 0 * known.args.a0 + get_or w.from_array-w1.result l 0 * known.args.a1 =
+                        grind only (with_powers, known.x0.is, known.x1.is, num_le, sp_x0, sp_x1, l_m0, l_m1, l_add) in
+                    let sh_eq : get_or w.shr-q.result l 0 ≡ (get_or w.add-num.result l 0 * 9363) / 65536 =
+                        grind only (with_powers, num_eq, num_le, sp_k, sp_16, l_mk, l_sh) in
+                    grind only (with_powers, num_eq, num_le, sh_eq, sp_am, l_am, w.to_array.ensures.value) in
+            fin8_cases
+                (grind only (w.value-is, w.if-a0-a1.is, lane 0 omega, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value, div7_mulhi_exact (7 * known.args.a0) omega))
+                (grind only (w.value-is, w.if-a0-a1.is, lane 1 omega, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value, div7_mulhi_exact (7 * known.args.a1) omega))
+                (grind only (w.value-is, w.if-a0-a1.is, lane 2 omega, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value, div7_mulhi_exact (6 * known.args.a0 + known.args.a1) omega))
+                (grind only (w.value-is, w.if-a0-a1.is, lane 3 omega, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value, div7_mulhi_exact (5 * known.args.a0 + 2 * known.args.a1) omega))
+                (grind only (w.value-is, w.if-a0-a1.is, lane 4 omega, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value, div7_mulhi_exact (4 * known.args.a0 + 3 * known.args.a1) omega))
+                (grind only (w.value-is, w.if-a0-a1.is, lane 5 omega, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value, div7_mulhi_exact (3 * known.args.a0 + 4 * known.args.a1) omega))
+                (grind only (w.value-is, w.if-a0-a1.is, lane 6 omega, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value, div7_mulhi_exact (2 * known.args.a0 + 5 * known.args.a1) omega))
+                (grind only (w.value-is, w.if-a0-a1.is, lane 7 omega, w.from_array-w0.ensures.value, w.from_array-w1.ensures.value, div7_mulhi_exact (known.args.a0 + 6 * known.args.a1) omega))
+        | inr w ↦
+            fin8_cases
+                (grind only (w.value-is, w.if-a0-a1.is, known.x0.is))
+                (grind only (w.value-is, w.if-a0-a1.is, known.x1.is))
+                (grind only (with_powers, w.value-is, w.if-a0-a1.is, w.p2.is, known.x0.is, known.x1.is, div5_mulhi_exact (4 * known.args.a0 + known.args.a1) omega))
+                (grind only (with_powers, w.value-is, w.if-a0-a1.is, w.p3.is, known.x0.is, known.x1.is, div5_mulhi_exact (3 * known.args.a0 + 2 * known.args.a1) omega))
+                (grind only (with_powers, w.value-is, w.if-a0-a1.is, w.p4.is, known.x0.is, known.x1.is, div5_mulhi_exact (2 * known.args.a0 + 3 * known.args.a1) omega))
+                (grind only (with_powers, w.value-is, w.if-a0-a1.is, w.p5.is, known.x0.is, known.x1.is, div5_mulhi_exact (known.args.a0 + 4 * known.args.a1) omega))
+                (grind only (w.value-is, w.if-a0-a1.is))
+                (grind only (w.value-is, w.if-a0-a1.is))
+        ]
+
+pub bc4_unpack8_opt-returns {𝓁} : bc4_unpack8_opt-returns-goal {𝓁}
+bc4_unpack8_opt-returns known =
+    let sh_at : (l : ℕ) → l < 8 → get_or known.from_array-sh.result l 0 ≡ 3 * l =
+        fin8_cases
+            (grind only (known.from_array-sh.ensures.value)) (grind only (known.from_array-sh.ensures.value))
+            (grind only (known.from_array-sh.ensures.value)) (grind only (known.from_array-sh.ensures.value))
+            (grind only (known.from_array-sh.ensures.value)) (grind only (known.from_array-sh.ensures.value))
+            (grind only (known.from_array-sh.ensures.value)) (grind only (known.from_array-sh.ensures.value)) in
+    λ l hl.
+        let sp_w = u_splat_lane 8 known.args.w24 l known.splat.result known.splat.ensures.value hl in
+        let sp_m7 = u_splat_lane 8 7 l known.splat-m7.result known.splat-m7.ensures.value hl in
+        let l_shr = u_bin_lane _ known.splat.result known.from_array-sh.result known.shr.result l known.shr.ensures.value omega omega in
+        let l_and = u_bin_lane bit_and known.shr.result known.splat-m7.result known.bitand.result l known.bitand.ensures.value omega omega in
+        let eq : get_or known.to_array.result l 0 ≡ (known.args.w24 / (2 ^ (3 * l))) % 8 =
+            grind only (with_powers, sh_at l hl, sp_w, sp_m7, l_shr, l_and, known.to_array.ensures.value,
+                bit_and_two_pow_sub_one 3 (known.args.w24 / (2 ^ (3 * l))), hl) in
+        ( grind only (eq)
+        , eq
+        )
+
+pub bc4_decode_block_opt-returns {𝓁} : bc4_decode_block_opt-returns-goal {𝓁}
+bc4_decode_block_opt-returns known =
+    let a0_eq : known.a0.result ≡ known.args.blk % 256 =
+        grind (bit_and_two_pow_sub_one 8 known.args.blk, known.a0.is) in
+    let a1_eq : known.a1.result ≡ (known.args.blk / 256) % 256 =
+        grind (bit_and_two_pow_sub_one 8 (known.args.blk / 256), known.a1.is) in
+    let lo_eq : known.lo24.result ≡ (known.args.blk / 65536) % 16777216 =
+        grind (bit_and_two_pow_sub_one 24 (known.args.blk / 65536), known.lo24.is) in
+    let hi_eq : known.hi24.result ≡ (known.args.blk / 1099511627776) % 16777216 =
+        grind (bit_and_two_pow_sub_one 24 (known.args.blk / 1099511627776), known.hi24.is) in
+    let mod_lo : (l : ℕ) → l < 8 → (known.lo24.result / (2 ^ (3 * l))) % 8 ≡ (known.args.blk / (2 ^ (16 + 3 * l))) % 8 =
+        fin8_cases
+            (grind only (with_powers, lo_eq)) (grind only (with_powers, lo_eq))
+            (grind only (with_powers, lo_eq)) (grind only (with_powers, lo_eq))
+            (grind only (with_powers, lo_eq)) (grind only (with_powers, lo_eq))
+            (grind only (with_powers, lo_eq)) (grind only (with_powers, lo_eq)) in
+    let mod_hi : (l : ℕ) → l < 8 → (known.hi24.result / (2 ^ (3 * l))) % 8 ≡ (known.args.blk / (2 ^ (16 + 3 * (8 + l)))) % 8 =
+        fin8_cases
+            (grind only (with_powers, hi_eq)) (grind only (with_powers, hi_eq))
+            (grind only (with_powers, hi_eq)) (grind only (with_powers, hi_eq))
+            (grind only (with_powers, hi_eq)) (grind only (with_powers, hi_eq))
+            (grind only (with_powers, hi_eq)) (grind only (with_powers, hi_eq)) in
+    let dec_lane : (idx_list : List ℕ) (k px_idx ix pv : ℕ)
+        → get_elem? idx_list k ≡ some ix
+        → get_elem? known.bc4_build_palette_opt-pal.result ix ≡ some pv
+        → (get_or idx_list k 0 < 8)
+        → (get_or idx_list k 0 ≡ (known.args.blk / (2 ^ (16 + 3 * px_idx))) % 8)
+        → pv ≡ bc4_decode_pixel_spec known.args.blk px_idx =
+        λ idx_list k px_idx ix pv hi hp hlt heq.
+            let g1 : get_or idx_list k 0 ≡ ix = sym (get_elem_to_get_or idx_list k ix hi) in
+            let g2 : get_or known.bc4_build_palette_opt-pal.result ix 0 ≡ pv =
+                sym (get_elem_to_get_or known.bc4_build_palette_opt-pal.result ix pv hp) in
+            let peq = known.bc4_build_palette_opt-pal.ensures.value ix (grind only (g1, hlt)) in
+            grind only (g1, g2, peq, heq, a0_eq, a1_eq) in
+    let out0_at : (l : ℕ) → l < 8 → get_or known.from_array-out0.result l 0 ≡ bc4_decode_pixel_spec known.args.blk l =
+        fin8_cases
+            (grind only (known.from_array-out0.ensures.value, dec_lane known.bc4_unpack8_opt-i0.result 0 0 known.element-i0.value   known.element-pal.value   known.element-i0.is   known.element-pal.is   (known.bc4_unpack8_opt-i0.ensures.value 0 omega).0 (grind only ((known.bc4_unpack8_opt-i0.ensures.value 0 omega).1, mod_lo 0 omega))))
+            (grind only (known.from_array-out0.ensures.value, dec_lane known.bc4_unpack8_opt-i0.result 1 1 known.element-i0-2.value known.element-pal-2.value known.element-i0-2.is known.element-pal-2.is (known.bc4_unpack8_opt-i0.ensures.value 1 omega).0 (grind only ((known.bc4_unpack8_opt-i0.ensures.value 1 omega).1, mod_lo 1 omega))))
+            (grind only (known.from_array-out0.ensures.value, dec_lane known.bc4_unpack8_opt-i0.result 2 2 known.element-i0-3.value known.element-pal-3.value known.element-i0-3.is known.element-pal-3.is (known.bc4_unpack8_opt-i0.ensures.value 2 omega).0 (grind only ((known.bc4_unpack8_opt-i0.ensures.value 2 omega).1, mod_lo 2 omega))))
+            (grind only (known.from_array-out0.ensures.value, dec_lane known.bc4_unpack8_opt-i0.result 3 3 known.element-i0-4.value known.element-pal-4.value known.element-i0-4.is known.element-pal-4.is (known.bc4_unpack8_opt-i0.ensures.value 3 omega).0 (grind only ((known.bc4_unpack8_opt-i0.ensures.value 3 omega).1, mod_lo 3 omega))))
+            (grind only (known.from_array-out0.ensures.value, dec_lane known.bc4_unpack8_opt-i0.result 4 4 known.element-i0-5.value known.element-pal-5.value known.element-i0-5.is known.element-pal-5.is (known.bc4_unpack8_opt-i0.ensures.value 4 omega).0 (grind only ((known.bc4_unpack8_opt-i0.ensures.value 4 omega).1, mod_lo 4 omega))))
+            (grind only (known.from_array-out0.ensures.value, dec_lane known.bc4_unpack8_opt-i0.result 5 5 known.element-i0-6.value known.element-pal-6.value known.element-i0-6.is known.element-pal-6.is (known.bc4_unpack8_opt-i0.ensures.value 5 omega).0 (grind only ((known.bc4_unpack8_opt-i0.ensures.value 5 omega).1, mod_lo 5 omega))))
+            (grind only (known.from_array-out0.ensures.value, dec_lane known.bc4_unpack8_opt-i0.result 6 6 known.element-i0-7.value known.element-pal-7.value known.element-i0-7.is known.element-pal-7.is (known.bc4_unpack8_opt-i0.ensures.value 6 omega).0 (grind only ((known.bc4_unpack8_opt-i0.ensures.value 6 omega).1, mod_lo 6 omega))))
+            (grind only (known.from_array-out0.ensures.value, dec_lane known.bc4_unpack8_opt-i0.result 7 7 known.element-i0-8.value known.element-pal-8.value known.element-i0-8.is known.element-pal-8.is (known.bc4_unpack8_opt-i0.ensures.value 7 omega).0 (grind only ((known.bc4_unpack8_opt-i0.ensures.value 7 omega).1, mod_lo 7 omega)))) in
+    let out1_at : (l : ℕ) → l < 8 → get_or known.from_array-out1.result l 0 ≡ bc4_decode_pixel_spec known.args.blk (8 + l) =
+        fin8_cases
+            (grind only (known.from_array-out1.ensures.value, dec_lane known.bc4_unpack8_opt-i1.result 0 8  known.element-i1.value   known.element-pal-9.value  known.element-i1.is   known.element-pal-9.is  (known.bc4_unpack8_opt-i1.ensures.value 0 omega).0 (grind only ((known.bc4_unpack8_opt-i1.ensures.value 0 omega).1, mod_hi 0 omega))))
+            (grind only (known.from_array-out1.ensures.value, dec_lane known.bc4_unpack8_opt-i1.result 1 9  known.element-i1-2.value known.element-pal-10.value known.element-i1-2.is known.element-pal-10.is (known.bc4_unpack8_opt-i1.ensures.value 1 omega).0 (grind only ((known.bc4_unpack8_opt-i1.ensures.value 1 omega).1, mod_hi 1 omega))))
+            (grind only (known.from_array-out1.ensures.value, dec_lane known.bc4_unpack8_opt-i1.result 2 10 known.element-i1-3.value known.element-pal-11.value known.element-i1-3.is known.element-pal-11.is (known.bc4_unpack8_opt-i1.ensures.value 2 omega).0 (grind only ((known.bc4_unpack8_opt-i1.ensures.value 2 omega).1, mod_hi 2 omega))))
+            (grind only (known.from_array-out1.ensures.value, dec_lane known.bc4_unpack8_opt-i1.result 3 11 known.element-i1-4.value known.element-pal-12.value known.element-i1-4.is known.element-pal-12.is (known.bc4_unpack8_opt-i1.ensures.value 3 omega).0 (grind only ((known.bc4_unpack8_opt-i1.ensures.value 3 omega).1, mod_hi 3 omega))))
+            (grind only (known.from_array-out1.ensures.value, dec_lane known.bc4_unpack8_opt-i1.result 4 12 known.element-i1-5.value known.element-pal-13.value known.element-i1-5.is known.element-pal-13.is (known.bc4_unpack8_opt-i1.ensures.value 4 omega).0 (grind only ((known.bc4_unpack8_opt-i1.ensures.value 4 omega).1, mod_hi 4 omega))))
+            (grind only (known.from_array-out1.ensures.value, dec_lane known.bc4_unpack8_opt-i1.result 5 13 known.element-i1-6.value known.element-pal-14.value known.element-i1-6.is known.element-pal-14.is (known.bc4_unpack8_opt-i1.ensures.value 5 omega).0 (grind only ((known.bc4_unpack8_opt-i1.ensures.value 5 omega).1, mod_hi 5 omega))))
+            (grind only (known.from_array-out1.ensures.value, dec_lane known.bc4_unpack8_opt-i1.result 6 14 known.element-i1-7.value known.element-pal-15.value known.element-i1-7.is known.element-pal-15.is (known.bc4_unpack8_opt-i1.ensures.value 6 omega).0 (grind only ((known.bc4_unpack8_opt-i1.ensures.value 6 omega).1, mod_hi 6 omega))))
+            (grind only (known.from_array-out1.ensures.value, dec_lane known.bc4_unpack8_opt-i1.result 7 15 known.element-i1-8.value known.element-pal-16.value known.element-i1-8.is known.element-pal-16.is (known.bc4_unpack8_opt-i1.ensures.value 7 omega).0 (grind only ((known.bc4_unpack8_opt-i1.ensures.value 7 omega).1, mod_hi 7 omega)))) in
+    let d8 : drop 8 (take 8 (drop known.args.dst_off known.args.dst.old)) ≡ [] =
+        let z : length (drop 8 (take 8 (drop known.args.dst_off known.args.dst.old))) ≡ 0 =
+            grind only (lengths, known.requires) in
+        elim (drop 8 (take 8 (drop known.args.dst_off known.args.dst.old))) as (λ xs. length xs ≡ 0 → xs ≡ [])
+            [ [] ↦ λ _. refl
+            | _ ∷ _ ↦ λ h. absurd omega
+            ] z in
+    let dd1 : drop 8 (drop known.args.dst_off known.args.dst.old) ≡ drop (known.args.dst_off + 8) known.args.dst.old =
+        drop-drop 8 known.args.dst_off known.args.dst.old in
+    let dd2 : drop 8 (drop (known.args.dst_off + 8) known.args.dst.old) ≡ drop (known.args.dst_off + 16) known.args.dst.old =
+        drop-drop 8 (known.args.dst_off + 8) known.args.dst.old ∙ ap (λ n. drop n known.args.dst.old) omega in
+    let dst_eq : known.args.dst.new
+                 ≡ take known.args.dst_off known.args.dst.old
+                   ++ (known.from_array-out0.result ++ (known.from_array-out1.result ++ drop (known.args.dst_off + 16) known.args.dst.old)) =
+        grind only (known.end-dst, known.split_at_mut-tail.ensures.writes_back, known.end-value-field-0,
+            known.split_at_mut-tail.ensures.front, known.split_at_mut-tail.ensures.rest,
+            known.end-tail, known.split_at_mut-h0.ensures.writes_back,
+            known.end-h0, known.end-h1, known.split_at_mut-h0.ensures.front, known.split_at_mut-h0.ensures.rest,
+            known.copy_to_slice.ensures.value, known.copy_to_slice-2.ensures.value,
+            d8, append-nil known.from_array-out0.result, dd1, dd2) in
+    ( grind only (lengths, dst_eq, known.requires, known.from_array-out0.range-length, known.from_array-out1.range-length)
+    , λ k hk. grind only (elements, lengths, dst_eq, hk, known.requires, known.from_array-out0.range-length, known.from_array-out1.range-length)
+    , λ k hk.
+        let s1 : get_or known.args.dst.new k 0
+                 ≡ get_or (known.from_array-out0.result ++ (known.from_array-out1.result ++ drop (known.args.dst_off + 16) known.args.dst.old)) (k - known.args.dst_off) 0 =
+            grind only (elements, lengths, dst_eq, hk, known.requires) in
+        let s2 : get_or (known.from_array-out0.result ++ (known.from_array-out1.result ++ drop (known.args.dst_off + 16) known.args.dst.old)) (k - known.args.dst_off) 0
+                 ≡ get_or (known.from_array-out1.result ++ drop (known.args.dst_off + 16) known.args.dst.old) (k - known.args.dst_off - 8) 0 =
+            grind only (elements, lengths, hk, known.from_array-out0.range-length) in
+        let s3 : get_or (known.from_array-out1.result ++ drop (known.args.dst_off + 16) known.args.dst.old) (k - known.args.dst_off - 8) 0
+                 ≡ get_or (drop (known.args.dst_off + 16) known.args.dst.old) (k - known.args.dst_off - 16) 0 =
+            grind only (elements, lengths, hk, known.from_array-out1.range-length) in
+        let s4 : get_or (drop (known.args.dst_off + 16) known.args.dst.old) (k - known.args.dst_off - 16) 0
+                 ≡ get_or known.args.dst.old k 0 =
+            grind only (elements, lengths, hk) in
+        s1 ∙ s2 ∙ s3 ∙ s4
+    , λ i hi.
+        let cases : (i < 8) ⊎ (8 ≤ i) = omega in
+        elim cases
+            [ inl lt ↦ grind only (elements, lengths, dst_eq, out0_at i lt, lt, known.requires, known.from_array-out0.range-length, known.from_array-out1.range-length)
+            | inr ge ↦ grind only (elements, lengths, dst_eq, out1_at (i - 8) omega, ge, hi, known.requires, known.from_array-out0.range-length, known.from_array-out1.range-length)
+            ]
+    )
+
+-- ============================================================================
+-- 5. ETC1 RGB decoder opt proofs
+-- ============================================================================
+
+pub etc_build_subblock_palette_opt-returns {𝓁} : etc_build_subblock_palette_opt-returns-goal {𝓁}
+etc_build_subblock_palette_opt-returns known =
+    let sat_add_at : (i : ℕ) → i < 16
+        → get_or known.saturating_add.result i 0
+          ≡ min (get_or known.from_array-base_v.result i 0 + get_or known.from_array-add_v.result i 0) 255 =
+        λ i hi. u_bin_lane (λ a b. min (a + b) 255) known.from_array-base_v.result known.from_array-add_v.result known.saturating_add.result i known.saturating_add.ensures.value omega omega in
+    let sat_sub_at : (i : ℕ) → i < 16
+        → get_or known.to_array-p.result i 0
+          ≡ get_or known.saturating_add.result i 0 - get_or known.from_array-sub_v.result i 0 =
+        λ i hi.
+            let s = u_bin_lane (λ a b. a - b) known.saturating_add.result known.from_array-sub_v.result known.saturating_sub.result i known.saturating_sub.ensures.value omega omega in
+            grind only (known.to_array-p.ensures.value, s) in
+    let p_at : (i : ℕ) → i < 16
+        → get_or known.to_array-p.result i 0
+          ≡ min (get_or known.from_array-base_v.result i 0 + get_or known.from_array-add_v.result i 0) 255 - get_or known.from_array-sub_v.result i 0 =
+        λ i hi. sat_sub_at i hi ∙ ap (λ v. v - get_or known.from_array-sub_v.result i 0) (sat_add_at i hi) in
+    let c0_eq : known.c0.result ≡ etc_color_spec known.args.br known.args.bg known.args.bb known.args.tbl 0 =
+        grind only (with_elements, with_powers, known.ranges.br, known.ranges.bg, known.ranges.bb,
+            p_at 0 omega, p_at 1 omega, p_at 2 omega, p_at 3 omega,
+            known.element-p.is, known.element-p-2.is, known.element-p-3.is, known.element-p-4.is,
+            known.from_array-base_v.ensures.value, known.from_array-add_v.ensures.value, known.from_array-sub_v.ensures.value,
+            known.etc_mod0_scalar-m0.ensures.value, known.c0.is) in
+    let c1_eq : known.c1.result ≡ etc_color_spec known.args.br known.args.bg known.args.bb known.args.tbl 1 =
+        grind only (with_elements, with_powers, known.ranges.br, known.ranges.bg, known.ranges.bb,
+            p_at 4 omega, p_at 5 omega, p_at 6 omega, p_at 7 omega,
+            known.element-p-5.is, known.element-p-6.is, known.element-p-7.is, known.element-p-8.is,
+            known.from_array-base_v.ensures.value, known.from_array-add_v.ensures.value, known.from_array-sub_v.ensures.value,
+            known.etc_mod1_scalar-m1.ensures.value, known.c1.is) in
+    let c2_eq : known.c2.result ≡ etc_color_spec known.args.br known.args.bg known.args.bb known.args.tbl 2 =
+        grind only (with_elements, with_powers, known.ranges.br, known.ranges.bg, known.ranges.bb,
+            p_at 8 omega, p_at 9 omega, p_at 10 omega, p_at 11 omega,
+            known.element-p-9.is, known.element-p-10.is, known.element-p-11.is, known.element-p-12.is,
+            known.from_array-base_v.ensures.value, known.from_array-add_v.ensures.value, known.from_array-sub_v.ensures.value,
+            known.etc_mod0_scalar-m0.ensures.value, known.c2.is) in
+    let c3_eq : known.c3.result ≡ etc_color_spec known.args.br known.args.bg known.args.bb known.args.tbl 3 =
+        grind only (with_elements, with_powers, known.ranges.br, known.ranges.bg, known.ranges.bb,
+            p_at 12 omega, p_at 13 omega, p_at 14 omega, p_at 15 omega,
+            known.element-p-13.is, known.element-p-14.is, known.element-p-15.is, known.element-p-16.is,
+            known.from_array-base_v.ensures.value, known.from_array-add_v.ensures.value, known.from_array-sub_v.ensures.value,
+            known.etc_mod1_scalar-m1.ensures.value, known.c3.is) in
+    fin4_cases c0_eq c1_eq c2_eq c3_eq
+
+pub etc_rgb_decode_block_opt-rows-preserved {𝓁} : etc_rgb_decode_block_opt-rows-preserved-goal {𝓁}
+etc_rgb_decode_block_opt-rows-preserved known =
+    let s0_eq : known.s0.result ≡ ((known.args.b1 / (2 ^ known.rows.j)) % 2) + ((known.args.b2 / (2 ^ known.rows.j)) % 2) * 2 =
+        grind (with_powers, bit_and_two_pow_sub_one 1 (known.args.b1 / (2 ^ known.rows.j)), bit_and_two_pow_sub_one 1 (known.args.b2 / (2 ^ known.rows.j)), known.b1u.is, known.b2u.is, known.s0.is) in
+    let s1_eq : known.s1.result ≡ ((known.args.b1 / (2 ^ (4 + known.rows.j))) % 2) + ((known.args.b2 / (2 ^ (4 + known.rows.j))) % 2) * 2 =
+        grind (with_powers, bit_and_two_pow_sub_one 1 (known.args.b1 / (2 ^ (4 + known.rows.j))), bit_and_two_pow_sub_one 1 (known.args.b2 / (2 ^ (4 + known.rows.j))), known.b1u.is, known.b2u.is, known.s1.is) in
+    let s2_eq : known.s2.result ≡ ((known.args.b1 / (2 ^ (8 + known.rows.j))) % 2) + ((known.args.b2 / (2 ^ (8 + known.rows.j))) % 2) * 2 =
+        grind (with_powers, bit_and_two_pow_sub_one 1 (known.args.b1 / (2 ^ (8 + known.rows.j))), bit_and_two_pow_sub_one 1 (known.args.b2 / (2 ^ (8 + known.rows.j))), known.b1u.is, known.b2u.is, known.s2.is) in
+    let s3_eq : known.s3.result ≡ ((known.args.b1 / (2 ^ (12 + known.rows.j))) % 2) + ((known.args.b2 / (2 ^ (12 + known.rows.j))) % 2) * 2 =
+        grind (with_powers, bit_and_two_pow_sub_one 1 (known.args.b1 / (2 ^ (12 + known.rows.j))), bit_and_two_pow_sub_one 1 (known.args.b2 / (2 ^ (12 + known.rows.j))), known.b1u.is, known.b2u.is, known.s3.is) in
+    let row_at : (i : ℕ) → i < 4
+        → get_or known.if-flip-eq0.row i 0
+          ≡ etc_decode_pixel_spec known.args.br0 known.args.bg0 known.args.bb0
+              known.args.br1 known.args.bg1 known.args.bb1
+              known.args.tcw0 known.args.tcw1 known.args.flip
+              known.args.b1 known.args.b2 i known.rows.j =
+        elim known.if-flip-eq0.branch
+            [ inl wf ↦
+                fin4_cases
+                    (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wf.from_array-row.ensures.value, wf.element-pal0.is, s0_eq, known.etc_build_subblock_palette_opt-pal0.ensures.value known.s0.result omega))
+                    (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wf.from_array-row.ensures.value, wf.element-pal0-2.is, s1_eq, known.etc_build_subblock_palette_opt-pal0.ensures.value known.s1.result omega))
+                    (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wf.from_array-row.ensures.value, wf.element-pal1.is, s2_eq, known.etc_build_subblock_palette_opt-pal1.ensures.value known.s2.result omega))
+                    (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wf.from_array-row.ensures.value, wf.element-pal1-2.is, s3_eq, known.etc_build_subblock_palette_opt-pal1.ensures.value known.s3.result omega))
+            | inr wf ↦
+                elim wf.if-j-lt2.branch
+                    [ inl wj ↦
+                        fin4_cases
+                            (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wj.if-j-lt2.is, wj.row-is, wj.from_array-row-then-j-lt2.ensures.value, wj.element-pal0.is, s0_eq, known.etc_build_subblock_palette_opt-pal0.ensures.value known.s0.result omega))
+                            (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wj.if-j-lt2.is, wj.row-is, wj.from_array-row-then-j-lt2.ensures.value, wj.element-pal0-2.is, s1_eq, known.etc_build_subblock_palette_opt-pal0.ensures.value known.s1.result omega))
+                            (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wj.if-j-lt2.is, wj.row-is, wj.from_array-row-then-j-lt2.ensures.value, wj.element-pal0-3.is, s2_eq, known.etc_build_subblock_palette_opt-pal0.ensures.value known.s2.result omega))
+                            (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wj.if-j-lt2.is, wj.row-is, wj.from_array-row-then-j-lt2.ensures.value, wj.element-pal0-4.is, s3_eq, known.etc_build_subblock_palette_opt-pal0.ensures.value known.s3.result omega))
+                    | inr wj ↦
+                        fin4_cases
+                            (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wj.if-j-lt2.is, wj.row-is, wj.from_array-row-else-j-lt2.ensures.value, wj.element-pal1.is, s0_eq, known.etc_build_subblock_palette_opt-pal1.ensures.value known.s0.result omega))
+                            (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wj.if-j-lt2.is, wj.row-is, wj.from_array-row-else-j-lt2.ensures.value, wj.element-pal1-2.is, s1_eq, known.etc_build_subblock_palette_opt-pal1.ensures.value known.s1.result omega))
+                            (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wj.if-j-lt2.is, wj.row-is, wj.from_array-row-else-j-lt2.ensures.value, wj.element-pal1-3.is, s2_eq, known.etc_build_subblock_palette_opt-pal1.ensures.value known.s2.result omega))
+                            (grind (with_elements, wf.if-flip-eq0.is, wf.row-is, wj.if-j-lt2.is, wj.row-is, wj.from_array-row-else-j-lt2.ensures.value, wj.element-pal1-4.is, s3_eq, known.etc_build_subblock_palette_opt-pal1.ensures.value known.s3.result omega))
+                    ]
+            ] in
+    let dst_eq : known.borrow-split_at_mut.new
+                 ≡ take (known.args.dst_off + known.rows.j * 4) known.rows.dst
+                   ++ (known.if-flip-eq0.row ++ drop 4 (drop (known.args.dst_off + known.rows.j * 4) known.rows.dst)) =
+        grind only (known.split_at_mut.ensures.writes_back, known.end-value.0, known.end-value.1.0,
+            known.split_at_mut.ensures.front, known.split_at_mut.ensures.rest, known.copy_to_slice.ensures.value) in
+    ( omega
+    , grind (lengths, dst_eq, known.rows.invariant.1)
+    , λ k hk. grind (elements, lengths, dst_eq, known.rows.invariant.2 k hk, hk)
+    , λ k hk. grind (elements, lengths, dst_eq, known.rows.invariant.3 k hk, hk)
+    , λ i r hi hr.
+        let cases : (r < known.rows.j) ⊎ (r ≡ known.rows.j) = omega in
+        elim cases
+            [ inl lt ↦ grind (elements, lengths, dst_eq, known.rows.invariant.4 i r hi lt, hi, lt)
+            | inr eq ↦ grind (elements, lengths, dst_eq, eq, row_at i hi, hi)
+            ]
+    )
+
+pub etc1_decode_raw_block_opt-returns {𝓁} : etc1_decode_raw_block_opt-returns-goal {𝓁}
+etc1_decode_raw_block_opt-returns known =
+    let m32 = bit_and_two_pow_sub_one 32 known.args.raw in
+    let m16a = bit_and_two_pow_sub_one 16 known.bswap32_scalar-w1.result in
+    let m16b = bit_and_two_pow_sub_one 16 (known.bswap32_scalar-w1.result / 65536) in
+    let m3a = bit_and_two_pow_sub_one 3 (known.bswap32_scalar-w0.result / 32) in
+    let m3b = bit_and_two_pow_sub_one 3 (known.bswap32_scalar-w0.result / 4) in
+    let m1a = bit_and_two_pow_sub_one 1 known.bswap32_scalar-w0.result in
+    let m1b = bit_and_two_pow_sub_one 1 (known.bswap32_scalar-w0.result / 2) in
+    elim known.if-w0-eq0.branch
+        [ inl w ↦
+            let a0 = bit_and_two_pow_sub_one 4 (known.bswap32_scalar-w0.result / 268435456) in
+            let a1 = bit_and_two_pow_sub_one 4 (known.bswap32_scalar-w0.result / 1048576) in
+            let a2 = bit_and_two_pow_sub_one 4 (known.bswap32_scalar-w0.result / 4096) in
+            let a3 = bit_and_two_pow_sub_one 4 (known.bswap32_scalar-w0.result / 16777216) in
+            let a4 = bit_and_two_pow_sub_one 4 (known.bswap32_scalar-w0.result / 65536) in
+            let a5 = bit_and_two_pow_sub_one 4 (known.bswap32_scalar-w0.result / 256) in
+            grind (with_powers, m32, m16a, m16b, m3a, m3b, m1a, m1b, a0, a1, a2, a3, a4, a5, w)
+        | inr w ↦
+            let b0 = bit_and_two_pow_sub_one 5 (known.bswap32_scalar-w0.result / 134217728) in
+            let b1 = bit_and_two_pow_sub_one 5 (known.bswap32_scalar-w0.result / 524288) in
+            let b2 = bit_and_two_pow_sub_one 5 (known.bswap32_scalar-w0.result / 2048) in
+            let d0 = bit_and_two_pow_sub_one 3 (known.bswap32_scalar-w0.result / 16777216) in
+            let d1 = bit_and_two_pow_sub_one 3 (known.bswap32_scalar-w0.result / 65536) in
+            let d2 = bit_and_two_pow_sub_one 3 (known.bswap32_scalar-w0.result / 256) in
+            grind (with_powers, m32, m16a, m16b, m3a, m3b, m1a, m1b, b0, b1, b2, d0, d1, d2, w)
+        ]
+
+pub etc_rgb_decode_blocks_opt-blocks-preserved {𝓁} : etc_rgb_decode_blocks_opt-blocks-preserved-goal {𝓁}
+etc_rgb_decode_blocks_opt-blocks-preserved known =
+    let sb : known.element-src.value ≡ get_or known.args.src.now known.blocks.b 0 =
+        grind (with_elements, known.element-src.is) in
+    ( omega
+    , grind (known.etc1_decode_raw_block_opt.ensures.value.0, known.blocks.invariant.1)
+    , λ bk i j hbk hi hj.
+        let cases : (bk < known.blocks.b) ⊎ (bk ≡ known.blocks.b) = omega in
+        elim cases
+            [ inl lt ↦
+                let eq1 = known.etc1_decode_raw_block_opt.ensures.value.1 (16 * bk + j * 4 + i) omega in
+                let eq2 = known.blocks.invariant.2 bk i j lt hi hj in
+                eq1 ∙ eq2
+            | inr eq ↦
+                let eq1 = known.etc1_decode_raw_block_opt.ensures.value.3 i j hi hj in
+                grind only (eq, sb, eq1)
+            ]
+    )

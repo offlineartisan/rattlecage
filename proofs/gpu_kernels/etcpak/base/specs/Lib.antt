@@ -1,0 +1,243 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+-- Specifications for wolfpld/etcpak proved Regime A kernels (BC4/BC1 encode, BC4/ETC1 decode).
+-- Re-exports shared primitives from `@rattle_dsp_proofs//dsp_core` without duplication.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    leb, length, ltb, max, min, not, refl, take, true, ℕ, ⊤, ◌%◌, ◌&&◌, ◌*◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌≡◌, ◌≤◌, ◌≥◌
+pub from Rattle.dsp_core.specs.BitPack use
+    dxtc_idx_lut_spec, px_b, px_g, px_r, px_to565_spec, to565_spec
+pub from Rattle.dsp_core.specs.BlockQuant use div_table_alpha_spec, div_table_rgb_spec
+from native.List use get_or
+
+-- ============================================================================
+-- 1. BC4 / BC5 / BC3-Alpha Single-Channel Block Encoder Spec (Regime A, exact ℕ)
+-- ============================================================================
+
+abbrev pub alpha_lut_spec : ℕ → ℕ
+alpha_lut_spec zero = 1
+alpha_lut_spec (suc zero) = 7
+alpha_lut_spec (suc (suc zero)) = 6
+alpha_lut_spec (suc (suc (suc zero))) = 5
+alpha_lut_spec (suc (suc (suc (suc zero)))) = 4
+alpha_lut_spec (suc (suc (suc (suc (suc zero))))) = 3
+alpha_lut_spec (suc (suc (suc (suc (suc (suc zero)))))) = 2
+alpha_lut_spec _ = 0
+
+abbrev pub min_prefix : List ℕ → ℕ → ℕ → ℕ
+min_prefix src base zero = get_or src base 0
+min_prefix src base (suc k) = min (min_prefix src base k) (get_or src (base + suc k) 0)
+
+abbrev pub max_prefix : List ℕ → ℕ → ℕ → ℕ
+max_prefix src base zero = get_or src base 0
+max_prefix src base (suc k) = max (max_prefix src base k) (get_or src (base + suc k) 0)
+
+abbrev pub bc4_idx_at : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+bc4_idx_at src base lo rv i = alpha_lut_spec (((get_or src (base + i) 0 - lo) * rv) / 65536)
+
+abbrev pub bc4_pack_prefix : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+bc4_pack_prefix _ _ _ _ zero = 0
+bc4_pack_prefix src base lo rv (suc k) =
+    bc4_pack_prefix src base lo rv k + bc4_idx_at src base lo rv k * (2 ^ (3 * k))
+
+abbrev pub bc4_encode_block_spec : List ℕ → ℕ → ℕ
+bc4_encode_block_spec src base =
+    cond (eqb (min_prefix src base 15) (max_prefix src base 15))
+        (min_prefix src base 15)
+        (max_prefix src base 15
+            + min_prefix src base 15 * 256
+            + bc4_pack_prefix src base (min_prefix src base 15)
+                (div_table_alpha_spec (max_prefix src base 15 - min_prefix src base 15)) 16 * 65536)
+
+-- ============================================================================
+-- 2. BC1 / BC3-RGB Color Block Encoder Spec (Regime A, exact ℕ)
+-- ============================================================================
+-- (`px_r`, `px_g`, `px_b`, `to565_spec`, `px_to565_spec`, `div_table_rgb_spec`,
+--  `dxtc_idx_lut_spec` are re-exported from `Rattle.dsp_core.specs` above.)
+
+abbrev pub bc1_solid_prefix : List ℕ → ℕ → ℕ → Bool
+bc1_solid_prefix _ _ zero = true
+bc1_solid_prefix src base (suc k) =
+    bc1_solid_prefix src base k
+    && eqb (px_to565_spec (get_or src (base + suc k) 0)) (px_to565_spec (get_or src base 0))
+
+abbrev pub min_ch_prefix : (ℕ → ℕ) → List ℕ → ℕ → ℕ → ℕ
+min_ch_prefix ch src base zero = ch (get_or src base 0)
+min_ch_prefix ch src base (suc k) =
+    min (min_ch_prefix ch src base k) (ch (get_or src (base + suc k) 0))
+
+abbrev pub max_ch_prefix : (ℕ → ℕ) → List ℕ → ℕ → ℕ → ℕ
+max_ch_prefix ch src base zero = ch (get_or src base 0)
+max_ch_prefix ch src base (suc k) =
+    max (max_ch_prefix ch src base k) (ch (get_or src (base + suc k) 0))
+
+abbrev pub bc1_q_at : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+bc1_q_at src base rmin gmin bmin rv i =
+    (((px_r (get_or src (base + i) 0) - rmin)
+      + (px_g (get_or src (base + i) 0) - gmin)
+      + (px_b (get_or src (base + i) 0) - bmin)) * rv) / 65536
+
+abbrev pub bc1_pack_mapped_prefix : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+bc1_pack_mapped_prefix _ _ _ _ _ _ zero = 0
+bc1_pack_mapped_prefix src base rmin gmin bmin rv (suc k) =
+    bc1_pack_mapped_prefix src base rmin gmin bmin rv k
+    + dxtc_idx_lut_spec (bc1_q_at src base rmin gmin bmin rv k) * (2 ^ (2 * k))
+
+abbrev pub bc1_pack_raw_prefix : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+bc1_pack_raw_prefix _ _ _ _ _ _ zero = 0
+bc1_pack_raw_prefix src base rmin gmin bmin rv (suc k) =
+    bc1_pack_raw_prefix src base rmin gmin bmin rv k
+    + bc1_q_at src base rmin gmin bmin rv k * (2 ^ (2 * k))
+
+abbrev pub bc1_encode_nonsolid_spec : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+bc1_encode_nonsolid_spec src base rmin rmax gmin gmax bmin bmax =
+    to565_spec (rmax - (rmax - rmin) / 16) (gmax - (gmax - gmin) / 16) (bmax - (bmax - bmin) / 16)
+    + to565_spec (rmin + (rmax - rmin) / 16) (gmin + (gmax - gmin) / 16) (bmin + (bmax - bmin) / 16) * 65536
+    + bc1_pack_mapped_prefix src base rmin gmin bmin
+        (div_table_rgb_spec ((rmax - rmin) + (gmax - gmin) + (bmax - bmin))) 16 * 4294967296
+
+abbrev pub bc1_encode_block_spec : List ℕ → ℕ → ℕ
+bc1_encode_block_spec src base =
+    cond (bc1_solid_prefix src base 15)
+        (px_to565_spec (get_or src base 0) * 65536 + 1431655765 * 4294967296)
+        (bc1_encode_nonsolid_spec src base
+            (min_ch_prefix px_r src base 15) (max_ch_prefix px_r src base 15)
+            (min_ch_prefix px_g src base 15) (max_ch_prefix px_g src base 15)
+            (min_ch_prefix px_b src base 15) (max_ch_prefix px_b src base 15))
+
+-- ============================================================================
+-- 3. BC4 / BC3-Alpha Block Decoder Spec (Regime A, exact ℕ)
+-- ============================================================================
+
+abbrev pub bc4_pal_gt : ℕ → ℕ → ℕ → ℕ
+bc4_pal_gt a0 a1 zero = a0
+bc4_pal_gt a0 a1 (suc zero) = a1
+bc4_pal_gt a0 a1 (suc (suc zero)) = (6 * a0 + a1) / 7
+bc4_pal_gt a0 a1 (suc (suc (suc zero))) = (5 * a0 + 2 * a1) / 7
+bc4_pal_gt a0 a1 (suc (suc (suc (suc zero)))) = (4 * a0 + 3 * a1) / 7
+bc4_pal_gt a0 a1 (suc (suc (suc (suc (suc zero))))) = (3 * a0 + 4 * a1) / 7
+bc4_pal_gt a0 a1 (suc (suc (suc (suc (suc (suc zero)))))) = (2 * a0 + 5 * a1) / 7
+bc4_pal_gt a0 a1 _ = (a0 + 6 * a1) / 7
+
+abbrev pub bc4_pal_le : ℕ → ℕ → ℕ → ℕ
+bc4_pal_le a0 a1 zero = a0
+bc4_pal_le a0 a1 (suc zero) = a1
+bc4_pal_le a0 a1 (suc (suc zero)) = (4 * a0 + a1) / 5
+bc4_pal_le a0 a1 (suc (suc (suc zero))) = (3 * a0 + 2 * a1) / 5
+bc4_pal_le a0 a1 (suc (suc (suc (suc zero)))) = (2 * a0 + 3 * a1) / 5
+bc4_pal_le a0 a1 (suc (suc (suc (suc (suc zero))))) = (a0 + 4 * a1) / 5
+bc4_pal_le _ _ (suc (suc (suc (suc (suc (suc zero)))))) = 0
+bc4_pal_le _ _ _ = 255
+
+abbrev pub bc4_palette_spec : ℕ → ℕ → ℕ → ℕ
+bc4_palette_spec a0 a1 idx = cond (ltb a1 a0) (bc4_pal_gt a0 a1 idx) (bc4_pal_le a0 a1 idx)
+
+abbrev pub bc4_decode_pixel_spec : ℕ → ℕ → ℕ
+bc4_decode_pixel_spec blk i =
+    4278190080 + bc4_palette_spec (blk % 256) ((blk / 256) % 256) ((blk / (2 ^ (16 + 3 * i))) % 8)
+
+-- ============================================================================
+-- 4. ETC1 Individual/Differential RGB Block Decoder Spec (Regime A, exact ℕ)
+-- ============================================================================
+
+abbrev pub etc_mod0 : ℕ → ℕ
+etc_mod0 zero = 2
+etc_mod0 (suc zero) = 5
+etc_mod0 (suc (suc zero)) = 9
+etc_mod0 (suc (suc (suc zero))) = 13
+etc_mod0 (suc (suc (suc (suc zero)))) = 18
+etc_mod0 (suc (suc (suc (suc (suc zero))))) = 24
+etc_mod0 (suc (suc (suc (suc (suc (suc zero)))))) = 33
+etc_mod0 _ = 47
+
+abbrev pub etc_mod1 : ℕ → ℕ
+etc_mod1 zero = 8
+etc_mod1 (suc zero) = 17
+etc_mod1 (suc (suc zero)) = 29
+etc_mod1 (suc (suc (suc zero))) = 42
+etc_mod1 (suc (suc (suc (suc zero)))) = 60
+etc_mod1 (suc (suc (suc (suc (suc zero))))) = 80
+etc_mod1 (suc (suc (suc (suc (suc (suc zero)))))) = 106
+etc_mod1 _ = 183
+
+-- Apply ETC1 modifier selector (0: +m0, 1: +m1, 2: -m0, 3: -m1) with clamping to [0, 255].
+-- Uses native ℕ subtraction (which saturates at 0) and min (_, 255).
+abbrev pub etc_apply_ch : ℕ → ℕ → ℕ → ℕ
+etc_apply_ch base tbl zero = min (base + etc_mod0 tbl) 255
+etc_apply_ch base tbl (suc zero) = min (base + etc_mod1 tbl) 255
+etc_apply_ch base tbl (suc (suc zero)) = base - etc_mod0 tbl
+etc_apply_ch base tbl _ = base - etc_mod1 tbl
+
+abbrev pub etc_color_spec : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+etc_color_spec br bg bb tbl sel =
+    etc_apply_ch br tbl sel
+    + etc_apply_ch bg tbl sel * 256
+    + etc_apply_ch bb tbl sel * 65536
+    + 4278190080
+
+-- Row-major pixel (j = row 0..3, i = col 0..3) in an ETC1 block given subblock bases,
+-- table indices, flip bit (0 = vertical 2x4, 1 = horizontal 4x2), and 16-bit LSB/MSB planes.
+abbrev pub etc_pixel_sel : ℕ → ℕ → ℕ → ℕ → ℕ
+etc_pixel_sel b1 b2 i j =
+    ((b1 / (2 ^ (i * 4 + j))) % 2) + ((b2 / (2 ^ (i * 4 + j))) % 2) * 2
+
+abbrev pub etc_subblock_idx : ℕ → ℕ → ℕ → ℕ
+etc_subblock_idx flip i j = cond (eqb flip 0) (i / 2) (j / 2)
+
+abbrev pub etc_decode_pixel_spec :
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+etc_decode_pixel_spec br0 bg0 bb0 br1 bg1 bb1 tcw0 tcw1 flip b1 b2 i j =
+    cond (eqb (etc_subblock_idx flip i j) 0)
+        (etc_color_spec br0 bg0 bb0 tcw0 (etc_pixel_sel b1 b2 i j))
+        (etc_color_spec br1 bg1 bb1 tcw1 (etc_pixel_sel b1 b2 i j))
+
+abbrev pub bswap32_spec : ℕ → ℕ
+bswap32_spec w =
+    (w % 256) * 16777216
+    + ((w / 256) % 256) * 65536
+    + ((w / 65536) % 256) * 256
+    + ((w / 16777216) % 256)
+
+abbrev pub diff5_spec : ℕ → ℕ → ℕ
+diff5_spec base d3 =
+    cond (ltb d3 4)
+        (min (base + d3) 31)
+        (base - (8 - d3))
+
+abbrev pub exp5_spec : ℕ → ℕ
+exp5_spec v = v * 8 + v / 4
+
+abbrev pub exp4_spec : ℕ → ℕ
+exp4_spec v = v * 17
+
+abbrev pub etc1_block_pixel_spec : ℕ → ℕ → ℕ → ℕ
+etc1_block_pixel_spec raw i j =
+    cond (eqb ((bswap32_spec (raw % 4294967296) / 2) % 2) 0)
+        (etc_decode_pixel_spec
+            (exp4_spec ((bswap32_spec (raw % 4294967296) / 268435456) % 16))
+            (exp4_spec ((bswap32_spec (raw % 4294967296) / 1048576) % 16))
+            (exp4_spec ((bswap32_spec (raw % 4294967296) / 4096) % 16))
+            (exp4_spec ((bswap32_spec (raw % 4294967296) / 16777216) % 16))
+            (exp4_spec ((bswap32_spec (raw % 4294967296) / 65536) % 16))
+            (exp4_spec ((bswap32_spec (raw % 4294967296) / 256) % 16))
+            ((bswap32_spec (raw % 4294967296) / 32) % 8)
+            ((bswap32_spec (raw % 4294967296) / 4) % 8)
+            (bswap32_spec (raw % 4294967296) % 2)
+            (bswap32_spec (raw / 4294967296) % 65536)
+            ((bswap32_spec (raw / 4294967296) / 65536) % 65536)
+            i j)
+        (etc_decode_pixel_spec
+            (exp5_spec ((bswap32_spec (raw % 4294967296) / 134217728) % 32))
+            (exp5_spec ((bswap32_spec (raw % 4294967296) / 524288) % 32))
+            (exp5_spec ((bswap32_spec (raw % 4294967296) / 2048) % 32))
+            (exp5_spec (diff5_spec ((bswap32_spec (raw % 4294967296) / 134217728) % 32) ((bswap32_spec (raw % 4294967296) / 16777216) % 8)))
+            (exp5_spec (diff5_spec ((bswap32_spec (raw % 4294967296) / 524288) % 32) ((bswap32_spec (raw % 4294967296) / 65536) % 8)))
+            (exp5_spec (diff5_spec ((bswap32_spec (raw % 4294967296) / 2048) % 32) ((bswap32_spec (raw % 4294967296) / 256) % 8)))
+            ((bswap32_spec (raw % 4294967296) / 32) % 8)
+            ((bswap32_spec (raw % 4294967296) / 4) % 8)
+            (bswap32_spec (raw % 4294967296) % 2)
+            (bswap32_spec (raw / 4294967296) % 65536)
+            ((bswap32_spec (raw / 4294967296) / 65536) % 65536)
+            i j)

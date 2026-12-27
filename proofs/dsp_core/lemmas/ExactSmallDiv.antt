@@ -1,0 +1,45 @@
+-- Cleanroom exact small-divisor reciprocal multiply-shift theorems (0 axioms).
+-- Proves exact equality of integer division by 3, 5, and 7 with 16-bit multiply-high,
+-- plus quantization range bounds for BC4/BC3-alpha and BC1/BC3-RGB reciprocal tables.
+-- Promoted from wolfpld/etcpak (`BSD-3-Clause`).
+
+pub from Rattle.dsp_core.specs.BlockQuant use div_table_alpha_spec, div_table_rgb_spec
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- Exact division by 3 for all x <= 765 (max 2*255 + 255 in BC1/BC3 color interpolation).
+-- Derivation: 3 * 21846 = 65538 = 2^16 + 2; for x = 3q + r (q <= 255, r <= 2),
+-- x * 21846 = 65536*q + (2q + 21846*r) and 2*255 + 2*21846 = 44202 < 65536.
+pub div3_mulhi_exact : (x : ℕ) → x ≤ 765 → x / 3 ≡ (x * 21846) / 65536
+div3_mulhi_exact x h = omega
+
+-- Exact division by 5 for all x <= 1275 (max 4*255 + 255 in BC4/BC3 5-step alpha interpolation).
+-- Derivation: 5 * 13108 = 65540 = 2^16 + 4; for x = 5q + r (q <= 255, r <= 4),
+-- x * 13108 = 65536*q + (4q + 13108*r) and 4*255 + 4*13108 = 53452 < 65536.
+pub div5_mulhi_exact : (x : ℕ) → x ≤ 1275 → x / 5 ≡ (x * 13108) / 65536
+div5_mulhi_exact x h = omega
+
+-- Exact division by 7 for all x <= 1785 (max 6*255 + 255 in BC4/BC3 7-step alpha interpolation).
+-- Derivation: 7 * 9363 = 65541 = 2^16 + 5; for x = 7q + r (q <= 255, r <= 6),
+-- x * 9363 = 65536*q + (5q + 9363*r) and 5*255 + 6*9363 = 57453 < 65536.
+pub div7_mulhi_exact : (x : ℕ) → x ≤ 1785 → x / 7 ≡ (x * 9363) / 65536
+div7_mulhi_exact x h = omega
+
+-- Upper bound on BC4/BC3-alpha quantization index:
+-- For r <= 255 and v <= r, (v * min(65535, 524288 / (r + 1))) / 65536 < 8.
+pub alpha_quant_lt8 :
+    (v r : ℕ) → r ≤ 255 → v ≤ r → (v * div_table_alpha_spec r) / 65536 < 8
+alpha_quant_lt8 v r h2 h3 =
+    let step : v * div_table_alpha_spec r < 524288 =
+        grind
+    in omega step
+
+-- Upper bound on BC1/BC3-RGB quantization index:
+-- For r <= 765 and c <= r, (c * min(65535, 262144 / (r + 1))) / 65536 < 4.
+pub rgb_quant_lt4 :
+    (c r : ℕ) → r ≤ 765 → c ≤ r → (c * div_table_rgb_spec r) / 65536 < 4
+rgb_quant_lt4 c r h2 h3 =
+    let step : c * div_table_rgb_spec r < 262144 =
+        grind
+    in omega step

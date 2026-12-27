@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-3-Clause
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "etcpak_opt",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//dsp_core",
+        "//gpu_kernels/etcpak/base:etcpak_base",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "etcpak_opt_test",
+    size = "small",
+    crate = ":etcpak_opt",
+    proved = True,
+)

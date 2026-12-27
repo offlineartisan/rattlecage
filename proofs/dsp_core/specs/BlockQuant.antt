@@ -1,5 +1,7 @@
--- Cleanroom Regime A integer distance and finite-sum specifications over ℕ.
--- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`).
+-- Cleanroom Regime A integer distance, finite-sum, 6-bit affine lerp,
+-- and 16-bit reciprocal quantization table specifications over ℕ.
+-- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`),
+-- Remade-With-Rust/rusty_dds (`MIT`), and wolfpld/etcpak (`BSD-3-Clause`).
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from native.Bool use ltb
@@ -24,3 +26,11 @@ sum_upto f (suc n) = sum_upto f n + f n
 -- 6-bit rounded integer affine interpolation (BC7 / ASTC 64-weight lerp).
 abbrev pub lerp6_nat : (e0 e1 w : ℕ) → ℕ
 lerp6_nat e0 e1 w = (e0 * (64 - w) + e1 * w + 32) / 64
+
+-- 16-bit reciprocal table closed forms for 8-level BC4/BC3-alpha and 4-level BC1/BC3-RGB
+-- uniform interval quantization: min(65535, 2^19 / (r + 1)) and min(65535, 2^18 / (r + 1)).
+abbrev pub div_table_alpha_spec : ℕ → ℕ
+div_table_alpha_spec r = cond (ltb r 8) 65535 (524288 / (r + 1))
+
+abbrev pub div_table_rgb_spec : ℕ → ℕ
+div_table_rgb_spec r = cond (ltb r 4) 65535 (262144 / (r + 1))

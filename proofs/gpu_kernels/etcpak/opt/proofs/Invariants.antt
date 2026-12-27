@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], length, ℕ, ⊤, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+from Rattle.etcpak_opt.crate.given use
+    bc4_encode_blocks_opt-given,
+    bc1_encode_blocks_opt-given,
+    bc4_decode_blocks_opt-given,
+    etc_rgb_decode_block_opt-given,
+    etc_rgb_decode_blocks_opt-given
+from Rattle.etcpak_base.specs use
+    bc4_encode_block_spec, bc1_encode_block_spec,
+    bc4_decode_pixel_spec, etc_decode_pixel_spec, etc1_block_pixel_spec
+
+abbrev pub bc4_encode_blocks_opt {𝓁} : bc4_encode_blocks_opt-given {𝓁, _}
+bc4_encode_blocks_opt = record {
+    blocks = λ now.
+        (now.b ≤ now.nblocks)
+        × (length now.dst.old ≡ length now.args.dst.old)
+        × ((j : ℕ) → j < now.b → get_or now.dst.old j 0 ≡ bc4_encode_block_spec now.src.now (16 * j));
+    blocks-measure = λ now. now.nblocks - now.b;
+}
+
+abbrev pub bc1_encode_blocks_opt {𝓁} : bc1_encode_blocks_opt-given {𝓁, _}
+bc1_encode_blocks_opt = record {
+    blocks = λ now.
+        (now.b ≤ now.nblocks)
+        × (length now.dst.old ≡ length now.args.dst.old)
+        × ((j : ℕ) → j < now.b → get_or now.dst.old j 0 ≡ bc1_encode_block_spec now.src.now (16 * j));
+    blocks-measure = λ now. now.nblocks - now.b;
+}
+
+abbrev pub bc4_decode_blocks_opt {𝓁} : bc4_decode_blocks_opt-given {𝓁, _}
+bc4_decode_blocks_opt = record {
+    blocks = λ now.
+        (now.b ≤ now.nblocks)
+        × (length now.dst.old ≡ length now.args.dst.old)
+        × ((j : ℕ) → (i : ℕ) → j < now.b → i < 16
+            → get_or now.dst.old (16 * j + i) 0 ≡ bc4_decode_pixel_spec (get_or now.src.now j 0) i);
+    blocks-measure = λ now. now.nblocks - now.b;
+}
+
+abbrev pub etc_rgb_decode_block_opt {𝓁} : etc_rgb_decode_block_opt-given {𝓁, _}
+etc_rgb_decode_block_opt = record {
+    rows = λ now.
+        (now.j ≤ 4)
+        × (length now.dst.old ≡ length now.args.dst.old)
+        × ((k : ℕ) → k < now.dst_off → get_or now.dst.old k 0 ≡ get_or now.args.dst.old k 0)
+        × ((k : ℕ) → now.dst_off + 16 ≤ k → get_or now.dst.old k 0 ≡ get_or now.args.dst.old k 0)
+        × ((i : ℕ) → (r : ℕ) → i < 4 → r < now.j
+            → get_or now.dst.old (now.dst_off + r * 4 + i) 0
+              ≡ etc_decode_pixel_spec now.br0 now.bg0 now.bb0 now.br1 now.bg1 now.bb1
+                  now.tcw0 now.tcw1 now.flip now.b1 now.b2 i r);
+    rows-measure = λ now. 4 - now.j;
+}
+
+abbrev pub etc_rgb_decode_blocks_opt {𝓁} : etc_rgb_decode_blocks_opt-given {𝓁, _}
+etc_rgb_decode_blocks_opt = record {
+    blocks = λ now.
+        (now.b ≤ now.nblocks)
+        × (length now.dst.old ≡ length now.args.dst.old)
+        × ((bk : ℕ) → (i : ℕ) → (j : ℕ) → bk < now.b → i < 4 → j < 4
+            → get_or now.dst.old (16 * bk + j * 4 + i) 0
+              ≡ etc1_block_pixel_spec (get_or now.src.now bk 0) i j);
+    blocks-measure = λ now. now.nblocks - now.b;
+}

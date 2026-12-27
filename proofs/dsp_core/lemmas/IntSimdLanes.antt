@@ -1,8 +1,9 @@
 -- Generic integer SIMD lane extraction, cast, arithmetic, swizzle-LUT, shuffle,
--- and `u32x16` horizontal reduction helpers (0 axioms).
--- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`) and Remade-With-Rust/rusty_dds (`MIT`).
+-- finite-index dispatch, reflective table verification, and reduction helpers (0 axioms).
+-- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`),
+-- Remade-With-Rust/rusty_dds (`MIT`), and wolfpld/etcpak (`BSD-3-Clause`).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-select_lanes, get_or-zip_with
 from Rattle.core.specs.Numbers.Simd use Picks, bools, i32, select_lanes, u16, u32, u8
 from Rattle.dsp_core.specs.BlockQuant use abs_diff_nat, list_sum_nat, sum_upto
@@ -18,7 +19,7 @@ from native.List use
     elements, get_elem?, get_elem?-eq-get_or, get_or, get_or-append, get_or-append_right, length,
     length-append, lengths, replicate, set, take
 from native.Nat use mod-eq_of_lt
-from std.Bool use Bool, cond, false, not
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], foldl, map, zip_with, ◌++◌, ◌∷◌
 from std.Option use some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
@@ -339,3 +340,204 @@ shuffle16_pick_hi a b r idx i hp ha hb hi hlo hhi =
                    ∙ ap (λ d. get_or b d 0) hsub) in
     let h_r : get_elem? r i ≡ some (get_or b (k - 16) 0) = hp i hi ∙ h_ab in
     sym (get_elem_to_get_or r i (get_or b (k - 16) 0) h_r)
+
+-- ============================================================================
+-- Finite-index dispatchers, O(N) reflective const-table verification,
+-- fixed-width 8/16-lane list expansion, and pairwise SIMD min/max reductions
+-- ============================================================================
+
+pub fin4_cases : {P : ℕ → Type 0} → P 0 → P 1 → P 2 → P 3 → (i : ℕ) → i < 4 → P i
+fin4_cases p0 _ _ _ zero _ = p0
+fin4_cases _ p1 _ _ (suc zero) _ = p1
+fin4_cases _ _ p2 _ (suc (suc zero)) _ = p2
+fin4_cases _ _ _ p3 (suc (suc (suc zero))) _ = p3
+fin4_cases _ _ _ _ (suc (suc (suc (suc _)))) h = absurd omega
+
+pub fin8_cases :
+    {P : ℕ → Type 0} → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7
+    → (i : ℕ) → i < 8 → P i
+fin8_cases p0 _ _ _ _ _ _ _ zero _ = p0
+fin8_cases _ p1 _ _ _ _ _ _ (suc zero) _ = p1
+fin8_cases _ _ p2 _ _ _ _ _ (suc (suc zero)) _ = p2
+fin8_cases _ _ _ p3 _ _ _ _ (suc (suc (suc zero))) _ = p3
+fin8_cases _ _ _ _ p4 _ _ _ (suc (suc (suc (suc zero)))) _ = p4
+fin8_cases _ _ _ _ _ p5 _ _ (suc (suc (suc (suc (suc zero))))) _ = p5
+fin8_cases _ _ _ _ _ _ p6 _ (suc (suc (suc (suc (suc (suc zero)))))) _ = p6
+fin8_cases _ _ _ _ _ _ _ p7 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = p7
+fin8_cases _ _ _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd omega
+
+abbrev pub check_list_from : List ℕ → (ℕ → ℕ) → ℕ → Bool
+check_list_from [] _ _ = true
+check_list_from (x ∷ rest) f idx = eqb x (f idx) && check_list_from rest f (suc idx)
+
+pub check_list_from_sound :
+    (xs : List ℕ) (f : ℕ → ℕ) (base i : ℕ)
+    → check_list_from xs f base ≡ true → i < length xs → get_or xs i 0 ≡ f (base + i)
+check_list_from_sound [] _ _ _ _ h = absurd omega
+check_list_from_sound (x ∷ rest) f base zero hok _ =
+    let eq0 : base + 0 ≡ base = omega in
+    grind only (hok, eq0)
+check_list_from_sound (x ∷ rest) f base (suc i) hok hi =
+    let tail_ok : check_list_from rest f (suc base) ≡ true = grind only (hok) in
+    let ih = check_list_from_sound rest f (suc base) i tail_ok omega in
+    let eqs : suc base + i ≡ base + suc i = omega in
+    grind only (ih, eqs)
+
+pub list_eq_8 :
+    (xs : List ℕ) → length xs ≡ 8
+    → xs ≡ get_or xs 0 0 ∷ get_or xs 1 0 ∷ get_or xs 2 0 ∷ get_or xs 3 0
+         ∷ get_or xs 4 0 ∷ get_or xs 5 0 ∷ get_or xs 6 0 ∷ get_or xs 7 0 ∷ []
+list_eq_8 (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ x5 ∷ x6 ∷ x7 ∷ []) _ = refl
+list_eq_8 _ h = absurd omega
+
+pub list_eq_16 :
+    (xs : List ℕ) → length xs ≡ 16
+    → xs ≡ get_or xs 0 0 ∷ get_or xs 1 0 ∷ get_or xs 2 0 ∷ get_or xs 3 0
+         ∷ get_or xs 4 0 ∷ get_or xs 5 0 ∷ get_or xs 6 0 ∷ get_or xs 7 0
+         ∷ get_or xs 8 0 ∷ get_or xs 9 0 ∷ get_or xs 10 0 ∷ get_or xs 11 0
+         ∷ get_or xs 12 0 ∷ get_or xs 13 0 ∷ get_or xs 14 0 ∷ get_or xs 15 0 ∷ []
+list_eq_16 (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ x5 ∷ x6 ∷ x7 ∷ x8 ∷ x9 ∷ x10 ∷ x11 ∷ x12 ∷ x13 ∷ x14 ∷ x15 ∷ []) _ = refl
+list_eq_16 _ h = absurd omega
+
+pub bool_list_eq_8 :
+    (bs : List Bool) → length bs ≡ 8
+    → bs ≡ get_or bs 0 false ∷ get_or bs 1 false ∷ get_or bs 2 false ∷ get_or bs 3 false
+         ∷ get_or bs 4 false ∷ get_or bs 5 false ∷ get_or bs 6 false ∷ get_or bs 7 false ∷ []
+bool_list_eq_8 (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) _ = refl
+bool_list_eq_8 _ h = absurd omega
+
+pub min16_u8_fold :
+    (xs : List ℕ) → length xs ≡ 16 → get_or xs 0 0 < 256
+    → foldl min 255 xs
+      ≡ min (min (min (min (min (min (min (min (min (min (min (min (min (min (min
+          (get_or xs 0 0) (get_or xs 1 0)) (get_or xs 2 0)) (get_or xs 3 0))
+          (get_or xs 4 0)) (get_or xs 5 0)) (get_or xs 6 0)) (get_or xs 7 0))
+          (get_or xs 8 0)) (get_or xs 9 0)) (get_or xs 10 0)) (get_or xs 11 0))
+          (get_or xs 12 0)) (get_or xs 13 0)) (get_or xs 14 0)) (get_or xs 15 0)
+min16_u8_fold (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ x5 ∷ x6 ∷ x7 ∷ x8 ∷ x9 ∷ x10 ∷ x11 ∷ x12 ∷ x13 ∷ x14 ∷ x15 ∷ []) _ h0 =
+    let e0 : min 255 x0 ≡ x0 = omega in
+    ap (λ a. foldl min a (x1 ∷ x2 ∷ x3 ∷ x4 ∷ x5 ∷ x6 ∷ x7 ∷ x8 ∷ x9 ∷ x10 ∷ x11 ∷ x12 ∷ x13 ∷ x14 ∷ x15 ∷ [])) e0
+min16_u8_fold _ h _ = absurd omega
+
+pub max16_u8_fold :
+    (xs : List ℕ) → length xs ≡ 16
+    → foldl max 0 xs
+      ≡ max (max (max (max (max (max (max (max (max (max (max (max (max (max (max
+          (get_or xs 0 0) (get_or xs 1 0)) (get_or xs 2 0)) (get_or xs 3 0))
+          (get_or xs 4 0)) (get_or xs 5 0)) (get_or xs 6 0)) (get_or xs 7 0))
+          (get_or xs 8 0)) (get_or xs 9 0)) (get_or xs 10 0)) (get_or xs 11 0))
+          (get_or xs 12 0)) (get_or xs 13 0)) (get_or xs 14 0)) (get_or xs 15 0)
+max16_u8_fold (x0 ∷ x1 ∷ x2 ∷ x3 ∷ x4 ∷ x5 ∷ x6 ∷ x7 ∷ x8 ∷ x9 ∷ x10 ∷ x11 ∷ x12 ∷ x13 ∷ x14 ∷ x15 ∷ []) _ =
+    let e0 : max 0 x0 ≡ x0 = omega in
+    ap (λ a. foldl max a (x1 ∷ x2 ∷ x3 ∷ x4 ∷ x5 ∷ x6 ∷ x7 ∷ x8 ∷ x9 ∷ x10 ∷ x11 ∷ x12 ∷ x13 ∷ x14 ∷ x15 ∷ [])) e0
+max16_u8_fold _ h = absurd omega
+
+pub min_pair_4_eq :
+    (a0 a1 a2 a3 b0 b1 b2 b3 : ℕ)
+    → min (min (min (min a0 b0) (min a1 b1)) (min a2 b2)) (min a3 b3)
+      ≡ min (min (min (min a0 a1) a2) a3) (min (min (min b0 b1) b2) b3)
+min_pair_4_eq a0 a1 a2 a3 b0 b1 b2 b3 = omega
+
+pub min_left_assoc_4 :
+    (x a0 a1 a2 a3 : ℕ)
+    → min x (min (min (min a0 a1) a2) a3)
+      ≡ min (min (min (min x a0) a1) a2) a3
+min_left_assoc_4 x a0 a1 a2 a3 = omega
+
+pub min_pair_8_eq :
+    (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+    → min (min (min (min (min (min (min (min a0 b0) (min a1 b1)) (min a2 b2)) (min a3 b3))
+        (min a4 b4)) (min a5 b5)) (min a6 b6)) (min a7 b7)
+      ≡ min (min (min (min (min (min (min (min (min (min (min (min (min (min (min
+        a0 a1) a2) a3) a4) a5) a6) a7) b0) b1) b2) b3) b4) b5) b6) b7
+min_pair_8_eq a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 =
+    let l4 = min_pair_4_eq a0 a1 a2 a3 b0 b1 b2 b3 in
+    let r4 = min_pair_4_eq a4 a5 a6 a7 b4 b5 b6 b7 in
+    let h1 : min (min (min (min (min (min (min (min a0 b0) (min a1 b1)) (min a2 b2)) (min a3 b3))
+                 (min a4 b4)) (min a5 b5)) (min a6 b6)) (min a7 b7)
+             ≡ min (min (min (min (min a0 b0) (min a1 b1)) (min a2 b2)) (min a3 b3))
+                   (min (min (min (min a4 b4) (min a5 b5)) (min a6 b6)) (min a7 b7)) =
+        sym (min_left_assoc_4 (min (min (min (min a0 b0) (min a1 b1)) (min a2 b2)) (min a3 b3))
+            (min a4 b4) (min a5 b5) (min a6 b6) (min a7 b7)) in
+    let ma0 = min (min (min a0 a1) a2) a3 in
+    let ma1 = min (min (min a4 a5) a6) a7 in
+    let mb0 = min (min (min b0 b1) b2) b3 in
+    let mb1 = min (min (min b4 b5) b6) b7 in
+    let swap : min (min ma0 mb0) (min ma1 mb1) ≡ min (min (min ma0 ma1) mb0) mb1 = omega in
+    let f1 = min_left_assoc_4 ma0 a4 a5 a6 a7 in
+    let f2 = min_left_assoc_4 (min (min (min (min ma0 a4) a5) a6) a7) b0 b1 b2 b3 in
+    let f3 = min_left_assoc_4 (min (min (min (min (min (min (min (min ma0 a4) a5) a6) a7) b0) b1) b2) b3) b4 b5 b6 b7 in
+    grind only (h1, l4, r4, swap, f1, f2, f3)
+
+pub max_pair_4_eq :
+    (a0 a1 a2 a3 b0 b1 b2 b3 : ℕ)
+    → max (max (max (max a0 b0) (max a1 b1)) (max a2 b2)) (max a3 b3)
+      ≡ max (max (max (max a0 a1) a2) a3) (max (max (max b0 b1) b2) b3)
+max_pair_4_eq a0 a1 a2 a3 b0 b1 b2 b3 = omega
+
+pub max_left_assoc_4 :
+    (x a0 a1 a2 a3 : ℕ)
+    → max x (max (max (max a0 a1) a2) a3)
+      ≡ max (max (max (max x a0) a1) a2) a3
+max_left_assoc_4 x a0 a1 a2 a3 = omega
+
+pub max_pair_8_eq :
+    (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+    → max (max (max (max (max (max (max (max a0 b0) (max a1 b1)) (max a2 b2)) (max a3 b3))
+        (max a4 b4)) (max a5 b5)) (max a6 b6)) (max a7 b7)
+      ≡ max (max (max (max (max (max (max (max (max (max (max (max (max (max (max
+        a0 a1) a2) a3) a4) a5) a6) a7) b0) b1) b2) b3) b4) b5) b6) b7
+max_pair_8_eq a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 =
+    let l4 = max_pair_4_eq a0 a1 a2 a3 b0 b1 b2 b3 in
+    let r4 = max_pair_4_eq a4 a5 a6 a7 b4 b5 b6 b7 in
+    let h1 : max (max (max (max (max (max (max (max a0 b0) (max a1 b1)) (max a2 b2)) (max a3 b3))
+                 (max a4 b4)) (max a5 b5)) (max a6 b6)) (max a7 b7)
+             ≡ max (max (max (max (max a0 b0) (max a1 b1)) (max a2 b2)) (max a3 b3))
+                   (max (max (max (max a4 b4) (max a5 b5)) (max a6 b6)) (max a7 b7)) =
+        sym (max_left_assoc_4 (max (max (max (max a0 b0) (max a1 b1)) (max a2 b2)) (max a3 b3))
+            (max a4 b4) (max a5 b5) (max a6 b6) (max a7 b7)) in
+    let ma0 = max (max (max a0 a1) a2) a3 in
+    let ma1 = max (max (max a4 a5) a6) a7 in
+    let mb0 = max (max (max b0 b1) b2) b3 in
+    let mb1 = max (max (max b4 b5) b6) b7 in
+    let swap : max (max ma0 mb0) (max ma1 mb1) ≡ max (max (max ma0 ma1) mb0) mb1 = omega in
+    let f1 = max_left_assoc_4 ma0 a4 a5 a6 a7 in
+    let f2 = max_left_assoc_4 (max (max (max (max ma0 a4) a5) a6) a7) b0 b1 b2 b3 in
+    let f3 = max_left_assoc_4 (max (max (max (max (max (max (max (max ma0 a4) a5) a6) a7) b0) b1) b2) b3) b4 b5 b6 b7 in
+    grind only (h1, l4, r4, swap, f1, f2, f3)
+
+pub min16_congr :
+    (a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15
+     b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 : ℕ)
+    → a0 ≡ b0 → a1 ≡ b1 → a2 ≡ b2 → a3 ≡ b3
+    → a4 ≡ b4 → a5 ≡ b5 → a6 ≡ b6 → a7 ≡ b7
+    → a8 ≡ b8 → a9 ≡ b9 → a10 ≡ b10 → a11 ≡ b11
+    → a12 ≡ b12 → a13 ≡ b13 → a14 ≡ b14 → a15 ≡ b15
+    → min (min (min (min (min (min (min (min (min (min (min (min (min (min (min
+        a0 a1) a2) a3) a4) a5) a6) a7) a8) a9) a10) a11) a12) a13) a14) a15
+      ≡ min (min (min (min (min (min (min (min (min (min (min (min (min (min (min
+        b0 b1) b2) b3) b4) b5) b6) b7) b8) b9) b10) b11) b12) b13) b14) b15
+min16_congr a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15
+    b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15
+    h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 =
+    λ j. min (min (min (min (min (min (min (min (min (min (min (min (min (min (min
+        (h0 j) (h1 j)) (h2 j)) (h3 j)) (h4 j)) (h5 j)) (h6 j)) (h7 j))
+        (h8 j)) (h9 j)) (h10 j)) (h11 j)) (h12 j)) (h13 j)) (h14 j)) (h15 j)
+
+pub max16_congr :
+    (a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15
+     b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 : ℕ)
+    → a0 ≡ b0 → a1 ≡ b1 → a2 ≡ b2 → a3 ≡ b3
+    → a4 ≡ b4 → a5 ≡ b5 → a6 ≡ b6 → a7 ≡ b7
+    → a8 ≡ b8 → a9 ≡ b9 → a10 ≡ b10 → a11 ≡ b11
+    → a12 ≡ b12 → a13 ≡ b13 → a14 ≡ b14 → a15 ≡ b15
+    → max (max (max (max (max (max (max (max (max (max (max (max (max (max (max
+        a0 a1) a2) a3) a4) a5) a6) a7) a8) a9) a10) a11) a12) a13) a14) a15
+      ≡ max (max (max (max (max (max (max (max (max (max (max (max (max (max (max
+        b0 b1) b2) b3) b4) b5) b6) b7) b8) b9) b10) b11) b12) b13) b14) b15
+max16_congr a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15
+    b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15
+    h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 =
+    λ j. max (max (max (max (max (max (max (max (max (max (max (max (max (max (max
+        (h0 j) (h1 j)) (h2 j)) (h3 j)) (h4 j)) (h5 j)) (h6 j)) (h7 j))
+        (h8 j)) (h9 j)) (h10 j)) (h11 j)) (h12 j)) (h13 j)) (h14 j)) (h15 j)

@@ -35,3 +35,5 @@ pub mod IntSimdLanes
 pub mod GridIndex
 pub mod FloatMinMax
 pub mod GeometryBounds
+pub mod ExactSmallDiv
+pub mod BitPackAlgebra

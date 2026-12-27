@@ -1,0 +1,58 @@
+-- Cleanroom Regime A RGBA8 channel extraction, RGB565 quantization,
+-- and 2-bit DXT1/BC1 bit-parallel lane remap specifications over ℕ.
+-- Promoted from wolfpld/etcpak (`BSD-3-Clause`).
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+
+-- Little-endian RGBA8/RGBX8 channel extraction.
+abbrev pub px_r : ℕ → ℕ
+px_r p = p % 256
+
+abbrev pub px_g : ℕ → ℕ
+px_g p = (p / 256) % 256
+
+abbrev pub px_b : ℕ → ℕ
+px_b p = (p / 65536) % 256
+
+-- RGB565 16-bit color encoding (5-bit R, 6-bit G, 5-bit B).
+abbrev pub to565_spec : ℕ → ℕ → ℕ → ℕ
+to565_spec r g b = (r / 8) * 2048 + (g / 4) * 32 + (b / 8)
+
+abbrev pub px_to565_spec : ℕ → ℕ
+px_to565_spec p = to565_spec (px_r p) (px_g p) (px_b p)
+
+-- Standard DXT1/BC1 2-bit index permutation (0 -> 1, 1 -> 3, 2 -> 2, 3 -> 0).
+abbrev pub dxtc_idx_lut_spec : ℕ → ℕ
+dxtc_idx_lut_spec zero = 1
+dxtc_idx_lut_spec (suc zero) = 3
+dxtc_idx_lut_spec (suc (suc zero)) = 2
+dxtc_idx_lut_spec _ = 0
+
+-- Repeating 2-bit lane masks (`0x55..55`, `0xAA..AA`) and 4^k over k lanes.
+abbrev pub mask55 : ℕ → ℕ
+mask55 zero = 0
+mask55 (suc k) = 1 + mask55 k * 4
+
+abbrev pub maskAA : ℕ → ℕ
+maskAA zero = 0
+maskAA (suc k) = 2 + maskAA k * 4
+
+abbrev pub pow4 : ℕ → ℕ
+pow4 zero = 1
+pow4 (suc k) = 4 * pow4 k
+
+-- Recursive lane-wise DXT1 2-bit index remap over k lanes.
+abbrev pub dxtc_remap_rec : ℕ → ℕ → ℕ
+dxtc_remap_rec zero _ = 0
+dxtc_remap_rec (suc k) v = dxtc_idx_lut_spec (v % 4) + dxtc_remap_rec k (v / 4) * 4
+
+-- Bit-parallel high-bit and full 2-bit DXT1 remap over k lanes.
+abbrev pub dxtc_hi_bitpar : ℕ → ℕ → ℕ → ℕ
+dxtc_hi_bitpar k v c =
+    bit_and (bit_xor v ((v * 2 + c) % pow4 k)) (maskAA k)
+
+abbrev pub dxtc_remap_bitpar : ℕ → ℕ → ℕ
+dxtc_remap_bitpar k v =
+    bit_or
+        (bit_and ((pow4 k - 1 - v) / 2) (mask55 k))
+        (dxtc_hi_bitpar k v 0)

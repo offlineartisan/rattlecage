@@ -1,0 +1,548 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved `#![total]` Regime A scalar baseline kernels for `wolfpld/etcpak` (BSD-3-Clause):
+//! 1. `bc4_encode_blocks_base` — BC4 / BC5 / BC3-alpha single-channel encoder
+//! 2. `bc1_encode_blocks_base` — BC1 / BC3-RGB color block encoder
+//! 3. `bc4_decode_blocks_base` — BC4 / BC3-alpha single-channel decoder
+//! 4. `etc_rgb_decode_blocks_base` — ETC1 / ETC2 Individual & Differential RGB block decoder
+
+ghost { from native.List use get_or };
+
+// ============================================================================
+// 1. BC4 / BC5 / BC3-Alpha Single-Channel Block Encoder (Scalar Baseline)
+// ============================================================================
+
+#[inline(always)]
+pub fn alpha_lut_scalar(q: u8) -> u64
+    ensures { result ≡ specs.alpha_lut_spec q }
+{
+    match q {
+        0 => 1,
+        1 => 7,
+        2 => 6,
+        3 => 5,
+        4 => 4,
+        5 => 3,
+        6 => 2,
+        _ => 0,
+    }
+}
+
+#[inline(always)]
+pub fn div_table_alpha_scalar(range: u8) -> u32
+    ensures { result ≡ specs.div_table_alpha_spec range }
+{
+    if range < 8 {
+        65535_u32
+    } else {
+        524288_u32 / ((range as u32) + 1_u32)
+    }
+}
+
+pub fn bc4_encode_block_base(src: &[u8], base_off: usize) -> u64
+    requires { base_off + 16 ≤ length src.now }
+    ensures { result ≡ specs.bc4_encode_block_spec src.now base_off }
+{
+    let mut lo: u8 = src[base_off];
+    let mut hi: u8 = lo;
+    let mut i: usize = 1;
+    'minmax: while i < 16 {
+        let v = src[base_off + i];
+        if v < lo {
+            lo = v;
+        }
+        if v > hi {
+            hi = v;
+        }
+        i += 1;
+    }
+
+    if lo == hi {
+        return lo as u64;
+    }
+
+    let range: u8 = hi - lo;
+    let rv: u32 = div_table_alpha_scalar(range);
+
+    let mut data: u64 = 0;
+    let mut k: usize = 0;
+    'pack: while k < 16 {
+        let diff: u32 = (src[base_off + k] - lo) as u32;
+        let q: u8 = ((diff * rv) >> 16) as u8;
+        let idx: u64 = alpha_lut_scalar(q);
+        data = data + (idx << (3 * k));
+        k += 1;
+    }
+
+    (hi as u64) + ((lo as u64) << 8) + (data << 16)
+}
+
+pub fn bc4_encode_blocks_base(src: &[u8], dst: &mut [u64], nblocks: usize)
+    requires { (16 * nblocks ≤ length src.now) × (nblocks ≤ length dst.old) }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((b : ℕ) → b < nblocks → get_or dst.new b 0 ≡ specs.bc4_encode_block_spec src.now (16 * b))
+    }
+{
+    let mut b: usize = 0;
+    'blocks: while b < nblocks {
+        dst[b] = bc4_encode_block_base(src, 16 * b);
+        b += 1;
+    }
+}
+
+// ============================================================================
+// 2. BC1 / BC3-RGB Color Block Encoder (Scalar Baseline)
+// ============================================================================
+
+#[inline(always)]
+pub fn to565_scalar(r: u8, g: u8, b: u8) -> u64
+    ensures { result ≡ specs.to565_spec r g b }
+{
+    (((r >> 3) as u64) << 11) + (((g >> 2) as u64) << 5) + ((b >> 3) as u64)
+}
+
+#[inline(always)]
+pub fn px_to565_scalar(p: u32) -> u64
+    ensures { result ≡ specs.px_to565_spec p }
+{
+    let r: u8 = (p & 0xFF) as u8;
+    let g: u8 = ((p >> 8) & 0xFF) as u8;
+    let b: u8 = ((p >> 16) & 0xFF) as u8;
+    to565_scalar(r, g, b)
+}
+
+#[inline(always)]
+pub fn div_table_rgb_scalar(range: u32) -> u32
+    requires { range ≤ 765 }
+    ensures { result ≡ specs.div_table_rgb_spec range }
+{
+    if range < 4 {
+        65535_u32
+    } else {
+        262144_u32 / (range + 1_u32)
+    }
+}
+
+#[inline(always)]
+pub fn dxtc_idx_lut_scalar(q: u32) -> u64
+    ensures { result ≡ specs.dxtc_idx_lut_spec q }
+{
+    match q {
+        0 => 1,
+        1 => 3,
+        2 => 2,
+        _ => 0,
+    }
+}
+
+pub fn bc1_encode_block_base(src: &[u32], base_off: usize) -> u64
+    requires { base_off + 16 ≤ length src.now }
+    ensures { result ≡ specs.bc1_encode_block_spec src.now base_off }
+{
+    let ref565: u64 = px_to565_scalar(src[base_off]);
+    let mut is_solid: bool = true;
+    let mut s: usize = 1;
+    'solid: while s < 16 {
+        if px_to565_scalar(src[base_off + s]) != ref565 {
+            is_solid = false;
+        }
+        s += 1;
+    }
+
+    if is_solid {
+        return (ref565 << 16) + (0x5555_5555_u64 << 32);
+    }
+
+    let p0: u32 = src[base_off];
+    let mut rmin: u8 = (p0 & 0xFF) as u8;
+    let mut rmax: u8 = rmin;
+    let mut gmin: u8 = ((p0 >> 8) & 0xFF) as u8;
+    let mut gmax: u8 = gmin;
+    let mut bmin: u8 = ((p0 >> 16) & 0xFF) as u8;
+    let mut bmax: u8 = bmin;
+
+    let mut i: usize = 1;
+    'minmax: while i < 16 {
+        let p: u32 = src[base_off + i];
+        let r: u8 = (p & 0xFF) as u8;
+        let g: u8 = ((p >> 8) & 0xFF) as u8;
+        let b: u8 = ((p >> 16) & 0xFF) as u8;
+        if r < rmin { rmin = r; }
+        if r > rmax { rmax = r; }
+        if g < gmin { gmin = g; }
+        if g > gmax { gmax = g; }
+        if b < bmin { bmin = b; }
+        if b > bmax { bmax = b; }
+        i += 1;
+    }
+
+    let dr: u32 = (rmax - rmin) as u32;
+    let dg: u32 = (gmax - gmin) as u32;
+    let db: u32 = (bmax - bmin) as u32;
+    let vrange: u32 = dr + dg + db;
+    let rv: u32 = div_table_rgb_scalar(vrange);
+
+    let min_r: u8 = rmin + ((rmax - rmin) >> 4);
+    let max_r: u8 = rmax - ((rmax - rmin) >> 4);
+    let min_g: u8 = gmin + ((gmax - gmin) >> 4);
+    let max_g: u8 = gmax - ((gmax - gmin) >> 4);
+    let min_b: u8 = bmin + ((bmax - bmin) >> 4);
+    let max_b: u8 = bmax - ((bmax - bmin) >> 4);
+
+    let mut data: u64 = 0;
+    let mut k: usize = 0;
+    'pack: while k < 16 {
+        let p: u32 = src[base_off + k];
+        let r: u32 = ((p & 0xFF) as u8 - rmin) as u32;
+        let g: u32 = (((p >> 8) & 0xFF) as u8 - gmin) as u32;
+        let b: u32 = (((p >> 16) & 0xFF) as u8 - bmin) as u32;
+        let q: u32 = ((r + g + b) * rv) >> 16;
+        let idx: u64 = dxtc_idx_lut_scalar(q);
+        data = data + (idx << (2 * k));
+        k += 1;
+    }
+
+    to565_scalar(max_r, max_g, max_b) + (to565_scalar(min_r, min_g, min_b) << 16) + (data << 32)
+}
+
+pub fn bc1_encode_blocks_base(src: &[u32], dst: &mut [u64], nblocks: usize)
+    requires { (16 * nblocks ≤ length src.now) × (nblocks ≤ length dst.old) }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((b : ℕ) → b < nblocks → get_or dst.new b 0 ≡ specs.bc1_encode_block_spec src.now (16 * b))
+    }
+{
+    let mut b: usize = 0;
+    'blocks: while b < nblocks {
+        dst[b] = bc1_encode_block_base(src, 16 * b);
+        b += 1;
+    }
+}
+
+// ============================================================================
+// 3. BC4 / BC3-Alpha Single-Channel Block Decoder (Scalar Baseline)
+// ============================================================================
+
+#[inline(always)]
+pub fn bc4_palette_scalar(a0: u8, a1: u8, idx: u8) -> u32
+    ensures { result ≡ specs.bc4_palette_spec a0 a1 idx }
+{
+    let x0: u32 = a0 as u32;
+    let x1: u32 = a1 as u32;
+    if a0 > a1 {
+        match idx {
+            0 => x0,
+            1 => x1,
+            2 => (6 * x0 + x1) / 7,
+            3 => (5 * x0 + 2 * x1) / 7,
+            4 => (4 * x0 + 3 * x1) / 7,
+            5 => (3 * x0 + 4 * x1) / 7,
+            6 => (2 * x0 + 5 * x1) / 7,
+            _ => (x0 + 6 * x1) / 7,
+        }
+    } else {
+        match idx {
+            0 => x0,
+            1 => x1,
+            2 => (4 * x0 + x1) / 5,
+            3 => (3 * x0 + 2 * x1) / 5,
+            4 => (2 * x0 + 3 * x1) / 5,
+            5 => (x0 + 4 * x1) / 5,
+            6 => 0,
+            _ => 255,
+        }
+    }
+}
+
+pub fn bc4_decode_block_base(blk: u64, dst: &mut [u32], dst_off: usize)
+    requires { dst_off + 16 ≤ length dst.old }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((k : ℕ) → k < dst_off → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((k : ℕ) → dst_off + 16 ≤ k → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((i : ℕ) → i < 16 → get_or dst.new (dst_off + i) 0 ≡ specs.bc4_decode_pixel_spec blk i)
+    }
+{
+    let a0: u8 = (blk & 0xFF) as u8;
+    let a1: u8 = ((blk >> 8) & 0xFF) as u8;
+    let mut i: usize = 0;
+    'pix: while i < 16 {
+        let idx: u8 = ((blk >> (16 + 3 * i)) & 7) as u8;
+        dst[dst_off + i] = 0xFF00_0000_u32 + bc4_palette_scalar(a0, a1, idx);
+        i += 1;
+    }
+}
+
+pub fn bc4_decode_blocks_base(src: &[u64], dst: &mut [u32], nblocks: usize)
+    requires { (nblocks ≤ length src.now) × (16 * nblocks ≤ length dst.old) }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((b : ℕ) → (i : ℕ) → b < nblocks → i < 16
+            → get_or dst.new (16 * b + i) 0 ≡ specs.bc4_decode_pixel_spec (get_or src.now b 0) i)
+    }
+{
+    let mut b: usize = 0;
+    'blocks: while b < nblocks {
+        bc4_decode_block_base(src[b], dst, 16 * b);
+        b += 1;
+    }
+}
+
+// ============================================================================
+// 4. ETC1 Individual/Differential RGB Block Decoder (Scalar Column-Major Baseline)
+// ============================================================================
+
+#[inline(always)]
+pub fn etc_mod0_scalar(tbl: u8) -> u8
+    ensures { result ≡ specs.etc_mod0 tbl }
+{
+    match tbl {
+        0 => 2,
+        1 => 5,
+        2 => 9,
+        3 => 13,
+        4 => 18,
+        5 => 24,
+        6 => 33,
+        _ => 47,
+    }
+}
+
+#[inline(always)]
+pub fn etc_mod1_scalar(tbl: u8) -> u8
+    ensures { result ≡ specs.etc_mod1 tbl }
+{
+    match tbl {
+        0 => 8,
+        1 => 17,
+        2 => 29,
+        3 => 42,
+        4 => 60,
+        5 => 80,
+        6 => 106,
+        _ => 183,
+    }
+}
+
+#[inline(always)]
+pub fn etc_apply_ch_scalar(base: u8, tbl: u8, sel: u8) -> u32
+    ensures { result ≡ specs.etc_apply_ch base tbl sel }
+{
+    let m0: u8 = etc_mod0_scalar(tbl);
+    let m1: u8 = etc_mod1_scalar(tbl);
+    match sel {
+        0 => {
+            let s: u32 = (base as u32) + (m0 as u32);
+            if s > 255 { 255 } else { s }
+        }
+        1 => {
+            let s: u32 = (base as u32) + (m1 as u32);
+            if s > 255 { 255 } else { s }
+        }
+        2 => {
+            if base >= m0 { (base - m0) as u32 } else { 0 }
+        }
+        _ => {
+            if base >= m1 { (base - m1) as u32 } else { 0 }
+        }
+    }
+}
+
+#[inline(always)]
+pub fn etc_color_scalar(br: u8, bg: u8, bb: u8, tbl: u8, sel: u8) -> u32
+    ensures { result ≡ specs.etc_color_spec br bg bb tbl sel }
+{
+    let r = etc_apply_ch_scalar(br, tbl, sel);
+    let g = etc_apply_ch_scalar(bg, tbl, sel);
+    let b = etc_apply_ch_scalar(bb, tbl, sel);
+    r + (g << 8) + (b << 16) + 0xFF00_0000_u32
+}
+
+/// Column-major per-pixel ETC1 decode matching upstream DecodeRGBPart lines 527-581.
+pub fn etc_rgb_decode_block_base(
+    br0: u8, bg0: u8, bb0: u8,
+    br1: u8, bg1: u8, bb1: u8,
+    tcw0: u8, tcw1: u8,
+    flip: u8,
+    b1: u16, b2: u16,
+    dst: &mut [u32],
+    dst_off: usize,
+)
+    requires { dst_off + 16 ≤ length dst.old }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((k : ℕ) → k < dst_off → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((k : ℕ) → dst_off + 16 ≤ k → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((i : ℕ) → (j : ℕ) → i < 4 → j < 4
+            → get_or dst.new (dst_off + j * 4 + i) 0
+              ≡ specs.etc_decode_pixel_spec br0 bg0 bb0 br1 bg1 bb1 tcw0 tcw1 flip b1 b2 i j)
+    }
+{
+    let mut i: usize = 0;
+    'col: while i < 4 {
+        let mut j: usize = 0;
+        'row: while j < 4 {
+            let bit: usize = i * 4 + j;
+            let lsb: u8 = (((b1 as u32) >> bit) & 1) as u8;
+            let msb: u8 = (((b2 as u32) >> bit) & 1) as u8;
+            let sel: u8 = lsb + msb * 2;
+            let sub: usize = if flip == 0 { i / 2 } else { j / 2 };
+            let px: u32 = if sub == 0 {
+                etc_color_scalar(br0, bg0, bb0, tcw0, sel)
+            } else {
+                etc_color_scalar(br1, bg1, bb1, tcw1, sel)
+            };
+            dst[dst_off + j * 4 + i] = px;
+            j += 1;
+        }
+        i += 1;
+    }
+}
+
+#[inline(always)]
+pub fn bswap32_scalar(w: u32) -> u32
+    ensures { result ≡ specs.bswap32_spec w }
+{
+    let b0: u32 = w & 0xFF;
+    let b1: u32 = (w >> 8) & 0xFF;
+    let b2: u32 = (w >> 16) & 0xFF;
+    let b3: u32 = (w >> 24) & 0xFF;
+    (b0 << 24) + (b1 << 16) + (b2 << 8) + b3
+}
+
+#[inline(always)]
+pub fn diff5_scalar(base: u8, d3: u8) -> u8
+    requires { (base < 32) × (d3 < 8) }
+    ensures { (result ≡ specs.diff5_spec base d3) × (result < 32) }
+{
+    if d3 < 4 {
+        let s = base + d3;
+        if s > 31 { 31 } else { s }
+    } else {
+        let neg = 8 - d3;
+        if base >= neg { base - neg } else { 0 }
+    }
+}
+
+#[inline(always)]
+pub fn exp5_scalar(v: u8) -> u8
+    requires { v < 32 }
+    ensures { result ≡ specs.exp5_spec v }
+{
+    (v << 3) + (v >> 2)
+}
+
+#[inline(always)]
+pub fn exp4_scalar(v: u8) -> u8
+    requires { v < 16 }
+    ensures { result ≡ specs.exp4_spec v }
+{
+    v * 17
+}
+
+pub fn etc1_decode_raw_block_base(raw: u64, dst: &mut [u32], dst_off: usize)
+    requires { dst_off + 16 ≤ length dst.old }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((k : ℕ) → k < dst_off → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((k : ℕ) → dst_off + 16 ≤ k → get_or dst.new k 0 ≡ get_or dst.old k 0)
+        × ((i : ℕ) → (j : ℕ) → i < 4 → j < 4
+            → get_or dst.new (dst_off + j * 4 + i) 0 ≡ specs.etc1_block_pixel_spec raw i j)
+    }
+{
+    let w0: u32 = bswap32_scalar((raw & 0xFFFF_FFFF_u64) as u32);
+    let w1: u32 = bswap32_scalar((raw >> 32) as u32);
+    let b1: u16 = (w1 & 0xFFFF) as u16;
+    let b2: u16 = ((w1 >> 16) & 0xFFFF) as u16;
+    let tcw0: u8 = ((w0 >> 5) & 7) as u8;
+    let tcw1: u8 = ((w0 >> 2) & 7) as u8;
+    let flip: u8 = (w0 & 1) as u8;
+
+    if ((w0 >> 1) & 1) == 0 {
+        let br0 = exp4_scalar(((w0 >> 28) & 15) as u8);
+        let bg0 = exp4_scalar(((w0 >> 20) & 15) as u8);
+        let bb0 = exp4_scalar(((w0 >> 12) & 15) as u8);
+        let br1 = exp4_scalar(((w0 >> 24) & 15) as u8);
+        let bg1 = exp4_scalar(((w0 >> 16) & 15) as u8);
+        let bb1 = exp4_scalar(((w0 >> 8) & 15) as u8);
+        etc_rgb_decode_block_base(br0, bg0, bb0, br1, bg1, bb1, tcw0, tcw1, flip, b1, b2, dst, dst_off);
+    } else {
+        let r0 = ((w0 >> 27) & 31) as u8;
+        let g0 = ((w0 >> 19) & 31) as u8;
+        let b0 = ((w0 >> 11) & 31) as u8;
+        let r1 = diff5_scalar(r0, ((w0 >> 24) & 7) as u8);
+        let g1 = diff5_scalar(g0, ((w0 >> 16) & 7) as u8);
+        let b1c = diff5_scalar(b0, ((w0 >> 8) & 7) as u8);
+        let br0 = exp5_scalar(r0);
+        let bg0 = exp5_scalar(g0);
+        let bb0 = exp5_scalar(b0);
+        let br1 = exp5_scalar(r1);
+        let bg1 = exp5_scalar(g1);
+        let bb1 = exp5_scalar(b1c);
+        etc_rgb_decode_block_base(br0, bg0, bb0, br1, bg1, bb1, tcw0, tcw1, flip, b1, b2, dst, dst_off);
+    }
+}
+
+pub fn etc_rgb_decode_blocks_base(src: &[u64], dst: &mut [u32], nblocks: usize)
+    requires { (nblocks ≤ length src.now) × (16 * nblocks ≤ length dst.old) }
+    ensures {
+        (length dst.new ≡ length dst.old)
+        × ((b : ℕ) → (i : ℕ) → (j : ℕ) → b < nblocks → i < 4 → j < 4
+            → get_or dst.new (16 * b + j * 4 + i) 0 ≡ specs.etc1_block_pixel_spec (get_or src.now b 0) i j)
+    }
+{
+    let mut b: usize = 0;
+    'blocks: while b < nblocks {
+        etc1_decode_raw_block_base(src[b], dst, 16 * b);
+        b += 1;
+    }
+}
+
+#[test]
+fn test_base_kernels()
+    panics_only_if { ⊤ }
+{
+    // 1. BC4 encode solid + gradient
+    let src_a: [u8; 32] = [
+        77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77,
+        0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255,
+    ];
+    let mut dst_bc4: [u64; 2] = [0; 2];
+    bc4_encode_blocks_base(&src_a, &mut dst_bc4, 2);
+    assert!(dst_bc4[0] == 77);
+    assert!((dst_bc4[1] & 0xFF) == 255);
+    assert!(((dst_bc4[1] >> 8) & 0xFF) == 0);
+
+    // 2. BC4 decode round-trip check (both a0 > a1 and a0 <= a1)
+    let mut dec_bc4: [u32; 32] = [0; 32];
+    let blocks_dec: [u64; 2] = [dst_bc4[1], 0x7654_3210_FEDC_C832_u64];
+    bc4_decode_blocks_base(&blocks_dec, &mut dec_bc4, 2);
+    assert!(dec_bc4[0] == 0xFF00_0000_u32);
+    assert!(dec_bc4[15] == 0xFF00_00FF_u32);
+
+    // 3. BC1 encode solid + ramp
+    let src_rgb: [u32; 32] = [
+        0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64,
+        0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64,
+        0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64,
+        0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64, 0xFF_C8_96_64,
+        0xFF00_0000, 0xFF11_1111, 0xFF22_2222, 0xFF33_3333,
+        0xFF44_4444, 0xFF55_5555, 0xFF66_6666, 0xFF77_7777,
+        0xFF88_8888, 0xFF99_9999, 0xFFAA_AAAA, 0xFFBB_BBBB,
+        0xFFCC_CCCC, 0xFFDD_DDDD, 0xFFEE_EEEE, 0xFFFF_FFFF,
+    ];
+    let mut dst_bc1: [u64; 2] = [0; 2];
+    bc1_encode_blocks_base(&src_rgb, &mut dst_bc1, 2);
+    assert!((dst_bc1[0] >> 32) == 0x5555_5555_u64);
+    assert!((dst_bc1[1] & 0xFFFF) > ((dst_bc1[1] >> 16) & 0xFFFF));
+
+    // 4. ETC1 RGB decode (individual + differential)
+    let etc_blks: [u64; 2] = [0x00FF_00AA_0048_1234_u64, 0xFFFF_0000_0380_8080_u64];
+    let mut dec_etc: [u32; 32] = [0; 32];
+    etc_rgb_decode_blocks_base(&etc_blks, &mut dec_etc, 2);
+    assert!((dec_etc[0] >> 24) == 0xFF);
+    assert!((dec_etc[16] >> 24) == 0xFF);
+}

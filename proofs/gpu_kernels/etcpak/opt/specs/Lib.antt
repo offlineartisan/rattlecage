@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use List, max, min, ℕ
+from native.List use get_or
+
+pub from Rattle.etcpak_base.specs use
+    alpha_lut_spec, div_table_alpha_spec, min_prefix, max_prefix,
+    bc4_idx_at, bc4_pack_prefix, bc4_encode_block_spec,
+    px_r, px_g, px_b, to565_spec, px_to565_spec,
+    div_table_rgb_spec, dxtc_idx_lut_spec, bc1_solid_prefix,
+    min_ch_prefix, max_ch_prefix, bc1_q_at, bc1_pack_mapped_prefix, bc1_pack_raw_prefix,
+    bc1_encode_nonsolid_spec, bc1_encode_block_spec,
+    bc4_pal_gt, bc4_pal_le, bc4_palette_spec, bc4_decode_pixel_spec,
+    etc_mod0, etc_mod1, etc_apply_ch, etc_color_spec,
+    etc_pixel_sel, etc_subblock_idx, etc_decode_pixel_spec,
+    bswap32_spec, diff5_spec, exp5_spec, exp4_spec, etc1_block_pixel_spec
+
+abbrev pub min16_pair : List ℕ → List ℕ → ℕ
+min16_pair v0 v1 =
+    min (min (min (min (min (min (min (min (min (min (min (min (min (min (min
+        (get_or v0 0 0) (get_or v0 1 0)) (get_or v0 2 0)) (get_or v0 3 0))
+        (get_or v0 4 0)) (get_or v0 5 0)) (get_or v0 6 0)) (get_or v0 7 0))
+        (get_or v1 0 0)) (get_or v1 1 0)) (get_or v1 2 0)) (get_or v1 3 0))
+        (get_or v1 4 0)) (get_or v1 5 0)) (get_or v1 6 0)) (get_or v1 7 0)
+
+abbrev pub max16_pair : List ℕ → List ℕ → ℕ
+max16_pair v0 v1 =
+    max (max (max (max (max (max (max (max (max (max (max (max (max (max (max
+        (get_or v0 0 0) (get_or v0 1 0)) (get_or v0 2 0)) (get_or v0 3 0))
+        (get_or v0 4 0)) (get_or v0 5 0)) (get_or v0 6 0)) (get_or v0 7 0))
+        (get_or v1 0 0)) (get_or v1 1 0)) (get_or v1 2 0)) (get_or v1 3 0))
+        (get_or v1 4 0)) (get_or v1 5 0)) (get_or v1 6 0)) (get_or v1 7 0)
