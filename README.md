@@ -4,6 +4,8 @@ dsp toolkit and optimizer utilizing rattle and jev.
 
 in alpha i guess
 
+[Join the Discord](https://discord.gg/t7Nt6UDnpa)
+
 ## install
 
 ```sh
