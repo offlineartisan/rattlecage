@@ -25,6 +25,7 @@ pub mod BlockQuant
 pub mod BitPack
 pub mod GridIndex
 pub mod Geom
+pub mod Fixed24
 pub mod Lemmas
 
 pub from Rattle.dsp_core.specs.Lanes use
@@ -93,3 +94,6 @@ pub from Rattle.dsp_core.specs.GridIndex use box3d_out_idx, box3d_src_idx
 pub from Rattle.dsp_core.specs.Geom use
     bbox_half_area32, bbox_half_area_q, cross_q_x, cross_q_y, cross_q_z,
     robust_max_spec, robust_min_spec
+pub from Rattle.dsp_core.specs.Fixed24 use
+    bucket_snap_div_spec, bucket_snap_mask_spec, clamp_u8_z, sign_extend_24_cond,
+    sign_extend_24_shift, u32_le4

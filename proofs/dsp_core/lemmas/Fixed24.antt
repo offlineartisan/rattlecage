@@ -1,0 +1,166 @@
+-- Cleanroom bitmask, power-of-2 bucket snapping, 24-bit signed two's-complement
+-- round-trip, and little-endian `u32` byte-assembly theorems (0 axioms).
+-- Promoted from nianticlabs/spz (`MIT`).
+
+pub from Rattle.dsp_core.specs.Fixed24 use
+    bucket_snap_div_spec, bucket_snap_mask_spec, clamp_u8_z, sign_extend_24_cond,
+    sign_extend_24_shift, u32_le4
+
+from Prim.Native.Nat use bit_and, bit_or, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Int use unsigned
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bits use
+    bit_and-bit_not-two-pow-sub-one, bit_and-two-pow-sub-one, bit_laws, bit_not, bit_or_comm,
+    digit_laws, mul-two-pow-bit_or, test_bit, test_bit_def, test_bit_of_lt-two-pow,
+    two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-lt_iff_lt-mul, le-div_iff_mul-le, mod-eq_of_lt, mul-le-mul_right
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Bitmask clearing of low `s` bits & power-of-2 bucket snapping equivalence
+-- ============================================================================
+
+bit_not_sub_two_pow : (w s : ℕ) → s ≤ w → bit_not w (2 ^ s - 1) ≡ 2 ^ w - 2 ^ s
+unfolding bit_not
+bit_not_sub_two_pow w s sw =
+    let hle = two-pow-le-two-pow s w sw in
+    let hpos = two-pow-pos s in
+    let hmod : (2 ^ s - 1) % 2 ^ w ≡ 2 ^ s - 1 = mod-eq_of_lt (omega only (hle, hpos)) in
+    omega only (hle, hpos, hmod)
+
+pub bit_and_clear_low_bits :
+    (w s x : ℕ) → s ≤ w → x < 2 ^ w → bit_and x (2 ^ w - 2 ^ s) ≡ (x / 2 ^ s) * 2 ^ s
+bit_and_clear_low_bits w s x sw xlt =
+    ap (bit_and x) (sym (bit_not_sub_two_pow w s sw))
+    ∙ bit_and-bit_not-two-pow-sub-one w s x xlt
+
+pow2_le_128 : (s : ℕ) → s ≤ 7 → (2 ^ s ≤ 128) × (0 < 2 ^ s) × (256 % 2 ^ s ≡ 0)
+pow2_le_128 zero _ = (omega, omega, refl)
+pow2_le_128 (suc zero) _ = (omega, omega, refl)
+pow2_le_128 (suc (suc zero)) _ = (omega, omega, refl)
+pow2_le_128 (suc (suc (suc zero))) _ = (omega, omega, refl)
+pow2_le_128 (suc (suc (suc (suc zero)))) _ = (omega, omega, refl)
+pow2_le_128 (suc (suc (suc (suc (suc zero))))) _ = (omega, omega, refl)
+pow2_le_128 (suc (suc (suc (suc (suc (suc zero)))))) _ = (omega, omega, refl)
+pow2_le_128 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = (omega, omega, refl)
+pow2_le_128 (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd omega
+
+pub bucket_snap_mask_eq_div :
+    (q : ℤ) (shift : ℕ) → shift ≤ 7
+    → bucket_snap_mask_spec q shift ≡ bucket_snap_div_spec q shift
+bucket_snap_mask_eq_div (pos n) shift hshift =
+    let pb = pow2_le_128 shift hshift in
+    let b_le : 2 ^ shift ≤ 128 = pb.0 in
+    let b_pos : 0 < 2 ^ shift = pb.1 in
+    let b_div256 : 256 % 2 ^ shift ≡ 0 = pb.2 in
+    let q0 = min n 256 in
+    let h = 2 ^ shift / 2 in
+    let hmask : bit_and (q0 + h) (2 ^ 32 - 2 ^ shift) ≡ ((q0 + h) / 2 ^ shift) * 2 ^ shift =
+        bit_and_clear_low_bits 32 shift (q0 + h) omega (omega only (b_le)) in
+    let cases : (n < 256) ⊎ (256 ≤ n) = omega in
+    elim cases [
+        inl nlt ↦ grind (hmask, nlt, b_le, b_pos)
+      | inr nge ↦
+            let h256 : (256 / 2 ^ shift) * 2 ^ shift ≡ 256 = omega only (b_pos, b_div256) in
+            let hq0 : q0 ≡ 256 = omega only (nge) in
+            let lhs_ge : 256 ≤ ((256 + h) / 2 ^ shift) * 2 ^ shift =
+                let d : 256 / 2 ^ shift ≤ (256 + h) / 2 ^ shift =
+                    (le-div_iff_mul-le b_pos).1 (omega only (h256)) in
+                let m = mul-le-mul_right (2 ^ shift) d in
+                omega only (h256, m) in
+            let rhs_ge : 256 ≤ ((n + h) / 2 ^ shift) * 2 ^ shift =
+                let d : 256 / 2 ^ shift ≤ (n + h) / 2 ^ shift =
+                    (le-div_iff_mul-le b_pos).1 (omega only (h256, nge)) in
+                let m = mul-le-mul_right (2 ^ shift) d in
+                omega only (h256, m) in
+            grind (hmask, hq0, lhs_ge, rhs_ge, b_le, b_pos)
+    ]
+bucket_snap_mask_eq_div (negsuc m) shift hshift =
+    let pb = pow2_le_128 shift hshift in
+    let b_le : 2 ^ shift ≤ 128 = pb.0 in
+    let b_pos : 0 < 2 ^ shift = pb.1 in
+    let h = 2 ^ shift / 2 in
+    let hmask : bit_and h (2 ^ 32 - 2 ^ shift) ≡ (h / 2 ^ shift) * 2 ^ shift =
+        bit_and_clear_low_bits 32 shift h omega (omega only (b_le)) in
+    let h_lt_b : h < 2 ^ shift = omega only (b_pos) in
+    let h_div0 : h / 2 ^ shift ≡ 0 =
+        let hlt1 : h / 2 ^ shift < 1 = (div-lt_iff_lt-mul b_pos).1 (omega only (h_lt_b)) in
+        omega only (hlt1) in
+    let cases : (suc m ≤ h) ⊎ (h < suc m) = omega in
+    elim cases [
+        inl mle ↦
+            let hdiff : (h - suc m) / 2 ^ shift ≡ 0 =
+                let hlt1 : (h - suc m) / 2 ^ shift < 1 = (div-lt_iff_lt-mul b_pos).1 (omega only (h_lt_b, mle)) in
+                omega only (hlt1) in
+            grind (hmask, h_div0, hdiff, mle, b_pos)
+      | inr mgt ↦
+            grind (hmask, h_div0, mgt, b_pos)
+    ]
+
+-- ============================================================================
+-- 2. 24-bit signed two's-complement pack/unpack round-trip & LE u32 assembly
+-- ============================================================================
+
+pub bytes3_or_eq_sum : (b0 b1 b2 : ℕ) → b0 < 256 → b1 < 256 → b2 < 256
+    → bit_or (bit_or b0 (b1 * 256)) (b2 * 65536) ≡ b0 + b1 * 256 + b2 * 65536
+bytes3_or_eq_sum b0 b1 b2 h0 h1 h2 =
+    let step1 : bit_or b0 (b1 * 256) ≡ b1 * 256 + b0 =
+        bit_or_comm b0 (b1 * 256) ∙ mul-two-pow-bit_or 8 b1 b0 h0 in
+    let lt16 : b1 * 256 + b0 < 2 ^ 16 = omega only (h0, h1) in
+    let step2 : bit_or (b1 * 256 + b0) (b2 * 65536) ≡ b2 * 65536 + (b1 * 256 + b0) =
+        bit_or_comm (b1 * 256 + b0) (b2 * 65536) ∙ mul-two-pow-bit_or 16 b2 (b1 * 256 + b0) lt16 in
+    ap (λ x. bit_or x (b2 * 65536)) step1 ∙ step2 ∙ omega
+
+bit_or_high_byte_eq_add : (raw : ℕ) → raw < 2 ^ 24 → bit_or raw 0xff000000 ≡ raw + 0xff000000
+bit_or_high_byte_eq_add raw rlt =
+    bit_or_comm raw 0xff000000 ∙ mul-two-pow-bit_or 24 255 raw rlt ∙ omega
+
+pub pack24_unpack24_roundtrip_pos :
+    (n : ℕ) → n < 2 ^ 23
+    → sign_extend_24_cond (n % 256) ((n / 256) % 256) ((n / 65536) % 256) ≡ pos n
+pack24_unpack24_roundtrip_pos n hlt =
+    let b0 = n % 256 in
+    let b1 = (n / 256) % 256 in
+    let b2 = (n / 65536) % 256 in
+    let hor : bit_or (bit_or b0 (b1 * 256)) (b2 * 65536) ≡ n =
+        bytes3_or_eq_sum b0 b1 b2 omega omega omega ∙ omega only (hlt) in
+    let hbit : bit_and n 0x800000 ≡ 0 =
+        let t : test_bit n 23 ≡ false = test_bit_of_lt-two-pow 23 n 23 hlt omega in
+        grind (bit_laws, digit_laws, t) in
+    grind (hor, hbit, hlt)
+
+pub pack24_unpack24_roundtrip_neg :
+    (m : ℕ) → m < 2 ^ 23
+    → let u = unsigned 32 (negsuc m) in
+      sign_extend_24_cond (u % 256) ((u / 256) % 256) ((u / 65536) % 256) ≡ negsuc m
+pack24_unpack24_roundtrip_neg m hlt =
+    let u = unsigned 32 (negsuc m) in
+    let raw = 2 ^ 24 - suc m in
+    let b0 = u % 256 in
+    let b1 = (u / 256) % 256 in
+    let b2 = (u / 65536) % 256 in
+    let hraw : b0 + b1 * 256 + b2 * 65536 ≡ raw = omega only (hlt) in
+    let hor : bit_or (bit_or b0 (b1 * 256)) (b2 * 65536) ≡ raw =
+        bytes3_or_eq_sum b0 b1 b2 omega omega omega ∙ hraw in
+    let hbit : bit_and raw 0x800000 ≡ 0x800000 =
+        let hge : 2 ^ 23 ≤ raw = omega only (hlt) in
+        let hrlt : raw < 2 ^ 24 = omega only (hlt) in
+        let t : test_bit raw 23 ≡ true =
+            let hdiv : raw / 2 ^ 23 ≡ 1 = omega only (hge, hrlt) in
+            test_bit_def raw 23 ∙ grind only (hdiv) in
+        grind (bit_laws, digit_laws, t) in
+    let hadd : bit_or raw 0xff000000 ≡ raw + 0xff000000 =
+        bit_or_high_byte_eq_add raw (omega only (hlt)) in
+    grind (hor, hbit, hadd, hlt)
+
+pub u32_le4_bytes_eq :
+    (w : ℕ) → w < 2 ^ 32
+    → u32_le4 (bit_and w 255) (bit_and (w / 256) 255) (bit_and (w / 65536) 255) (bit_and (w / 16777216) 255) ≡ w
+u32_le4_bytes_eq w h =
+    let b0 = bit_and-two-pow-sub-one 8 w in
+    let b1 = bit_and-two-pow-sub-one 8 (w / 256) in
+    let b2 = bit_and-two-pow-sub-one 8 (w / 65536) in
+    let b3 = bit_and-two-pow-sub-one 8 (w / 16777216) in
+    omega only (h, b0, b1, b2, b3)

@@ -1850,3 +1850,19 @@ rev4_u32-returns known =
         let hpow : 4 ^ (known.args.m - known.rev4_loop.rem) ≡ 4 ^ known.args.m = ap (λ e. 4 ^ e) hm0 in
         omega only (known.rev4_loop.invariant.1, hpow) in
     (heq, hlt)
+
+pub gather_stride_f32x8-returns {𝓁} : needs.gather_stride_f32x8-returns-goal {𝓁}
+gather_stride_f32x8-returns known l hlt =
+    let st = known.args.start in
+    let dr = known.args.stride in
+    elim l as (λ n. n < 8 → lane_f32 known.from_array.result n ≡ lane_f32 known.args.src.now (st + n * dr)) [
+      | zero ↦ λ _. grind only (known.from_array.ensures.value, elem_lane_f32 known.args.src.now st (st + 0 * dr) known.element-src.value omega known.element-src.is)
+      | suc zero ↦ λ _. grind only (known.from_array.ensures.value, elem_lane_f32 known.args.src.now (st + dr) (st + 1 * dr) known.element-src-2.value omega known.element-src-2.is)
+      | suc (suc zero) ↦ λ _. grind only (known.from_array.ensures.value, elem_lane_f32 known.args.src.now (st + dr * 2) (st + 2 * dr) known.element-src-3.value omega known.element-src-3.is)
+      | suc (suc (suc zero)) ↦ λ _. grind only (known.from_array.ensures.value, elem_lane_f32 known.args.src.now (st + dr * 3) (st + 3 * dr) known.element-src-4.value omega known.element-src-4.is)
+      | suc (suc (suc (suc zero))) ↦ λ _. grind only (known.from_array.ensures.value, elem_lane_f32 known.args.src.now (st + dr * 4) (st + 4 * dr) known.element-src-5.value omega known.element-src-5.is)
+      | suc (suc (suc (suc (suc zero)))) ↦ λ _. grind only (known.from_array.ensures.value, elem_lane_f32 known.args.src.now (st + dr * 5) (st + 5 * dr) known.element-src-6.value omega known.element-src-6.is)
+      | suc (suc (suc (suc (suc (suc zero))))) ↦ λ _. grind only (known.from_array.ensures.value, elem_lane_f32 known.args.src.now (st + dr * 6) (st + 6 * dr) known.element-src-7.value omega known.element-src-7.is)
+      | suc (suc (suc (suc (suc (suc (suc zero)))))) ↦ λ _. grind only (known.from_array.ensures.value, elem_lane_f32 known.args.src.now (st + dr * 7) (st + 7 * dr) known.element-src-8.value omega known.element-src-8.is)
+      | suc (suc (suc (suc (suc (suc (suc (suc _))))))) ↦ λ bad. absurd (omega only bad)
+    ] hlt

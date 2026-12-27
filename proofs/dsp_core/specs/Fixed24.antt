@@ -1,0 +1,47 @@
+-- Cleanroom Regime A specifications for 24-bit signed little-endian fixed-point
+-- sign extension, 4-byte little-endian `u32` assembly, and power-of-2 bucket quantization.
+-- Promoted from nianticlabs/spz (`MIT`).
+
+from Prim.Native.Nat use bit_and, bit_or, min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Int use signed
+from RattleIntegers.Integer use pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌/ℤ◌
+from native.Bool use eqb
+from std.Bool use cond
+
+-- Clamp a signed integer `ℤ` into `[0, 255]`.
+abbrev pub clamp_u8_z : ℤ → ℕ
+clamp_u8_z z = min (positive_part z) 255
+
+-- Power-of-2 bucket snapping via signed truncating division:
+--   q = (q + bucketSize/2) / bucketSize * bucketSize; clamp(q, 0, 255)
+abbrev pub bucket_snap_div_spec : ℤ → ℕ → ℕ
+bucket_snap_div_spec q shift =
+    let b = 2 ^ shift in
+    let h = b / 2 in
+    clamp_u8_z (((q +ℤ pos h) /ℤ pos b) *ℤ pos b)
+
+-- Branchless clamp + bitmask power-of-2 bucket snapping:
+--   q0 = clamp(q, 0, 256); min((q0 + half) & ~(bucketSize - 1), 255)
+abbrev pub bucket_snap_mask_spec : ℤ → ℕ → ℕ
+bucket_snap_mask_spec q shift =
+    let b = 2 ^ shift in
+    let h = b / 2 in
+    let q0 = min (positive_part q) 256 in
+    min (bit_and (q0 + h) (2 ^ 32 - b)) 255
+
+-- Conditional 24-bit two's-complement sign extension of 3 little-endian bytes.
+abbrev pub sign_extend_24_cond : ℕ → ℕ → ℕ → ℤ
+sign_extend_24_cond b0 b1 b2 =
+    let raw = bit_or (bit_or b0 (b1 * 256)) (b2 * 65536) in
+    let ext = cond (eqb (bit_and raw 0x800000) 0) raw (bit_or raw 0xff000000) in
+    signed 32 ext
+
+-- Arithmetic-shift 24-bit sign extension: `((raw << 8) as i32) >> 8`.
+abbrev pub sign_extend_24_shift : ℕ → ℕ → ℕ → ℤ
+sign_extend_24_shift b0 b1 b2 =
+    let raw = bit_or (bit_or b0 (b1 * 256)) (b2 * 65536) in
+    signed 32 ((raw * 256) % 2 ^ 32) /ℤ pos 256
+
+-- Little-endian 4-byte `u32` assembly over `ℕ`.
+abbrev pub u32_le4 : ℕ → ℕ → ℕ → ℕ → ℕ
+u32_le4 b0 b1 b2 b3 = b0 + b1 * 256 + b2 * 65536 + b3 * 16777216

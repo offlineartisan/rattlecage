@@ -37,3 +37,5 @@ pub mod FloatMinMax
 pub mod GeometryBounds
 pub mod ExactSmallDiv
 pub mod BitPackAlgebra
+pub mod Fixed24
+pub mod WignerSh

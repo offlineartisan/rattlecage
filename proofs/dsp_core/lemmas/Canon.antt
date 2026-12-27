@@ -2,10 +2,13 @@
 -- nothing. These close the gap between a SIMD lane (canonicalized) and a scalar spec.
 -- `canon` is the rule set: add it to a crate's `default_tactic`.
 
-from RattleIeee.Arithmetic use add, div, mul, mul_add, sqrt, sub
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed, float_as_unsigned
+from RattleIeee.Arithmetic use Rounding, add, div, mul, mul_add, sqrt, sub, to_whole
 from RattleIeee.Compare use le, lt
 from RattleIeee.Convert use rounded
-from RattleIeee.Float use Float, Format, canonicalize, neg
+from RattleIeee.Float use Float, Format, canonicalize, neg, with_sign
 from std.Bool use Bool, cond, false, true
 from std.Path use refl, ◌≡◌
 
@@ -83,6 +86,36 @@ canon_cond false _ _ = refl
 pub cond_canon_l : (b : Bool) (x y : Float) → canonicalize (cond b (canonicalize x) y) ≡ canonicalize (cond b x y)
 cond_canon_l true x _ = canon-idem x
 cond_canon_l false _ _ = refl
+
+-- Rounding to integer, IEEE min/max clamping, float->int casts, and abs-wrapped compare/div.
+-- Promoted from nianticlabs/spz (`MIT`).
+pub to_whole-canon : (mode : Rounding) (fmt : Format) (x : Float)
+    → to_whole mode fmt (canonicalize x) ≡ to_whole mode fmt x
+to_whole-canon _ _ _ = grind
+
+pub least-canon-l : (x y : Float) → canonicalize (least (canonicalize x) y) ≡ canonicalize (least x y)
+least-canon-l _ _ = grind
+
+pub greatest-canon-l : (x y : Float) → canonicalize (greatest (canonicalize x) y) ≡ canonicalize (greatest x y)
+greatest-canon-l _ _ = grind
+
+pub float_as_unsigned-canon : (bits : ℕ) (x : Float)
+    → float_as_unsigned bits (canonicalize x) ≡ float_as_unsigned bits x
+float_as_unsigned-canon _ _ = grind
+
+pub float_as_signed-canon : (bits : ℕ) (x : Float)
+    → float_as_signed bits (canonicalize x) ≡ float_as_signed bits x
+float_as_signed-canon _ _ = grind
+
+pub lt-abs-canon-l : (x y : Float) → lt (with_sign false (canonicalize x)) y ≡ lt (with_sign false x) y
+lt-abs-canon-l _ _ = grind
+
+pub lt-abs-canon-r : (x y : Float) → lt x (with_sign false (canonicalize y)) ≡ lt x (with_sign false y)
+lt-abs-canon-r _ _ = grind
+
+pub div-abs-canon-l : (fmt : Format) (x y : Float)
+    → div fmt (with_sign false (canonicalize x)) y ≡ div fmt (with_sign false x) y
+div-abs-canon-l _ _ _ = grind
 
 pub ruleset canon =
     ( add-canon-l, add-canon-r, sub-canon-l, sub-canon-r, mul-canon-l, mul-canon-r

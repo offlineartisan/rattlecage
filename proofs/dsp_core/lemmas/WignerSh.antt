@@ -1,0 +1,141 @@
+-- Cleanroom exact algebraic orthogonality & mutual-inverse theorems over ℚ for
+-- real spherical harmonics Wigner-D R_x(±π/2) rotations on bands l = 1, 2, 3, 4 (0 axioms).
+-- Promoted from nianticlabs/spz (`MIT`).
+
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Path use refl, ◌≡◌
+
+-- Band l = 1 (3x3)
+pub wigner_rx90_b1_inv_q :
+    (t0 t1 t2 : ℚ)
+    → let p0 = t1 in
+      let p1 = 𝟘 -ℚ t0 in
+      let p2 = t2 in
+      ((𝟘 -ℚ p1) ≡ t0) × (p0 ≡ t1) × (p2 ≡ t2)
+wigner_rx90_b1_inv_q t0 t1 t2 =
+    (ring (reify atom) unfold alike in tt, refl, refl)
+
+pub wigner_rx90_b1_norm_q :
+    (t0 t1 t2 : ℚ)
+    → let p0 = t1 in
+      let p1 = 𝟘 -ℚ t0 in
+      let p2 = t2 in
+      p0 *ℚ p0 +ℚ p1 *ℚ p1 +ℚ p2 *ℚ p2 ≡ t0 *ℚ t0 +ℚ t1 *ℚ t1 +ℚ t2 *ℚ t2
+wigner_rx90_b1_norm_q t0 t1 t2 = ring (reify atom) unfold alike in tt
+
+-- Band l = 2 (5x5): a = sqrt(3)/2, h05 = 1/2, h05^2 + a^2 = 1
+pub wigner_rx90_b2_inv_q :
+    (a h05 t0 t1 t2 t3 t4 : ℚ)
+    → h05 *ℚ h05 +ℚ a *ℚ a ≡ 𝟙
+    → let p0 = t3 in
+      let p1 = 𝟘 -ℚ t1 in
+      let p2 = (𝟘 -ℚ h05) *ℚ t2 -ℚ a *ℚ t4 in
+      let p3 = 𝟘 -ℚ t0 in
+      let p4 = (𝟘 -ℚ a) *ℚ t2 +ℚ h05 *ℚ t4 in
+      let q0 = 𝟘 -ℚ p3 in
+      let q1 = 𝟘 -ℚ p1 in
+      let q2 = (𝟘 -ℚ h05) *ℚ p2 -ℚ a *ℚ p4 in
+      let q3 = p0 in
+      let q4 = (𝟘 -ℚ a) *ℚ p2 +ℚ h05 *ℚ p4 in
+      (q0 ≡ t0) × (q1 ≡ t1) × (q2 ≡ t2) × (q3 ≡ t3) × (q4 ≡ t4)
+wigner_rx90_b2_inv_q a h05 t0 t1 t2 t3 t4 hu =
+    ( ring (reify atom) unfold alike in tt
+    , ring (reify atom) unfold alike in tt
+    , let m2 = multiple t2 hu in lin m2 (reify atom) unfold follows in tt
+    , refl
+    , let m4 = multiple t4 hu in lin m4 (reify atom) unfold follows in tt )
+
+pub wigner_rx90_b2_norm_q :
+    (a h05 t0 t1 t2 t3 t4 : ℚ)
+    → h05 *ℚ h05 +ℚ a *ℚ a ≡ 𝟙
+    → let p0 = t3 in
+      let p1 = 𝟘 -ℚ t1 in
+      let p2 = (𝟘 -ℚ h05) *ℚ t2 -ℚ a *ℚ t4 in
+      let p3 = 𝟘 -ℚ t0 in
+      let p4 = (𝟘 -ℚ a) *ℚ t2 +ℚ h05 *ℚ t4 in
+      p0 *ℚ p0 +ℚ p1 *ℚ p1 +ℚ p2 *ℚ p2 +ℚ p3 *ℚ p3 +ℚ p4 *ℚ p4
+      ≡ t0 *ℚ t0 +ℚ t1 *ℚ t1 +ℚ t2 *ℚ t2 +ℚ t3 *ℚ t3 +ℚ t4 *ℚ t4
+wigner_rx90_b2_norm_q a h05 t0 t1 t2 t3 t4 hu =
+    let m = multiple (t2 *ℚ t2 +ℚ t4 *ℚ t4) hu in
+    lin m (reify atom) unfold follows in tt
+
+-- Band l = 3 (7x7): a = sqrt(5/8), b = sqrt(3/8), c = sqrt(15)/4, q25 = 1/4
+pub wigner_rx90_b3_inv_q :
+    (a b c q25 s0 s1 s2 s3 s4 s5 s6 : ℚ)
+    → a *ℚ a +ℚ b *ℚ b ≡ 𝟙 → q25 *ℚ q25 +ℚ c *ℚ c ≡ 𝟙
+    → let p0 = (𝟘 -ℚ a) *ℚ s3 +ℚ b *ℚ s5 in
+      let p1 = 𝟘 -ℚ s1 in
+      let p2 = (𝟘 -ℚ b) *ℚ s3 -ℚ a *ℚ s5 in
+      let p3 = a *ℚ s0 +ℚ b *ℚ s2 in
+      let p4 = (𝟘 -ℚ q25) *ℚ s4 -ℚ c *ℚ s6 in
+      let p5 = (𝟘 -ℚ b) *ℚ s0 +ℚ a *ℚ s2 in
+      let p6 = (𝟘 -ℚ c) *ℚ s4 +ℚ q25 *ℚ s6 in
+      let q0 = a *ℚ p3 -ℚ b *ℚ p5 in
+      let q1 = 𝟘 -ℚ p1 in
+      let q2 = b *ℚ p3 +ℚ a *ℚ p5 in
+      let q3 = (𝟘 -ℚ a) *ℚ p0 -ℚ b *ℚ p2 in
+      let q4 = (𝟘 -ℚ q25) *ℚ p4 -ℚ c *ℚ p6 in
+      let q5 = b *ℚ p0 -ℚ a *ℚ p2 in
+      let q6 = (𝟘 -ℚ c) *ℚ p4 +ℚ q25 *ℚ p6 in
+      (q0 ≡ s0) × (q1 ≡ s1) × (q2 ≡ s2) × (q3 ≡ s3) × (q4 ≡ s4) × (q5 ≡ s5) × (q6 ≡ s6)
+wigner_rx90_b3_inv_q a b c q25 s0 s1 s2 s3 s4 s5 s6 hab hqc =
+    ( let m0 = multiple s0 hab in lin m0 (reify atom) unfold follows in tt
+    , ring (reify atom) unfold alike in tt
+    , let m2 = multiple s2 hab in lin m2 (reify atom) unfold follows in tt
+    , let m3 = multiple s3 hab in lin m3 (reify atom) unfold follows in tt
+    , let m4 = multiple s4 hqc in lin m4 (reify atom) unfold follows in tt
+    , let m5 = multiple s5 hab in lin m5 (reify atom) unfold follows in tt
+    , let m6 = multiple s6 hqc in lin m6 (reify atom) unfold follows in tt )
+
+pub wigner_rx90_b3_norm_q :
+    (a b c q25 s0 s1 s2 s3 s4 s5 s6 : ℚ)
+    → a *ℚ a +ℚ b *ℚ b ≡ 𝟙 → q25 *ℚ q25 +ℚ c *ℚ c ≡ 𝟙
+    → let p0 = (𝟘 -ℚ a) *ℚ s3 +ℚ b *ℚ s5 in
+      let p1 = 𝟘 -ℚ s1 in
+      let p2 = (𝟘 -ℚ b) *ℚ s3 -ℚ a *ℚ s5 in
+      let p3 = a *ℚ s0 +ℚ b *ℚ s2 in
+      let p4 = (𝟘 -ℚ q25) *ℚ s4 -ℚ c *ℚ s6 in
+      let p5 = (𝟘 -ℚ b) *ℚ s0 +ℚ a *ℚ s2 in
+      let p6 = (𝟘 -ℚ c) *ℚ s4 +ℚ q25 *ℚ s6 in
+      p0 *ℚ p0 +ℚ p1 *ℚ p1 +ℚ p2 *ℚ p2 +ℚ p3 *ℚ p3 +ℚ p4 *ℚ p4 +ℚ p5 *ℚ p5 +ℚ p6 *ℚ p6
+      ≡ s0 *ℚ s0 +ℚ s1 *ℚ s1 +ℚ s2 *ℚ s2 +ℚ s3 *ℚ s3 +ℚ s4 *ℚ s4 +ℚ s5 *ℚ s5 +ℚ s6 *ℚ s6
+wigner_rx90_b3_norm_q a b c q25 s0 s1 s2 s3 s4 s5 s6 hab hqc =
+    let m1 = multiple (s0 *ℚ s0 +ℚ s2 *ℚ s2 +ℚ s3 *ℚ s3 +ℚ s5 *ℚ s5) hab in
+    let m2 = multiple (s4 *ℚ s4 +ℚ s6 *ℚ s6) hqc in
+    lin (m1 & m2) (reify atom) unfold follows in tt
+
+-- Band l = 4 (9x9): exact block orthogonality
+pub wigner_rx90_b4_norm_q :
+    (u v w q75 r5 r35 q38 q50 q18 s0 s1 s2 s3 s4 s5 s6 s7 s8 : ℚ)
+    → u *ℚ u +ℚ v *ℚ v ≡ 𝟙
+    → q75 *ℚ q75 +ℚ w *ℚ w ≡ 𝟙
+    → q38 *ℚ q38 +ℚ r5 *ℚ r5 +ℚ r35 *ℚ r35 ≡ 𝟙
+    → r5 *ℚ r5 +ℚ q50 *ℚ q50 +ℚ w *ℚ w ≡ 𝟙
+    → r35 *ℚ r35 +ℚ w *ℚ w +ℚ q18 *ℚ q18 ≡ 𝟙
+    → q38 *ℚ r5 +ℚ r5 *ℚ q50 -ℚ r35 *ℚ w ≡ 𝟘
+    → q38 *ℚ r35 -ℚ r5 *ℚ w +ℚ r35 *ℚ q18 ≡ 𝟘
+    → r5 *ℚ r35 -ℚ q50 *ℚ w -ℚ w *ℚ q18 ≡ 𝟘
+    → let p0 = (𝟘 -ℚ u) *ℚ s5 +ℚ v *ℚ s7 in
+      let p1 = (𝟘 -ℚ q75) *ℚ s1 +ℚ w *ℚ s3 in
+      let p2 = (𝟘 -ℚ v) *ℚ s5 -ℚ u *ℚ s7 in
+      let p3 = w *ℚ s1 +ℚ q75 *ℚ s3 in
+      let p4 = q38 *ℚ s4 +ℚ r5 *ℚ s6 +ℚ r35 *ℚ s8 in
+      let p5 = u *ℚ s0 +ℚ v *ℚ s2 in
+      let p6 = r5 *ℚ s4 +ℚ q50 *ℚ s6 -ℚ w *ℚ s8 in
+      let p7 = (𝟘 -ℚ v) *ℚ s0 +ℚ u *ℚ s2 in
+      let p8 = r35 *ℚ s4 -ℚ w *ℚ s6 +ℚ q18 *ℚ s8 in
+      p0 *ℚ p0 +ℚ p1 *ℚ p1 +ℚ p2 *ℚ p2 +ℚ p3 *ℚ p3 +ℚ p4 *ℚ p4
+      +ℚ p5 *ℚ p5 +ℚ p6 *ℚ p6 +ℚ p7 *ℚ p7 +ℚ p8 *ℚ p8
+      ≡ s0 *ℚ s0 +ℚ s1 *ℚ s1 +ℚ s2 *ℚ s2 +ℚ s3 *ℚ s3 +ℚ s4 *ℚ s4
+        +ℚ s5 *ℚ s5 +ℚ s6 *ℚ s6 +ℚ s7 *ℚ s7 +ℚ s8 *ℚ s8
+wigner_rx90_b4_norm_q u v w q75 r5 r35 q38 q50 q18 s0 s1 s2 s3 s4 s5 s6 s7 s8 huv hqw h44 h66 h88 h46 h48 h68 =
+    let m1 = multiple (s0 *ℚ s0 +ℚ s2 *ℚ s2 +ℚ s5 *ℚ s5 +ℚ s7 *ℚ s7) huv in
+    let m2 = multiple (s1 *ℚ s1 +ℚ s3 *ℚ s3) hqw in
+    let m3 = multiple (s4 *ℚ s4) h44 in
+    let m4 = multiple (s6 *ℚ s6) h66 in
+    let m5 = multiple (s8 *ℚ s8) h88 in
+    let m6 = multiple ((𝟙 +ℚ 𝟙) *ℚ s4 *ℚ s6) h46 in
+    let m7 = multiple ((𝟙 +ℚ 𝟙) *ℚ s4 *ℚ s8) h48 in
+    let m8 = multiple ((𝟙 +ℚ 𝟙) *ℚ s6 *ℚ s8) h68 in
+    lin (m1 & m2 & m3 & m4 & m5 & m6 & m7 & m8) (reify atom) unfold follows in tt

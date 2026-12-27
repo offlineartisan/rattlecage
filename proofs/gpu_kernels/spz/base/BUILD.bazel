@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "spz_base",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//dsp_core",
+        "//math_f32/exp_tanh:kokkos_simd_exp_tanh",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "spz_base_test",
+    size = "small",
+    crate = ":spz_base",
+    proved = True,
+)

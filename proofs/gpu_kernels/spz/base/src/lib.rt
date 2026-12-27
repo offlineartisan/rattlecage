@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved scalar reference kernels (`spz_base`) for nianticlabs/spz.
+//!
+//! All functions are `#![total]` with 0 axioms and exact Regime A / B specifications
+//! shared with `spz_opt` (AVX2 `f32x8` / `i32x8`). Reuses `//dsp_core`
+//! and `//math_f32/exp_tanh`.
+
+use core::simd::prelude::*;
+use dsp_core::{add32, div32, mul32, neg32, sub32};
+use kokkos_simd_exp_tanh::exp_f32;
+
+ghost { from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed, float_as_unsigned };
+ghost { from RattleIeee.Convert use of_int };
+ghost { from RattleIeee.Float use binary32, canonicalize };
+ghost { from native.List use get_or };
+
+const C10: f32 = 10.0_f32;
+const C16: f32 = 16.0_f32;
+const C128: f32 = 128.0_f32;
+const INV128: f32 = 0.0078125_f32;
+const C255: f32 = 255.0_f32;
+const C38_25: f32 = 38.25_f32;
+const C127_5: f32 = 127.5_f32;
+const C0_5: f32 = 0.5_f32;
+const NEG0_5: f32 = -0.5_f32;
+const C511: f32 = 511.0_f32;
+const SQRT1_2: f32 = 0.707106781186547524401_f32;
+const NEG_SQRT3_2: f32 = -0.8660253882_f32;       // 0xbf5db3d7
+const SQRT5_8: f32 = 0.7905694246_f32;            // 0x3f4a62c2
+const NEG_SQRT5_8: f32 = -0.7905694246_f32;       // 0xbf4a62c2
+const SQRT3_8: f32 = 0.612372458_f32;             // 0x3f1cc471
+const NEG_SQRT3_8: f32 = -0.612372458_f32;        // 0xbf1cc471
+const C0_25: f32 = 0.25_f32;
+const NEG0_25: f32 = -0.25_f32;
+const NEG_SQRT15_4: f32 = -0.9682458639_f32;      // 0xbf77def6
+
+// ============================================================================
+// Scalar element helpers
+// ============================================================================
+
+#[inline(always)]
+pub fn f32_to_u8(x: f32) -> u8
+    ensures { result ≡ float_as_unsigned 8 x }
+{
+    f32x2::from_array([x, 0.0_f32]).cast::<u8>().to_array()[0]
+}
+
+#[inline(always)]
+pub fn f32_to_i32(x: f32) -> i32
+    ensures { result ≡ float_as_signed 32 x }
+{
+    f32x2::from_array([x, 0.0_f32]).cast::<i32>().to_array()[0]
+}
+
+#[inline(always)]
+pub fn f32_to_u32(x: f32) -> u32
+    ensures { result ≡ float_as_unsigned 32 x }
+{
+    f32x2::from_array([x, 0.0_f32]).cast::<u32>().to_array()[0]
+}
+
+#[inline(always)]
+pub fn i32_to_f32(x: i32) -> f32
+    ensures { result ≡ of_int binary32 x }
+{
+    i32x2::from_array([x, 0]).cast::<f32>().to_array()[0]
+}
+
+#[inline(always)]
+pub fn to_u8_scalar(x: f32) -> u8
+    ensures { result ≡ specs.to_u8_spec x }
+{
+    f32_to_u8(x.round().max(0.0_f32).min(C255))
+}
+
+#[inline(always)]
+pub fn quantize_sh_scalar(x: f32, shift: u32) -> u8
+    requires { shift ≤ 7 }
+    ensures { result ≡ specs.quantize_sh_spec x shift }
+{
+    let r = mul32(x, C128).round();
+    let q = f32_to_i32(add32(r, C128));
+    let b: u32 = 1_u32 << shift;
+    let half: u32 = b >> 1;
+    let q0: u32 = if q < 0 { 0 } else if q > 256 { 256 } else { q as u32 };
+    let mask: u32 = !(b - 1);
+    let snapped: u32 = (q0 + half) & mask;
+    let clamped: u32 = if snapped > 255 { 255 } else { snapped };
+    clamped as u8
+}
+
+#[inline(always)]
+pub fn pack_scale_scalar(x: f32) -> u8
+    ensures { result ≡ specs.pack_scale_spec x }
+{
+    to_u8_scalar(mul32(add32(x, C10), C16))
+}
+
+#[inline(always)]
+pub fn pack_color_scalar(x: f32) -> u8
+    ensures { result ≡ specs.pack_color_spec x }
+{
+    to_u8_scalar(add32(mul32(x, C38_25), C127_5))
+}
+
+#[inline(always)]
+pub fn pack_alpha_scalar(x: f32) -> u8
+    ensures { result ≡ specs.pack_alpha_spec x }
+{
+    let e = exp_f32(neg32(x));
+    let s = div32(1.0_f32, add32(1.0_f32, e));
+    to_u8_scalar(mul32(s, C255))
+}
+
+#[inline(always)]
+pub fn unquantize_sh_scalar(u: u8) -> f32
+    ensures { canonicalize result ≡ specs.unquantize_sh_spec u }
+{
+    mul32(sub32(u as f32, C128), INV128)
+}
+
+#[inline(always)]
+pub fn unpack_pos24_scalar(b0: u8, b1: u8, b2: u8, inv_scale: f32) -> f32
+    ensures { canonicalize result ≡ specs.unpack_pos24_spec b0 b1 b2 inv_scale }
+{
+    let raw: u32 = (b0 as u32) | ((b1 as u32) << 8) | ((b2 as u32) << 16);
+    let ext: u32 = if (raw & 0x80_0000_u32) == 0 { raw } else { raw | 0xff00_0000_u32 };
+    let fixed: i32 = ext.cast_signed();
+    mul32(i32_to_f32(fixed), inv_scale)
+}
+
+// ============================================================================
+// 1–4. Batch quantizers (SH, scales, colors, alphas)
+// ============================================================================
+
+pub fn pack_sh_base(src: &[f32], dst: &mut [u8], shift: u32)
+    requires { (length src.now ≡ length dst.old) × (shift ≤ 7) }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < length src.now →
+            get_or dst.new k 0 ≡ specs.quantize_sh_spec (specs.lane_f32 src.now k) shift
+    }
+{
+    let n = src.len();
+    let mut i: usize = 0;
+    while i < n {
+        dst[i] = quantize_sh_scalar(src[i], shift);
+        i += 1;
+    }
+}
+
+pub fn pack_scales_base(src: &[f32], dst: &mut [u8])
+    requires { length src.now ≡ length dst.old }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < length src.now →
+            get_or dst.new k 0 ≡ specs.pack_scale_spec (specs.lane_f32 src.now k)
+    }
+{
+    let n = src.len();
+    let mut i: usize = 0;
+    while i < n {
+        dst[i] = pack_scale_scalar(src[i]);
+        i += 1;
+    }
+}
+
+pub fn pack_colors_base(src: &[f32], dst: &mut [u8])
+    requires { length src.now ≡ length dst.old }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < length src.now →
+            get_or dst.new k 0 ≡ specs.pack_color_spec (specs.lane_f32 src.now k)
+    }
+{
+    let n = src.len();
+    let mut i: usize = 0;
+    while i < n {
+        dst[i] = pack_color_scalar(src[i]);
+        i += 1;
+    }
+}
+
+pub fn pack_alphas_base(src: &[f32], dst: &mut [u8])
+    requires { length src.now ≡ length dst.old }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < length src.now →
+            get_or dst.new k 0 ≡ specs.pack_alpha_spec (specs.lane_f32 src.now k)
+    }
+{
+    let n = src.len();
+    let mut i: usize = 0;
+    while i < n {
+        dst[i] = pack_alpha_scalar(src[i]);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 5–6. 24-bit signed fixed-point positions pack & unpack
+// ============================================================================
+
+pub fn pack_positions_24_base(src: &[f32], dst: &mut [u8], scale: f32)
+    requires { length dst.old ≡ length src.now * 3 }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < length src.now →
+            (get_or dst.new (k * 3) 0 ≡ specs.pos24_byte0 (specs.lane_f32 src.now k) scale)
+            × (get_or dst.new (k * 3 + 1) 0 ≡ specs.pos24_byte1 (specs.lane_f32 src.now k) scale)
+            × (get_or dst.new (k * 3 + 2) 0 ≡ specs.pos24_byte2 (specs.lane_f32 src.now k) scale)
+    }
+{
+    let n = src.len();
+    let mut i: usize = 0;
+    while i < n {
+        let fixed: i32 = f32_to_i32(mul32(src[i], scale).round());
+        let u: u32 = fixed.cast_unsigned();
+        let off = i * 3;
+        dst[off] = (u & 0xff) as u8;
+        dst[off + 1] = ((u >> 8) & 0xff) as u8;
+        dst[off + 2] = ((u >> 16) & 0xff) as u8;
+        i += 1;
+    }
+}
+
+pub fn unpack_positions_24_base(src: &[u8], dst: &mut [f32], inv_scale: f32)
+    requires { length src.now ≡ length dst.old * 3 }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < length dst.old →
+            specs.clane_f32 dst.new k
+            ≡ specs.unpack_pos24_spec
+                (get_or src.now (k * 3) 0)
+                (get_or src.now (k * 3 + 1) 0)
+                (get_or src.now (k * 3 + 2) 0)
+                inv_scale
+    }
+{
+    let n = dst.len();
+    let mut i: usize = 0;
+    while i < n {
+        let off = i * 3;
+        dst[i] = unpack_pos24_scalar(src[off], src[off + 1], src[off + 2], inv_scale);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 7–8. SH unquantize & u8 LUT unpack (alphas / colors / scales)
+// ============================================================================
+
+pub fn unpack_sh_base(src: &[u8], dst: &mut [f32])
+    requires { length src.now ≡ length dst.old }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < length src.now →
+            specs.clane_f32 dst.new k ≡ specs.unquantize_sh_spec (get_or src.now k 0)
+    }
+{
+    let n = src.len();
+    let mut i: usize = 0;
+    while i < n {
+        dst[i] = unquantize_sh_scalar(src[i]);
+        i += 1;
+    }
+}
+
+pub fn unpack_u8_lut_base(src: &[u8], lut: &[f32], dst: &mut [f32])
+    requires { (length src.now ≡ length dst.old) × (length lut.now ≡ 256) }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < length src.now →
+            specs.lane_f32 dst.new k ≡ specs.lane_f32 lut.now (get_or src.now k 0)
+    }
+{
+    let n = src.len();
+    let mut i: usize = 0;
+    while i < n {
+        let idx = src[i] as usize;
+        dst[i] = lut[idx];
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 9–10. Quaternion Smallest-Three unpack & pack
+// ============================================================================
+
+#[inline(always)]
+pub fn unpack_quat_st_one(b0: u8, b1: u8, b2: u8, b3: u8, lut: &[f32]) -> (f32, f32, f32, f32)
+    requires { length lut.now ≡ 1024 }
+    ensures r0 { canonicalize result.0 ≡ canonicalize (specs.quat_st_lane lut.now (specs.u32_le4 b0 b1 b2 b3) 0) }
+    ensures r1 { canonicalize result.1 ≡ canonicalize (specs.quat_st_lane lut.now (specs.u32_le4 b0 b1 b2 b3) 1) }
+    ensures r2 { canonicalize result.2 ≡ canonicalize (specs.quat_st_lane lut.now (specs.u32_le4 b0 b1 b2 b3) 2) }
+    ensures r3 { canonicalize result.3 ≡ canonicalize (specs.quat_st_lane lut.now (specs.u32_le4 b0 b1 b2 b3) 3) }
+{
+    let w: u32 = (b0 as u32) + ((b1 as u32) << 8) + ((b2 as u32) << 16) + ((b3 as u32) << 24);
+    let il: u32 = w >> 30;
+    let vl: f32 = lut[(w & 0x3ff) as usize];
+    let vm: f32 = lut[((w >> 10) & 0x3ff) as usize];
+    let vh: f32 = lut[((w >> 20) & 0x3ff) as usize];
+    let s1 = add32(0.0_f32, mul32(vl, vl));
+    let s2 = add32(s1, mul32(vm, vm));
+    let s3 = add32(s2, mul32(vh, vh));
+    let vmax = sub32(1.0_f32, s3).sqrt();
+    if il == 0 {
+        (vmax, vh, vm, vl)
+    } else if il == 1 {
+        (vh, vmax, vm, vl)
+    } else if il == 2 {
+        (vh, vm, vmax, vl)
+    } else {
+        (vh, vm, vl, vmax)
+    }
+}
+
+pub fn unpack_quat_st_base(src: &[u8], lut: &[f32], dst: &mut [f32], num_points: usize)
+    requires {
+        (length src.now ≡ num_points * 4)
+        × (length dst.old ≡ num_points * 4)
+        × (length lut.now ≡ 1024)
+    }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (q : ℕ) → q < num_points → (j : ℕ) → j < 4 →
+            specs.clane_f32 dst.new (q * 4 + j)
+            ≡ canonicalize (specs.quat_st_lane lut.now
+                (specs.u32_le4
+                    (get_or src.now (q * 4) 0)
+                    (get_or src.now (q * 4 + 1) 0)
+                    (get_or src.now (q * 4 + 2) 0)
+                    (get_or src.now (q * 4 + 3) 0))
+                j)
+    }
+{
+    let mut p: usize = 0;
+    while p < num_points {
+        let off = p * 4;
+        let (r0, r1, r2, r3) =
+            unpack_quat_st_one(src[off], src[off + 1], src[off + 2], src[off + 3], lut);
+        dst[off] = r0;
+        dst[off + 1] = r1;
+        dst[off + 2] = r2;
+        dst[off + 3] = r3;
+        p += 1;
+    }
+}
+
+#[inline(always)]
+pub fn quat_st_enc10_scalar(q: f32, neg_largest: bool) -> u32
+    ensures { result ≡ specs.quat_st_enc10 q neg_largest }
+{
+    let negbit: u32 = if (q < 0.0_f32) != neg_largest { 1 } else { 0 };
+    let mag: u32 = f32_to_u32(add32(mul32(C511, div32(q.abs(), SQRT1_2)), C0_5));
+    (negbit << 9) | mag
+}
+
+#[inline(always)]
+pub fn quat_argmax4_scalar(q0: f32, q1: f32, q2: f32, q3: f32) -> u32
+    ensures { result ≡ specs.quat_argmax4 q0 q1 q2 q3 }
+{
+    let a0 = q0.abs();
+    let a1 = q1.abs();
+    let a2 = q2.abs();
+    let a3 = q3.abs();
+    let (i1, m1): (u32, f32) = if a0 < a1 { (1, a1) } else { (0, a0) };
+    let (i2, m2): (u32, f32) = if m1 < a2 { (2, a2) } else { (i1, m1) };
+    if m2 < a3 { 3 } else { i2 }
+}
+
+#[inline(always)]
+pub fn pack_quat_st_one(
+    rx: f32,
+    ry: f32,
+    rz: f32,
+    rw: f32,
+    flip_x: f32,
+    flip_y: f32,
+    flip_z: f32,
+) -> u32
+    ensures { result ≡ specs.pack_quat_st_word rx ry rz rw flip_x flip_y flip_z }
+{
+    let n = add32(add32(add32(mul32(rx, rx), mul32(ry, ry)), mul32(rz, rz)), mul32(rw, rw)).sqrt();
+    let q0 = mul32(div32(rx, n), flip_x);
+    let q1 = mul32(div32(ry, n), flip_y);
+    let q2 = mul32(div32(rz, n), flip_z);
+    let q3 = div32(rw, n);
+    let il = quat_argmax4_scalar(q0, q1, q2, q3);
+    let ql = if il == 0 {
+        q0
+    } else if il == 1 {
+        q1
+    } else if il == 2 {
+        q2
+    } else {
+        q3
+    };
+    let neg_l = ql < 0.0_f32;
+    let c0 = quat_st_enc10_scalar(q0, neg_l);
+    let c1 = quat_st_enc10_scalar(q1, neg_l);
+    let c2 = quat_st_enc10_scalar(q2, neg_l);
+    let c3 = quat_st_enc10_scalar(q3, neg_l);
+    if il == 0 {
+        (0_u32 << 30) | (c1 << 20) | (c2 << 10) | c3
+    } else if il == 1 {
+        (1_u32 << 30) | (c0 << 20) | (c2 << 10) | c3
+    } else if il == 2 {
+        (2_u32 << 30) | (c0 << 20) | (c1 << 10) | c3
+    } else {
+        (3_u32 << 30) | (c0 << 20) | (c1 << 10) | c2
+    }
+}
+
+pub fn pack_quat_st_base(
+    src: &[f32],
+    dst: &mut [u8],
+    num_points: usize,
+    flip_x: f32,
+    flip_y: f32,
+    flip_z: f32,
+)
+    requires {
+        (length src.now ≡ num_points * 4)
+        × (length dst.old ≡ num_points * 4)
+    }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (q : ℕ) → q < num_points →
+            specs.u32_le4
+                (get_or dst.new (q * 4) 0)
+                (get_or dst.new (q * 4 + 1) 0)
+                (get_or dst.new (q * 4 + 2) 0)
+                (get_or dst.new (q * 4 + 3) 0)
+            ≡ specs.pack_quat_st_word
+                (specs.lane_f32 src.now (q * 4))
+                (specs.lane_f32 src.now (q * 4 + 1))
+                (specs.lane_f32 src.now (q * 4 + 2))
+                (specs.lane_f32 src.now (q * 4 + 3))
+                flip_x flip_y flip_z
+    }
+{
+    let mut p: usize = 0;
+    while p < num_points {
+        let off = p * 4;
+        let w = pack_quat_st_one(
+            src[off],
+            src[off + 1],
+            src[off + 2],
+            src[off + 3],
+            flip_x,
+            flip_y,
+            flip_z,
+        );
+        dst[off] = (w & 0xff) as u8;
+        dst[off + 1] = ((w >> 8) & 0xff) as u8;
+        dst[off + 2] = ((w >> 16) & 0xff) as u8;
+        dst[off + 3] = ((w >> 24) & 0xff) as u8;
+        p += 1;
+    }
+}
+
+// ============================================================================
+// 11. SH Band-2 & Band-3 Wigner-D R_x(+pi/2) contiguous 3-channel RGB kernels
+// ============================================================================
+
+#[inline(always)]
+pub fn rotate_sh_band2_plus_ch(src: &[f32], dst: &mut [f32], base: usize, c: usize)
+    requires { (base + 15 ≤ length src.now) × (base + 15 ≤ length dst.old) × (c < 3) }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < 5 →
+            specs.clane_f32 dst.new (base + k * 3 + c)
+            ≡ specs.sh_band2_plus_coeff
+                (specs.lane_f32 src.now (base + c))
+                (specs.lane_f32 src.now (base + 3 + c))
+                (specs.lane_f32 src.now (base + 6 + c))
+                (specs.lane_f32 src.now (base + 9 + c))
+                (specs.lane_f32 src.now (base + 12 + c))
+                k
+    }
+    ensures other {
+        (idx : ℕ) → idx < length dst.old
+        → idx ≢ base + c → idx ≢ base + 3 + c → idx ≢ base + 6 + c
+        → idx ≢ base + 9 + c → idx ≢ base + 12 + c
+        → specs.lane_f32 dst.new idx ≡ specs.lane_f32 dst.old idx
+    }
+{
+    let s0 = src[base + c];
+    let s1 = src[base + 3 + c];
+    let s2 = src[base + 6 + c];
+    let s3 = src[base + 9 + c];
+    let s4 = src[base + 12 + c];
+    dst[base + c] = s3;
+    dst[base + 3 + c] = neg32(s1);
+    dst[base + 6 + c] = add32(mul32(NEG0_5, s2), mul32(NEG_SQRT3_2, s4));
+    dst[base + 9 + c] = neg32(s0);
+    dst[base + 12 + c] = add32(mul32(NEG_SQRT3_2, s2), mul32(C0_5, s4));
+}
+
+pub fn rotate_sh_band2_plus_base(src: &[f32], dst: &mut [f32], num_points: usize)
+    requires {
+        (length src.now ≡ num_points * 15)
+        × (length dst.old ≡ num_points * 15)
+    }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (q : ℕ) → q < num_points → (c : ℕ) → c < 3 → (k : ℕ) → k < 5 →
+            specs.clane_f32 dst.new (q * 15 + k * 3 + c)
+            ≡ specs.sh_band2_plus_coeff
+                (specs.lane_f32 src.now (q * 15 + c))
+                (specs.lane_f32 src.now (q * 15 + 3 + c))
+                (specs.lane_f32 src.now (q * 15 + 6 + c))
+                (specs.lane_f32 src.now (q * 15 + 9 + c))
+                (specs.lane_f32 src.now (q * 15 + 12 + c))
+                k
+    }
+{
+    let mut p: usize = 0;
+    while p < num_points {
+        let base = p * 15;
+        rotate_sh_band2_plus_ch(src, dst, base, 0);
+        rotate_sh_band2_plus_ch(src, dst, base, 1);
+        rotate_sh_band2_plus_ch(src, dst, base, 2);
+        p += 1;
+    }
+}
+
+#[inline(always)]
+pub fn rotate_sh_band3_plus_ch(src: &[f32], dst: &mut [f32], base: usize, c: usize)
+    requires { (base + 21 ≤ length src.now) × (base + 21 ≤ length dst.old) × (c < 3) }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < 7 →
+            specs.clane_f32 dst.new (base + k * 3 + c)
+            ≡ specs.sh_band3_plus_coeff
+                (specs.lane_f32 src.now (base + c))
+                (specs.lane_f32 src.now (base + 3 + c))
+                (specs.lane_f32 src.now (base + 6 + c))
+                (specs.lane_f32 src.now (base + 9 + c))
+                (specs.lane_f32 src.now (base + 12 + c))
+                (specs.lane_f32 src.now (base + 15 + c))
+                (specs.lane_f32 src.now (base + 18 + c))
+                k
+    }
+    ensures other {
+        (idx : ℕ) → idx < length dst.old
+        → idx ≢ base + c → idx ≢ base + 3 + c → idx ≢ base + 6 + c
+        → idx ≢ base + 9 + c → idx ≢ base + 12 + c → idx ≢ base + 15 + c → idx ≢ base + 18 + c
+        → specs.lane_f32 dst.new idx ≡ specs.lane_f32 dst.old idx
+    }
+{
+    let s0 = src[base + c];
+    let s1 = src[base + 3 + c];
+    let s2 = src[base + 6 + c];
+    let s3 = src[base + 9 + c];
+    let s4 = src[base + 12 + c];
+    let s5 = src[base + 15 + c];
+    let s6 = src[base + 18 + c];
+    dst[base + c] = add32(mul32(NEG_SQRT5_8, s3), mul32(SQRT3_8, s5));
+    dst[base + 3 + c] = neg32(s1);
+    dst[base + 6 + c] = add32(mul32(NEG_SQRT3_8, s3), mul32(NEG_SQRT5_8, s5));
+    dst[base + 9 + c] = add32(mul32(SQRT5_8, s0), mul32(SQRT3_8, s2));
+    dst[base + 12 + c] = add32(mul32(NEG0_25, s4), mul32(NEG_SQRT15_4, s6));
+    dst[base + 15 + c] = add32(mul32(NEG_SQRT3_8, s0), mul32(SQRT5_8, s2));
+    dst[base + 18 + c] = add32(mul32(NEG_SQRT15_4, s4), mul32(C0_25, s6));
+}
+
+pub fn rotate_sh_band3_plus_base(src: &[f32], dst: &mut [f32], num_points: usize)
+    requires {
+        (length src.now ≡ num_points * 21)
+        × (length dst.old ≡ num_points * 21)
+    }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (q : ℕ) → q < num_points → (c : ℕ) → c < 3 → (k : ℕ) → k < 7 →
+            specs.clane_f32 dst.new (q * 21 + k * 3 + c)
+            ≡ specs.sh_band3_plus_coeff
+                (specs.lane_f32 src.now (q * 21 + c))
+                (specs.lane_f32 src.now (q * 21 + 3 + c))
+                (specs.lane_f32 src.now (q * 21 + 6 + c))
+                (specs.lane_f32 src.now (q * 21 + 9 + c))
+                (specs.lane_f32 src.now (q * 21 + 12 + c))
+                (specs.lane_f32 src.now (q * 21 + 15 + c))
+                (specs.lane_f32 src.now (q * 21 + 18 + c))
+                k
+    }
+{
+    let mut p: usize = 0;
+    while p < num_points {
+        let base = p * 21;
+        rotate_sh_band3_plus_ch(src, dst, base, 0);
+        rotate_sh_band3_plus_ch(src, dst, base, 1);
+        rotate_sh_band3_plus_ch(src, dst, base, 2);
+        p += 1;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn test_base_smoke()
+    panics_only_if { ⊤ }
+{
+    // Smoke test SH quantization edges & 24-bit round-trip
+    let sh_in: [f32; 4] = [-1.0_f32, -0.00390625_f32, 0.0_f32, 1.0_f32];
+    let mut sh_out: [u8; 4] = [0; 4];
+    pack_sh_base(&sh_in, &mut sh_out, 3); // 5-bit (bucketSize = 8)
+    assert_eq!(sh_out[0], 0);
+    assert_eq!(sh_out[2], 128);
+    assert_eq!(sh_out[3], 255);
+
+    let pos_in: [f32; 2] = [1.25_f32, -2.5_f32];
+    let mut pos_packed: [u8; 6] = [0; 6];
+    let mut pos_unpacked: [f32; 2] = [0.0_f32; 2];
+    pack_positions_24_base(&pos_in, &mut pos_packed, 4096.0_f32);
+    unpack_positions_24_base(&pos_packed, &mut pos_unpacked, 0.000244140625_f32);
+    assert_eq!(pos_unpacked[0].to_bits(), (1.25_f32).to_bits());
+    assert_eq!(pos_unpacked[1].to_bits(), (-2.5_f32).to_bits());
+}

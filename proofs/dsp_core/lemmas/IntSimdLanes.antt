@@ -1,7 +1,8 @@
 -- Generic integer SIMD lane extraction, cast, arithmetic, swizzle-LUT, shuffle,
 -- finite-index dispatch, reflective table verification, and reduction helpers (0 axioms).
 -- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`),
--- Remade-With-Rust/rusty_dds (`MIT`), and wolfpld/etcpak (`BSD-3-Clause`).
+-- Remade-With-Rust/rusty_dds (`MIT`), wolfpld/etcpak (`BSD-3-Clause`),
+-- and nianticlabs/spz (`MIT`).
 
 from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-select_lanes, get_or-zip_with
@@ -137,6 +138,20 @@ pub u_cmp_lane :
     → get_or (bools m) l false ≡ cmp (get_or a l 0) (get_or b l 0)
 u_cmp_lane cmp a b m l eq ia ib =
     ap (λ xs. get_or xs l false) eq ∙ get_or-zip_with cmp a b l 0 0 false ia ib
+
+-- Lane extraction for unsigned SIMD `simd_eq` (specialization of `u_cmp_lane eqb`).
+pub simd_u_eq :
+    (a b : List ℕ) (m : List ℤ) (l : ℕ)
+    → bools m ≡ zip_with eqb a b → l < length a → l < length b
+    → get_or (bools m) l false ≡ eqb (get_or a l 0) (get_or b l 0)
+simd_u_eq a b m l eq ia ib = u_cmp_lane eqb a b m l eq ia ib
+
+-- Length bound for 8-lane SIMD comparison masks (`bools m ≡ zip_with op a b`).
+pub mask_len8 :
+    {A B : Type 0} (op : A → B → Bool) (a : List A) (b : List B) (m : List ℤ) (l : ℕ)
+    → bools m ≡ zip_with op a b → length a ≡ 8 → length b ≡ 8 → l < 8
+    → l < length (bools m)
+mask_len8 op a b m l eq la lb hlt = grind only (eq, la, lb, lengths, hlt)
 
 -- Lane extraction for signed SIMD comparisons (`i32` `simd_lt`, `simd_le`).
 pub z_cmp_lane :

@@ -1,0 +1,302 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed, float_as_unsigned
+from Rattle.dsp_core.specs.Lemmas.Canon use
+    canon, canon-idem, float_as_signed-canon, float_as_unsigned-canon, greatest-canon-l,
+    least-canon-l, to_whole-canon
+from Rattle.dsp_core.specs.Lemmas.Fixed24 use bucket_snap_mask_eq_div
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use elem_lane_f32
+from Rattle.spz_base.crate.needs use
+    pack_positions_24_base-loop-i-preserved-goal, pack_quat_st_base-loop-p-preserved-goal,
+    pack_quat_st_one-returns-goal, quantize_sh_scalar-returns-goal,
+    rotate_sh_band2_plus_base-loop-p-preserved-goal,
+    rotate_sh_band3_plus_base-loop-p-preserved-goal,
+    rotate_sh_band3_plus_ch-returns-clause-vals-goal, unpack_quat_st_base-loop-p-preserved-goal,
+    unpack_quat_st_one-returns-clause-r0-goal, unpack_quat_st_one-returns-clause-r1-goal,
+    unpack_quat_st_one-returns-clause-r2-goal, unpack_quat_st_one-returns-clause-r3-goal
+from Rattle.spz_base.specs use bucket_snap_div_spec, bucket_snap_mask_spec, lane_f32, u32_le4
+from RattleIeee.Arithmetic use add, mul, ties_away, to_whole
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, Format, binary32, canonicalize
+from RattleIntegers.Integer use pos, positive_part, ℤ
+from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow, two-pow-pos
+from native.List use elements, get_elem?-eq-get_or, get_or, lengths
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic =
+    ( auto, with_elements, with_lists, canon, elements, lengths, elem_lane_f32
+    , get_elem?-eq-get_or, bit_and-two-pow-sub-one
+    , to_whole-canon, least-canon-l, greatest-canon-l
+    , float_as_unsigned-canon, float_as_signed-canon )
+
+-- ============================================================================
+-- Answers for the remaining goals in `spz_base`
+-- ============================================================================
+
+pub quantize_sh_scalar-returns {𝓁} : quantize_sh_scalar-returns-goal {𝓁}
+quantize_sh_scalar-returns known =
+    let sh = known.args.shift in
+    let hsh : sh ≤ 7 = known.requires in
+    let hb_le : 2 ^ sh ≤ 2 ^ 7 = two-pow-le-two-pow sh 7 hsh in
+    let hb_pos : 0 < 2 ^ sh = two-pow-pos sh in
+    let hb : known.b.result ≡ 2 ^ sh = omega only (known.b.is, hb_le) in
+    let hhalf : known.half.result ≡ 2 ^ sh / 2 = omega only (known.half.is, hb) in
+    let hmask : known.mask.result ≡ 2 ^ 32 - 2 ^ sh = omega only (known.mask.is, hb, hb_pos, hb_le) in
+    let q = known.f32_to_i32-q.result in
+    let hq0 : known.if-q-lt0.q0 ≡ min (positive_part q) 256 =
+        elim known.if-q-lt0.branch [
+            inl w1 ↦ grind (w1.q0-is, w1.if-q-lt0.is)
+          | inr w1 ↦
+                elim w1.if-q-gt.branch [
+                    inl w2 ↦ grind (w1.q0-is, w2.q0-is, w1.if-q-lt0.is, w2.if-q-gt.is)
+                  | inr w2 ↦ grind (w1.q0-is, w2.q0-is, w2.q0.is, w1.if-q-lt0.is, w2.if-q-gt.is)
+                ]
+        ] in
+    let hclamped : known.if-snapped-gt255.clamped ≡ bucket_snap_mask_spec q sh =
+        elim known.if-snapped-gt255.branch [
+            inl w ↦ grind (w.clamped-is, w.if-snapped-gt255.is, known.snapped.is, hq0, hhalf, hmask)
+          | inr w ↦ grind (w.clamped-is, w.if-snapped-gt255.is, known.snapped.is, hq0, hhalf, hmask)
+        ] in
+    let hq_eq : q ≡ float_as_signed 32 (add binary32 (to_whole ties_away binary32 (mul binary32 known.args.x (of_bits binary32 0x43000000))) (of_bits binary32 0x43000000)) =
+        grind only (known.f32_to_i32-q.ensures.value, known.add32.ensures.value, known.round-r.ensures.value, known.mul32.ensures.value, canon, to_whole-canon, float_as_signed-canon) in
+    hclamped ∙ bucket_snap_mask_eq_div q sh hsh ∙ ap (λ z. bucket_snap_div_spec z sh) hq_eq
+
+pub pack_positions_24_base-loop-i-preserved {𝓁} : pack_positions_24_base-loop-i-preserved-goal {𝓁}
+pack_positions_24_base-loop-i-preserved known =
+    ( omega
+    , grind only (lengths, known.loop-i.invariant)
+    , λ k hk.
+        let cases : (k < known.loop-i.i) ⊎ (k ≡ known.loop-i.i) = omega in
+        elim cases [
+            inl lt ↦
+                let prev = known.loop-i.invariant.2 k lt in
+                grind (elements, known.off.is, lt, prev)
+          | inr eq ↦
+                let b0 = bit_and-two-pow-sub-one 8 known.cast_unsigned-u.result in
+                let b1 = bit_and-two-pow-sub-one 8 (known.cast_unsigned-u.result / 256) in
+                let b2 = bit_and-two-pow-sub-one 8 (known.cast_unsigned-u.result / 65536) in
+                grind (elements, elem_lane_f32, canon, to_whole-canon, float_as_signed-canon,
+                       known.off.is, known.element-src.is, known.mul32.ensures.value,
+                       known.round.ensures.value, known.f32_to_i32-fixed.ensures.value,
+                       known.cast_unsigned-u.ensures.value, eq, b0, b1, b2)
+        ] )
+
+pub unpack_quat_st_one-returns-clause-r0 {𝓁} : unpack_quat_st_one-returns-clause-r0-goal {𝓁}
+unpack_quat_st_one-returns-clause-r0 known =
+    let hw : known.w.result ≡ u32_le4 known.args.b0 known.args.b1 known.args.b2 known.args.b3 =
+        omega only (known.w.is, known.ranges.b0, known.ranges.b1, known.ranges.b2, known.ranges.b3) in
+    let h0 = bit_and-two-pow-sub-one 10 known.w.result in
+    let h1 = bit_and-two-pow-sub-one 10 (known.w.result / 1024) in
+    let h2 = bit_and-two-pow-sub-one 10 (known.w.result / 1048576) in
+    let hil : known.il.result ≡ (known.w.result / 1073741824) % 4 =
+        omega only (known.il.is, known.w.range) in
+    let hvl = elem_lane_f32 known.args.lut.now (bit_and known.w.result 1023) (known.w.result % 1024) known.element-lut.value (sym h0) known.element-lut.is in
+    let hvm = elem_lane_f32 known.args.lut.now (bit_and (known.w.result / 1024) 1023) ((known.w.result / 1024) % 1024) known.element-lut-2.value (sym h1) known.element-lut-2.is in
+    let hvh = elem_lane_f32 known.args.lut.now (bit_and (known.w.result / 1048576) 1023) ((known.w.result / 1048576) % 1024) known.element-lut-3.value (sym h2) known.element-lut-3.is in
+    grind (canon, hw, hil, hvl, hvm, hvh,
+           known.mul32.ensures.value, known.add32-s1.ensures.value,
+           known.mul32-2.ensures.value, known.add32-s2.ensures.value,
+           known.mul32-3.ensures.value, known.add32-s3.ensures.value,
+           known.sub32.ensures.value, known.sqrt-vmax.ensures.value, known.if-il-eq0.branch)
+
+pub unpack_quat_st_one-returns-clause-r1 {𝓁} : unpack_quat_st_one-returns-clause-r1-goal {𝓁}
+unpack_quat_st_one-returns-clause-r1 known =
+    let hw : known.w.result ≡ u32_le4 known.args.b0 known.args.b1 known.args.b2 known.args.b3 =
+        omega only (known.w.is, known.ranges.b0, known.ranges.b1, known.ranges.b2, known.ranges.b3) in
+    let h0 = bit_and-two-pow-sub-one 10 known.w.result in
+    let h1 = bit_and-two-pow-sub-one 10 (known.w.result / 1024) in
+    let h2 = bit_and-two-pow-sub-one 10 (known.w.result / 1048576) in
+    let hil : known.il.result ≡ (known.w.result / 1073741824) % 4 =
+        omega only (known.il.is, known.w.range) in
+    let hvl = elem_lane_f32 known.args.lut.now (bit_and known.w.result 1023) (known.w.result % 1024) known.element-lut.value (sym h0) known.element-lut.is in
+    let hvm = elem_lane_f32 known.args.lut.now (bit_and (known.w.result / 1024) 1023) ((known.w.result / 1024) % 1024) known.element-lut-2.value (sym h1) known.element-lut-2.is in
+    let hvh = elem_lane_f32 known.args.lut.now (bit_and (known.w.result / 1048576) 1023) ((known.w.result / 1048576) % 1024) known.element-lut-3.value (sym h2) known.element-lut-3.is in
+    grind (canon, hw, hil, hvl, hvm, hvh,
+           known.mul32.ensures.value, known.add32-s1.ensures.value,
+           known.mul32-2.ensures.value, known.add32-s2.ensures.value,
+           known.mul32-3.ensures.value, known.add32-s3.ensures.value,
+           known.sub32.ensures.value, known.sqrt-vmax.ensures.value, known.if-il-eq0.branch)
+
+pub unpack_quat_st_one-returns-clause-r2 {𝓁} : unpack_quat_st_one-returns-clause-r2-goal {𝓁}
+unpack_quat_st_one-returns-clause-r2 known =
+    let hw : known.w.result ≡ u32_le4 known.args.b0 known.args.b1 known.args.b2 known.args.b3 =
+        omega only (known.w.is, known.ranges.b0, known.ranges.b1, known.ranges.b2, known.ranges.b3) in
+    let h0 = bit_and-two-pow-sub-one 10 known.w.result in
+    let h1 = bit_and-two-pow-sub-one 10 (known.w.result / 1024) in
+    let h2 = bit_and-two-pow-sub-one 10 (known.w.result / 1048576) in
+    let hil : known.il.result ≡ (known.w.result / 1073741824) % 4 =
+        omega only (known.il.is, known.w.range) in
+    let hvl = elem_lane_f32 known.args.lut.now (bit_and known.w.result 1023) (known.w.result % 1024) known.element-lut.value (sym h0) known.element-lut.is in
+    let hvm = elem_lane_f32 known.args.lut.now (bit_and (known.w.result / 1024) 1023) ((known.w.result / 1024) % 1024) known.element-lut-2.value (sym h1) known.element-lut-2.is in
+    let hvh = elem_lane_f32 known.args.lut.now (bit_and (known.w.result / 1048576) 1023) ((known.w.result / 1048576) % 1024) known.element-lut-3.value (sym h2) known.element-lut-3.is in
+    grind (canon, hw, hil, hvl, hvm, hvh,
+           known.mul32.ensures.value, known.add32-s1.ensures.value,
+           known.mul32-2.ensures.value, known.add32-s2.ensures.value,
+           known.mul32-3.ensures.value, known.add32-s3.ensures.value,
+           known.sub32.ensures.value, known.sqrt-vmax.ensures.value, known.if-il-eq0.branch)
+
+pub unpack_quat_st_one-returns-clause-r3 {𝓁} : unpack_quat_st_one-returns-clause-r3-goal {𝓁}
+unpack_quat_st_one-returns-clause-r3 known =
+    let hw : known.w.result ≡ u32_le4 known.args.b0 known.args.b1 known.args.b2 known.args.b3 =
+        omega only (known.w.is, known.ranges.b0, known.ranges.b1, known.ranges.b2, known.ranges.b3) in
+    let h0 = bit_and-two-pow-sub-one 10 known.w.result in
+    let h1 = bit_and-two-pow-sub-one 10 (known.w.result / 1024) in
+    let h2 = bit_and-two-pow-sub-one 10 (known.w.result / 1048576) in
+    let hil : known.il.result ≡ (known.w.result / 1073741824) % 4 =
+        omega only (known.il.is, known.w.range) in
+    let hvl = elem_lane_f32 known.args.lut.now (bit_and known.w.result 1023) (known.w.result % 1024) known.element-lut.value (sym h0) known.element-lut.is in
+    let hvm = elem_lane_f32 known.args.lut.now (bit_and (known.w.result / 1024) 1023) ((known.w.result / 1024) % 1024) known.element-lut-2.value (sym h1) known.element-lut-2.is in
+    let hvh = elem_lane_f32 known.args.lut.now (bit_and (known.w.result / 1048576) 1023) ((known.w.result / 1048576) % 1024) known.element-lut-3.value (sym h2) known.element-lut-3.is in
+    grind (canon, hw, hil, hvl, hvm, hvh,
+           known.mul32.ensures.value, known.add32-s1.ensures.value,
+           known.mul32-2.ensures.value, known.add32-s2.ensures.value,
+           known.mul32-3.ensures.value, known.add32-s3.ensures.value,
+           known.sub32.ensures.value, known.sqrt-vmax.ensures.value, known.if-il-eq0.branch)
+
+pub unpack_quat_st_base-loop-p-preserved {𝓁} : unpack_quat_st_base-loop-p-preserved-goal {𝓁}
+unpack_quat_st_base-loop-p-preserved known =
+    ( omega
+    , grind only (lengths, known.loop-p.invariant)
+    , λ q hq j hj.
+        let cases : (q < known.loop-p.p) ⊎ (q ≡ known.loop-p.p) = omega in
+        elim cases [
+            inl lt ↦
+                let prev = known.loop-p.invariant.2 q lt j hj in
+                grind (elements, known.off.is, lt, hj, prev)
+          | inr eq ↦
+                let h0 = known.unpack_quat_st_one-r0.ensures.r0 in
+                let h1 = known.unpack_quat_st_one-r0.ensures.r1 in
+                let h2 = known.unpack_quat_st_one-r0.ensures.r2 in
+                let h3 = known.unpack_quat_st_one-r0.ensures.r3 in
+                grind (elements, get_elem?-eq-get_or, known.off.is, eq, hj,
+                       known.element-src.is, known.element-src-2.is,
+                       known.element-src-3.is, known.element-src-4.is,
+                       h0, h1, h2, h3)
+        ] )
+
+pub pack_quat_st_base-loop-p-preserved {𝓁} : pack_quat_st_base-loop-p-preserved-goal {𝓁}
+pack_quat_st_base-loop-p-preserved known =
+    ( omega
+    , grind only (lengths, known.loop-p.invariant)
+    , λ q hq.
+        let cases : (q < known.loop-p.p) ⊎ (q ≡ known.loop-p.p) = omega in
+        elim cases [
+            inl lt ↦
+                let prev = known.loop-p.invariant.2 q lt in
+                grind (elements, known.off.is, lt, prev)
+          | inr eq ↦
+                let w = known.pack_quat_st_one-w.result in
+                let b0 = bit_and-two-pow-sub-one 8 w in
+                let b1 = bit_and-two-pow-sub-one 8 (w / 256) in
+                let b2 = bit_and-two-pow-sub-one 8 (w / 65536) in
+                let b3 = bit_and-two-pow-sub-one 8 (w / 16777216) in
+                let hsum : u32_le4 (w % 256) ((w / 256) % 256) ((w / 65536) % 256) ((w / 16777216) % 256) ≡ w =
+                    omega only (known.pack_quat_st_one-w.range) in
+                grind (elements, elem_lane_f32, known.off.is, eq,
+                       known.element-src.is, known.element-src-2.is,
+                       known.element-src-3.is, known.element-src-4.is,
+                       known.pack_quat_st_one-w.ensures.value, b0, b1, b2, b3, hsum)
+        ] )
+
+pub rotate_sh_band2_plus_base-loop-p-preserved {𝓁} : rotate_sh_band2_plus_base-loop-p-preserved-goal {𝓁}
+rotate_sh_band2_plus_base-loop-p-preserved known =
+    ( omega
+    , grind only (known.loop-p.invariant, known.rotate_sh_band2_plus_ch.ensures.len,
+                  known.rotate_sh_band2_plus_ch-2.ensures.len, known.rotate_sh_band2_plus_ch-3.ensures.len)
+    , λ q hq c hc k hk.
+        let cases : (q < known.loop-p.p) ⊎ (q ≡ known.loop-p.p) = omega in
+        elim cases [
+            inl lt ↦
+                let prev = known.loop-p.invariant.2 q lt c hc k hk in
+                let idx = q * 15 + k * 3 + c in
+                let e3 = known.rotate_sh_band2_plus_ch-3.ensures.other idx omega omega omega omega omega omega in
+                let e2 = known.rotate_sh_band2_plus_ch-2.ensures.other idx omega omega omega omega omega omega in
+                let e1 = known.rotate_sh_band2_plus_ch.ensures.other idx omega omega omega omega omega omega in
+                grind only (prev, e1, e2, e3)
+          | inr eq ↦
+                let idx = q * 15 + k * 3 + c in
+                let c0 : (c ≡ 0) ⊎ ((c ≡ 1) ⊎ (c ≡ 2)) = omega in
+                elim c0 [
+                    inl is0 ↦
+                        let v = known.rotate_sh_band2_plus_ch.ensures.vals k hk in
+                        let e2 = known.rotate_sh_band2_plus_ch-2.ensures.other idx omega omega omega omega omega omega in
+                        let e3 = known.rotate_sh_band2_plus_ch-3.ensures.other idx omega omega omega omega omega omega in
+                        grind only (known.base.is, eq, is0, v, e2, e3)
+                  | inr c12 ↦
+                        elim c12 [
+                            inl is1 ↦
+                                let v = known.rotate_sh_band2_plus_ch-2.ensures.vals k hk in
+                                let e3 = known.rotate_sh_band2_plus_ch-3.ensures.other idx omega omega omega omega omega omega in
+                                grind only (known.base.is, eq, is1, v, e3)
+                          | inr is2 ↦
+                                let v = known.rotate_sh_band2_plus_ch-3.ensures.vals k hk in
+                                grind only (known.base.is, eq, is2, v)
+                        ]
+                ]
+        ] )
+
+pub rotate_sh_band3_plus_ch-returns-clause-vals {𝓁} : rotate_sh_band3_plus_ch-returns-clause-vals-goal {𝓁}
+rotate_sh_band3_plus_ch-returns-clause-vals known k hk =
+    let ks : (k ≡ 0) ⊎ (k ≡ 1) ⊎ (k ≡ 2) ⊎ (k ≡ 3) ⊎ (k ≡ 4) ⊎ (k ≡ 5) ⊎ (k ≡ 6) = omega in
+    elim ks [
+        inl h ↦ grind (elements, elem_lane_f32, canon, h)
+      | inr r1 ↦ elim r1 [
+            inl h ↦ grind (elements, elem_lane_f32, canon, h)
+          | inr r2 ↦ elim r2 [
+                inl h ↦ grind (elements, elem_lane_f32, canon, h)
+              | inr r3 ↦ elim r3 [
+                    inl h ↦ grind (elements, elem_lane_f32, canon, h)
+                  | inr r4 ↦ elim r4 [
+                        inl h ↦ grind (elements, elem_lane_f32, canon, h)
+                      | inr r5 ↦ elim r5 [
+                            inl h ↦ grind (elements, elem_lane_f32, canon, h)
+                          | inr h ↦ grind (elements, elem_lane_f32, canon, h)
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+pub rotate_sh_band3_plus_base-loop-p-preserved {𝓁} : rotate_sh_band3_plus_base-loop-p-preserved-goal {𝓁}
+rotate_sh_band3_plus_base-loop-p-preserved known =
+    ( omega
+    , grind only (known.loop-p.invariant, known.rotate_sh_band3_plus_ch.ensures.len,
+                  known.rotate_sh_band3_plus_ch-2.ensures.len, known.rotate_sh_band3_plus_ch-3.ensures.len)
+    , λ q hq c hc k hk.
+        let cases : (q < known.loop-p.p) ⊎ (q ≡ known.loop-p.p) = omega in
+        elim cases [
+            inl lt ↦
+                let prev = known.loop-p.invariant.2 q lt c hc k hk in
+                let idx = q * 21 + k * 3 + c in
+                let e3 = known.rotate_sh_band3_plus_ch-3.ensures.other idx omega omega omega omega omega omega omega omega in
+                let e2 = known.rotate_sh_band3_plus_ch-2.ensures.other idx omega omega omega omega omega omega omega omega in
+                let e1 = known.rotate_sh_band3_plus_ch.ensures.other idx omega omega omega omega omega omega omega omega in
+                grind only (prev, e1, e2, e3)
+          | inr eq ↦
+                let idx = q * 21 + k * 3 + c in
+                let c0 : (c ≡ 0) ⊎ ((c ≡ 1) ⊎ (c ≡ 2)) = omega in
+                elim c0 [
+                    inl is0 ↦
+                        let v = known.rotate_sh_band3_plus_ch.ensures.vals k hk in
+                        let e2 = known.rotate_sh_band3_plus_ch-2.ensures.other idx omega omega omega omega omega omega omega omega in
+                        let e3 = known.rotate_sh_band3_plus_ch-3.ensures.other idx omega omega omega omega omega omega omega omega in
+                        grind only (known.base.is, eq, is0, v, e2, e3)
+                  | inr c12 ↦
+                        elim c12 [
+                            inl is1 ↦
+                                let v = known.rotate_sh_band3_plus_ch-2.ensures.vals k hk in
+                                let e3 = known.rotate_sh_band3_plus_ch-3.ensures.other idx omega omega omega omega omega omega omega omega in
+                                grind only (known.base.is, eq, is1, v, e3)
+                          | inr is2 ↦
+                                let v = known.rotate_sh_band3_plus_ch-3.ensures.vals k hk in
+                                grind only (known.base.is, eq, is2, v)
+                        ]
+                ]
+        ] )

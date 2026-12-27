@@ -284,3 +284,11 @@ u_bin_lane op a b r l eq ia ib =
 
 pub u_splat_lane : (w c l : ℕ) (v : List ℕ) → v ≡ replicate w c → l < w → get_or v l 0 ≡ c
 u_splat_lane w c l v eq lt = ap (λ xs. get_or xs l 0) eq ∙ get_or_replicate w c 0 l lt
+
+-- Lane extraction for float-to-unsigned SIMD casts (`f32xN::cast::<u32/u8>()`).
+pub simd_f32_to_u :
+    (f : Float → ℕ) (a : List Float) (r : List ℕ) (l : ℕ)
+    → r ≡ map f a → l < length a
+    → get_or r l 0 ≡ f (lane_f32 a l)
+simd_f32_to_u f a r l eq ia =
+    ap (λ xs. get_or xs l 0) eq ∙ get_or-map-lt f a l canonical_nan 0 ia
