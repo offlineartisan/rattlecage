@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: MIT OR Unlicense
+-- Re-export Regime A specs from `bc7enc_rdo_base` and `dsp_core` (zero duplicates).
+
+pub from Rattle.bc7enc_rdo_base.specs use
+    abs_diff_nat, bc1_c3_best, bc1_c3_block_err, bc1_c3_step, bc1_c4_best, bc1_c4_block_err,
+    bc1_c4_step_branchless, bc1_c4_step_early, bc1_fast4_block_err, bc1_fast4_err_at,
+    bc1_fast4_sel, bc4_abs_min, bc4_abs_scan, bc4_block_err, bc4_sq_scan, dot3_z, list_sum_nat,
+    rgb_sq_dist, sq_diff_nat, sum_upto
+pub from Rattle.dsp_core.specs.Lanes use U32_MOD, lane_z

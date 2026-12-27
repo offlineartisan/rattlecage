@@ -1,0 +1,112 @@
+-- SPDX-License-Identifier: MIT OR Unlicense
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bc7enc_rdo_base.crate.given use
+    bc1_eval3_block_base-given, bc1_eval4_block_base-given, bc1_eval4_err_batch_base-given,
+    bc1_fast4_block_base-given, bc4_eval_block_base-given, bc4_eval_err_batch_base-given
+from Rattle.bc7enc_rdo_base.specs use
+    bc1_c3_best, bc1_c3_block_err, bc1_c4_best, bc1_c4_block_err, bc1_fast4_block_err,
+    bc1_fast4_sel, bc4_block_err, bc4_sq_scan
+from native.List use drop, get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub bc4_eval_block_base {𝓁} : bc4_eval_block_base-given {𝓁, _}
+bc4_eval_block_base = record {
+  pix = λ now.
+    (now.i ≤ 16)
+    × (length now.sels.old ≡ length now.args.sels.old)
+    × (now.total_err ≡ bc4_block_err now.px.now now.pal.now now.i)
+    × (now.total_err ≤ now.i * 65025)
+    × ((t : ℕ) → t < now.i → get_or now.sels.old t 0 ≡ (bc4_sq_scan (get_or now.px.now t 0) now.pal.now 7).1);
+  pix-measure = λ now. 16 - now.i;
+  pal = λ now.
+    (1 ≤ now.j)
+    × (now.j ≤ 8)
+    × (now.best_err ≡ (bc4_sq_scan now.p now.pal.now (now.j - 1)).0)
+    × (now.best_sel ≡ (bc4_sq_scan now.p now.pal.now (now.j - 1)).1)
+    × (now.best_err ≤ 65025)
+    × (now.best_sel < 8);
+  pal-measure = λ now. 8 - now.j;
+}
+
+abbrev pub bc4_eval_err_batch_base {𝓁} : bc4_eval_err_batch_base-given {𝓁, _}
+bc4_eval_err_batch_base = record {
+  batch = λ now.
+    (now.k ≤ now.n)
+    × (length now.out_errs.old ≡ length now.args.out_errs.old)
+    × ((t : ℕ) → t < now.k → get_or now.out_errs.old t 0 ≡ bc4_block_err now.px.now (drop (t * 8) now.pals.now) 16);
+  batch-measure = λ now. now.n - now.k;
+  pix = λ now.
+    (now.i ≤ 16)
+    × (now.total_err ≡ bc4_block_err now.px.now now.pal.now now.i)
+    × (now.total_err ≤ now.i * 65025);
+  pix-measure = λ now. 16 - now.i;
+  pal = λ now.
+    (1 ≤ now.j)
+    × (now.j ≤ 8)
+    × (now.best_err ≡ (bc4_sq_scan now.p now.pal.now (now.j - 1)).0)
+    × (now.best_err ≤ 65025);
+  pal-measure = λ now. 8 - now.j;
+}
+
+abbrev pub bc1_eval4_block_base {𝓁} : bc1_eval4_block_base-given {𝓁, _}
+bc1_eval4_block_base = record {
+  pix = λ now.
+    (now.i ≤ 16)
+    × (length now.sels.old ≡ length now.args.sels.old)
+    × (now.total_err ≡ bc1_c4_block_err now.px_r.now now.px_g.now now.px_b.now now.pal_r.now now.pal_g.now now.pal_b.now now.i)
+    × (now.total_err ≤ now.i * 195075)
+    × ((t : ℕ) → t < now.i →
+        get_or now.sels.old t 0
+        ≡ (bc1_c4_best (get_or now.px_r.now t 0) (get_or now.px_g.now t 0) (get_or now.px_b.now t 0)
+            now.pal_r.now now.pal_g.now now.pal_b.now).1);
+  pix-measure = λ now. 16 - now.i;
+}
+
+abbrev pub bc1_eval4_err_batch_base {𝓁} : bc1_eval4_err_batch_base-given {𝓁, _}
+bc1_eval4_err_batch_base = record {
+  batch = λ now.
+    (now.k ≤ now.n)
+    × (length now.out_errs.old ≡ length now.args.out_errs.old)
+    × ((t : ℕ) → t < now.k →
+        get_or now.out_errs.old t 0
+        ≡ bc1_c4_block_err now.px_r.now now.px_g.now now.px_b.now
+            (drop (t * 4) now.pals_r.now) (drop (t * 4) now.pals_g.now) (drop (t * 4) now.pals_b.now) 16);
+  batch-measure = λ now. now.n - now.k;
+  pix = λ now.
+    (now.i ≤ 16)
+    × (now.total_err ≡ bc1_c4_block_err now.px_r.now now.px_g.now now.px_b.now
+        (drop (now.k * 4) now.pals_r.now) (drop (now.k * 4) now.pals_g.now) (drop (now.k * 4) now.pals_b.now) now.i)
+    × (now.total_err ≤ now.i * 195075);
+  pix-measure = λ now. 16 - now.i;
+}
+
+abbrev pub bc1_eval3_block_base {𝓁} : bc1_eval3_block_base-given {𝓁, _}
+bc1_eval3_block_base = record {
+  pix = λ now.
+    (now.i ≤ 16)
+    × (length now.sels.old ≡ length now.args.sels.old)
+    × (now.total_err ≡ bc1_c3_block_err now.use_black now.px_r.now now.px_g.now now.px_b.now now.pal_r.now now.pal_g.now now.pal_b.now now.i)
+    × (now.total_err ≤ now.i * 195075)
+    × ((t : ℕ) → t < now.i →
+        get_or now.sels.old t 0
+        ≡ (bc1_c3_best now.use_black (get_or now.px_r.now t 0) (get_or now.px_g.now t 0) (get_or now.px_b.now t 0)
+            now.pal_r.now now.pal_g.now now.pal_b.now).1);
+  pix-measure = λ now. 16 - now.i;
+}
+
+abbrev pub bc1_fast4_block_base {𝓁} : bc1_fast4_block_base-given {𝓁, _}
+bc1_fast4_block_base = record {
+  pix = λ now.
+    (now.i ≤ 16)
+    × (length now.sels.old ≡ length now.args.sels.old)
+    × (now.total_err ≡ bc1_fast4_block_err now.px_r.now now.px_g.now now.px_b.now now.pal_r.now now.pal_g.now now.pal_b.now now.i)
+    × (now.total_err ≤ now.i * 195075)
+    × ((t : ℕ) → t < now.i →
+        get_or now.sels.old t 0
+        ≡ bc1_fast4_sel (get_or now.px_r.now t 0) (get_or now.px_g.now t 0) (get_or now.px_b.now t 0)
+            now.pal_r.now now.pal_g.now now.pal_b.now);
+  pix-measure = λ now. 16 - now.i;
+}

@@ -1,0 +1,135 @@
+-- SPDX-License-Identifier: MIT OR Unlicense
+-- BC4/BC1-specific slice/summation bridge helpers for `bc7enc_rdo_opt`.
+-- Generic integer SIMD lane, cast, swizzle, and reduction helpers live in
+-- `Rattle.dsp_core.specs.Lemmas.IntSimdLanes` and `Rattle.dsp_core.specs.Lemmas.BlockQuant`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.bc7enc_rdo_base.specs use
+    bc1_c3_best, bc1_c3_block_err, bc1_c4_best, bc1_c4_block_err, bc1_fast4_block_err,
+    bc1_fast4_err_at, bc4_block_err, bc4_sq_scan
+from Rattle.dsp_core.specs.BlockQuant use sum_upto
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.List use drop, elements, get_or, take
+from std.Bool use Bool
+from std.List use List
+from std.Path use ap, refl, ◌≡◌
+
+-- Connect block error definitions to `sum_upto`.
+pub bc4_block_err_eq_sum_upto :
+    (px pal : List ℕ) (n : ℕ)
+    → bc4_block_err px pal n ≡ sum_upto (λ i. (bc4_sq_scan (get_or px i 0) pal 7).0) n
+bc4_block_err_eq_sum_upto _ _ zero = refl
+bc4_block_err_eq_sum_upto px pal (suc n) =
+    ap (λ s. s + (bc4_sq_scan (get_or px n 0) pal 7).0) (bc4_block_err_eq_sum_upto px pal n)
+
+pub bc1_c4_block_err_eq_sum_upto :
+    (rx gx bx pr pg pb : List ℕ) (n : ℕ)
+    → bc1_c4_block_err rx gx bx pr pg pb n
+      ≡ sum_upto (λ i. (bc1_c4_best (get_or rx i 0) (get_or gx i 0) (get_or bx i 0) pr pg pb).0) n
+bc1_c4_block_err_eq_sum_upto _ _ _ _ _ _ zero = refl
+bc1_c4_block_err_eq_sum_upto rx gx bx pr pg pb (suc n) =
+    ap (λ s. s + (bc1_c4_best (get_or rx n 0) (get_or gx n 0) (get_or bx n 0) pr pg pb).0)
+       (bc1_c4_block_err_eq_sum_upto rx gx bx pr pg pb n)
+
+pub bc1_c3_block_err_eq_sum_upto :
+    (ub : Bool) (rx gx bx pr pg pb : List ℕ) (n : ℕ)
+    → bc1_c3_block_err ub rx gx bx pr pg pb n
+      ≡ sum_upto (λ i. (bc1_c3_best ub (get_or rx i 0) (get_or gx i 0) (get_or bx i 0) pr pg pb).0) n
+bc1_c3_block_err_eq_sum_upto _ _ _ _ _ _ _ zero = refl
+bc1_c3_block_err_eq_sum_upto ub rx gx bx pr pg pb (suc n) =
+    ap (λ s. s + (bc1_c3_best ub (get_or rx n 0) (get_or gx n 0) (get_or bx n 0) pr pg pb).0)
+       (bc1_c3_block_err_eq_sum_upto ub rx gx bx pr pg pb n)
+
+pub bc1_fast4_block_err_eq_sum_upto :
+    (rx gx bx pr pg pb : List ℕ) (n : ℕ)
+    → bc1_fast4_block_err rx gx bx pr pg pb n
+      ≡ sum_upto (λ i. bc1_fast4_err_at (get_or rx i 0) (get_or gx i 0) (get_or bx i 0) pr pg pb) n
+bc1_fast4_block_err_eq_sum_upto _ _ _ _ _ _ zero = refl
+bc1_fast4_block_err_eq_sum_upto rx gx bx pr pg pb (suc n) =
+    ap (λ s. s + bc1_fast4_err_at (get_or rx n 0) (get_or gx n 0) (get_or bx n 0) pr pg pb)
+       (bc1_fast4_block_err_eq_sum_upto rx gx bx pr pg pb n)
+
+-- Equivalence under `take 16` for pixel slices and `drop ofs (take (ofs + k))` for palette slices.
+pub bc4_block_err_take16_px :
+    (px pal : List ℕ) (n : ℕ)
+    → n ≤ 16
+    → bc4_block_err (take 16 px) pal n ≡ bc4_block_err px pal n
+bc4_block_err_take16_px _ _ zero _ = refl
+bc4_block_err_take16_px px pal (suc n) le =
+    let ih = bc4_block_err_take16_px px pal n (omega only (le)) in
+    let he : get_or (take 16 px) n 0 ≡ get_or px n 0 = grind (elements, le) in
+    grind only (ih, he)
+
+pub bc4_sq_scan_drop_take8 :
+    (p : ℕ) (xs : List ℕ) (ofs k : ℕ)
+    → k < 8
+    → bc4_sq_scan p (drop ofs (take (ofs + 8) xs)) k ≡ bc4_sq_scan p (drop ofs xs) k
+bc4_sq_scan_drop_take8 p xs ofs zero _ = grind (elements)
+bc4_sq_scan_drop_take8 p xs ofs (suc k) lt =
+    let ih = bc4_sq_scan_drop_take8 p xs ofs k (omega only (lt)) in
+    grind (ih, elements, lt)
+
+pub bc4_block_err_drop_take8 :
+    (px xs : List ℕ) (ofs n : ℕ)
+    → bc4_block_err px (drop ofs (take (ofs + 8) xs)) n ≡ bc4_block_err px (drop ofs xs) n
+bc4_block_err_drop_take8 _ _ _ zero = refl
+bc4_block_err_drop_take8 px xs ofs (suc n) =
+    let ih = bc4_block_err_drop_take8 px xs ofs n in
+    let h = bc4_sq_scan_drop_take8 (get_or px n 0) xs ofs 7 omega in
+    grind only (ih, h)
+
+pub bc1_c4_block_err_take16_px :
+    (rx gx bx pr pg pb : List ℕ) (n : ℕ)
+    → n ≤ 16
+    → bc1_c4_block_err (take 16 rx) (take 16 gx) (take 16 bx) pr pg pb n
+      ≡ bc1_c4_block_err rx gx bx pr pg pb n
+bc1_c4_block_err_take16_px _ _ _ _ _ _ zero _ = refl
+bc1_c4_block_err_take16_px rx gx bx pr pg pb (suc n) le =
+    let ih = bc1_c4_block_err_take16_px rx gx bx pr pg pb n (omega only (le)) in
+    let hr : get_or (take 16 rx) n 0 ≡ get_or rx n 0 = grind (elements, le) in
+    let hg : get_or (take 16 gx) n 0 ≡ get_or gx n 0 = grind (elements, le) in
+    let hb : get_or (take 16 bx) n 0 ≡ get_or bx n 0 = grind (elements, le) in
+    grind only (ih, hr, hg, hb)
+
+pub bc1_c4_block_err_drop_take4 :
+    (rx gx bx pr pg pb : List ℕ) (ofs n : ℕ)
+    → bc1_c4_block_err rx gx bx (drop ofs (take (ofs + 4) pr)) (drop ofs (take (ofs + 4) pg)) (drop ofs (take (ofs + 4) pb)) n
+      ≡ bc1_c4_block_err rx gx bx (drop ofs pr) (drop ofs pg) (drop ofs pb) n
+bc1_c4_block_err_drop_take4 _ _ _ _ _ _ _ zero = refl
+bc1_c4_block_err_drop_take4 rx gx bx pr pg pb ofs (suc n) =
+    let ih = bc1_c4_block_err_drop_take4 rx gx bx pr pg pb ofs n in
+    grind (ih, elements)
+
+pub bc1_c3_block_err_take16_px :
+    (ub : Bool) (rx gx bx pr pg pb : List ℕ) (n : ℕ)
+    → n ≤ 16
+    → bc1_c3_block_err ub (take 16 rx) (take 16 gx) (take 16 bx) pr pg pb n
+      ≡ bc1_c3_block_err ub rx gx bx pr pg pb n
+bc1_c3_block_err_take16_px _ _ _ _ _ _ _ zero _ = refl
+bc1_c3_block_err_take16_px ub rx gx bx pr pg pb (suc n) le =
+    let ih = bc1_c3_block_err_take16_px ub rx gx bx pr pg pb n (omega only (le)) in
+    let hr : get_or (take 16 rx) n 0 ≡ get_or rx n 0 = grind (elements, le) in
+    let hg : get_or (take 16 gx) n 0 ≡ get_or gx n 0 = grind (elements, le) in
+    let hb : get_or (take 16 bx) n 0 ≡ get_or bx n 0 = grind (elements, le) in
+    grind only (ih, hr, hg, hb)
+
+pub bc1_fast4_block_err_take16_px :
+    (rx gx bx pr pg pb : List ℕ) (n : ℕ)
+    → n ≤ 16
+    → bc1_fast4_block_err (take 16 rx) (take 16 gx) (take 16 bx) pr pg pb n
+      ≡ bc1_fast4_block_err rx gx bx pr pg pb n
+bc1_fast4_block_err_take16_px _ _ _ _ _ _ zero _ = refl
+bc1_fast4_block_err_take16_px rx gx bx pr pg pb (suc n) le =
+    let ih = bc1_fast4_block_err_take16_px rx gx bx pr pg pb n (omega only (le)) in
+    let hr : get_or (take 16 rx) n 0 ≡ get_or rx n 0 = grind (elements, le) in
+    let hg : get_or (take 16 gx) n 0 ≡ get_or gx n 0 = grind (elements, le) in
+    let hb : get_or (take 16 bx) n 0 ≡ get_or bx n 0 = grind (elements, le) in
+    grind only (ih, hr, hg, hb)
+
+pub u8_mul_510_bound :
+    (x : ℕ) (c : ℤ)
+    → x < 256
+    → neg_ℤ (pos 510) ≤ℤ c → c ≤ℤ pos 510
+    → (neg_ℤ (pos 140000) ≤ℤ (pos x *ℤ c)) × ((pos x *ℤ c) ≤ℤ pos 140000)
+u8_mul_510_bound x c hx hlo hhi = grind (hx, hlo, hhi, integers)

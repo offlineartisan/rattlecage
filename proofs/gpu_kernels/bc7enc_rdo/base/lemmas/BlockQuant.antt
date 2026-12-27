@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: MIT OR Unlicense
+-- BC4/BC1-specific Regime A block quantization equivalences.
+-- Re-exports generic integer quantization & sum lemmas from `@rattle_dsp_proofs//dsp_core`.
+
+pub from Rattle.dsp_core.specs.Lemmas.BlockQuant use
+    abs_diff_bound, abs_diff_eq_sub_max_min, abs_diff_eq_u8_wrap_sub, abs_diff_nat,
+    foldl_u32_add_eq_sum, foldl_u32_add_shift, list_sum_eq_upto, list_sum_nat, sq_diff_eq_z_sq,
+    sq_diff_nat, sq_diff_u8_bound, sq_lt_iff, sq_min, sq_mono_le, sq_mono_lt, sum_upto,
+    sum_upto_bound, sum_upto_shift
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌<◌
+from Rattle.bc7enc_rdo_base.specs use
+    bc1_c3_step, bc1_c4_step_branchless, bc1_c4_step_early, bc4_abs_min, bc4_abs_scan, bc4_sq_scan
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Path use refl, ◌≡◌
+
+-- ============================================================================
+-- BC4 1D palette search: squared-error scan ≡ absolute-difference scan
+-- ============================================================================
+
+pub bc4_sq_scan_eq_abs_scan :
+    (p : ℕ) (pal : List ℕ) (k : ℕ)
+    → ((bc4_sq_scan p pal k).0 ≡ (bc4_abs_scan p pal k).0 * (bc4_abs_scan p pal k).0)
+      × ((bc4_sq_scan p pal k).1 ≡ (bc4_abs_scan p pal k).1)
+bc4_sq_scan_eq_abs_scan p pal zero = (refl, refl)
+bc4_sq_scan_eq_abs_scan p pal (suc k) =
+    let ih = bc4_sq_scan_eq_abs_scan p pal k in
+    let d = abs_diff_nat p (get_or pal (suc k) 0) in
+    let prev_d = (bc4_abs_scan p pal k).0 in
+    let cmp = sq_lt_iff d prev_d in
+    (grind only (ih.0, cmp), grind only (ih.0, ih.1, cmp))
+
+pub bc4_abs_scan_err_eq_min :
+    (p : ℕ) (pal : List ℕ) (k : ℕ)
+    → (bc4_abs_scan p pal k).0 ≡ bc4_abs_min p pal k
+bc4_abs_scan_err_eq_min _ _ zero = refl
+bc4_abs_scan_err_eq_min p pal (suc k) =
+    let ih = bc4_abs_scan_err_eq_min p pal k in
+    grind only (ih)
+
+pub bc4_sq_err_eq_sq_abs_min :
+    (p : ℕ) (pal : List ℕ) (k : ℕ)
+    → (bc4_sq_scan p pal k).0 ≡ bc4_abs_min p pal k * bc4_abs_min p pal k
+bc4_sq_err_eq_sq_abs_min p pal k =
+    let h1 = (bc4_sq_scan_eq_abs_scan p pal k).0 in
+    let h2 = bc4_abs_scan_err_eq_min p pal k in
+    rw (← h2) h1
+
+pub bc4_abs_min_step_min :
+    (p : ℕ) (pal : List ℕ) (k : ℕ)
+    → bc4_abs_min p pal (suc k) ≡ min (bc4_abs_min p pal k) (abs_diff_nat p (get_or pal (suc k) 0))
+bc4_abs_min_step_min p pal k = grind
+
+pub bc4_abs_min_bound :
+    (p : ℕ) (pal : List ℕ) (k : ℕ)
+    → p < 256 → get_or pal 0 0 < 256
+    → bc4_abs_min p pal k < 256
+bc4_abs_min_bound p pal zero hp h0 = abs_diff_bound p (get_or pal 0 0) hp h0
+bc4_abs_min_bound p pal (suc k) hp h0 =
+    let ih = bc4_abs_min_bound p pal k hp h0 in
+    grind only (ih)
+
+-- ============================================================================
+-- BC1 4-color & 3-color exact branchless & error-only equivalences
+-- ============================================================================
+
+pub bc1_c4_early_eq_branchless :
+    (d0 d1 d2 d3 : ℕ)
+    → bc1_c4_step_early d0 d1 d2 d3 ≡ bc1_c4_step_branchless d0 d1 d2 d3
+bc1_c4_early_eq_branchless d0 d1 d2 d3 = grind
+
+pub bc1_c4_err_eq_min4 :
+    (d0 d1 d2 d3 : ℕ)
+    → (bc1_c4_step_early d0 d1 d2 d3).0 ≡ min (min (min d0 d1) d2) d3
+bc1_c4_err_eq_min4 d0 d1 d2 d3 = grind
+
+pub bc1_c3_err_eq_min :
+    (use_black : Bool) (d0 d1 d2 d3 : ℕ)
+    → (bc1_c3_step use_black d0 d1 d2 d3).0
+      ≡ cond use_black (min (min (min d0 d1) d2) d3) (min (min d0 d1) d2)
+bc1_c3_err_eq_min true d0 d1 d2 d3 = grind
+bc1_c3_err_eq_min false d0 d1 d2 d3 = grind

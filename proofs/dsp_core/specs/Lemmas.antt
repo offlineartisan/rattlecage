@@ -30,3 +30,5 @@ pub mod L2Bounds
 pub mod PolynomialBounds
 pub mod RingAlgebra
 pub mod SqrtMono
+pub mod BlockQuant
+pub mod IntSimdLanes

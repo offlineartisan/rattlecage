@@ -1,0 +1,153 @@
+-- SPDX-License-Identifier: MIT OR Unlicense
+-- Regime A exact integer specifications for BC1 / BC4 block error & selector search kernels.
+-- Re-exports shared primitives (`abs_diff_nat`, `sq_diff_nat`, `list_sum_nat`, `sum_upto`,
+-- `U32_MOD`, `lane_z`) from `@rattle_dsp_proofs//dsp_core` with zero duplication.
+
+pub mod Lemmas
+
+pub from Rattle.dsp_core.specs.BlockQuant use abs_diff_nat, list_sum_nat, sq_diff_nat, sum_upto
+pub from Rattle.dsp_core.specs.Lanes use U32_MOD, lane_z
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List
+
+-- ============================================================================
+-- RGB squared distance over ℕ
+-- ============================================================================
+
+abbrev pub rgb_sq_dist : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+rgb_sq_dist pr pg pb cr cg cb =
+    sq_diff_nat pr cr + sq_diff_nat pg cg + sq_diff_nat pb cb
+
+-- ============================================================================
+-- BC4 HQ: 16-pixel × 8-palette exact squared error & first-min selector search
+-- ============================================================================
+
+-- Exact strict-`<` scan over palette indices `0..=k`, matching rgbcx.cpp:2837-2849.
+abbrev pub bc4_sq_scan : ℕ → List ℕ → ℕ → ℕ × ℕ
+bc4_sq_scan p pal zero = (sq_diff_nat p (get_or pal 0 0), 0)
+bc4_sq_scan p pal (suc k) =
+    let prev = bc4_sq_scan p pal k in
+    let e = sq_diff_nat p (get_or pal (suc k) 0) in
+    cond (ltb e prev.0) (e, suc k) prev
+
+-- Equivalent absolute-difference scan over `0..=k` (used by u8x16 SIMD opt).
+abbrev pub bc4_abs_scan : ℕ → List ℕ → ℕ → ℕ × ℕ
+bc4_abs_scan p pal zero = (abs_diff_nat p (get_or pal 0 0), 0)
+bc4_abs_scan p pal (suc k) =
+    let prev = bc4_abs_scan p pal k in
+    let d = abs_diff_nat p (get_or pal (suc k) 0) in
+    cond (ltb d prev.0) (d, suc k) prev
+
+-- Error-only minimum absolute difference over `0..=k`.
+abbrev pub bc4_abs_min : ℕ → List ℕ → ℕ → ℕ
+bc4_abs_min p pal zero = abs_diff_nat p (get_or pal 0 0)
+bc4_abs_min p pal (suc k) =
+    let prev = bc4_abs_min p pal k in
+    let d = abs_diff_nat p (get_or pal (suc k) 0) in
+    cond (ltb d prev) d prev
+
+-- Exact total squared error across the first `n` pixels of a BC4 block.
+abbrev pub bc4_block_err : List ℕ → List ℕ → ℕ → ℕ
+bc4_block_err _ _ zero = 0
+bc4_block_err px pal (suc n) =
+    bc4_block_err px pal n + (bc4_sq_scan (get_or px n 0) pal 7).0
+
+-- ============================================================================
+-- BC1 4-color exact fullerr (rgbcx.cpp:1047-1081)
+-- ============================================================================
+
+-- Exact rgbcx.cpp:1060-1071 loop semantics: early stop on `best_err == 0`,
+-- and `j == 3` wins ties when `best_err > 0`.
+abbrev pub bc1_c4_step_early : ℕ → ℕ → ℕ → ℕ → ℕ × ℕ
+bc1_c4_step_early d0 d1 d2 d3 =
+    let s0 : ℕ × ℕ = (d0, 0) in
+    let s1 : ℕ × ℕ = cond (eqb s0.0 0) s0 (cond (ltb d1 s0.0) (d1, 1) s0) in
+    let s2 : ℕ × ℕ = cond (eqb s1.0 0) s1 (cond (ltb d2 s1.0) (d2, 2) s1) in
+    cond (eqb s2.0 0) s2 (cond (ltb d3 s2.0 || eqb d3 s2.0) (d3, 3) s2)
+
+-- Equivalent branchless form used by SIMD opt.
+abbrev pub bc1_c4_step_branchless : ℕ → ℕ → ℕ → ℕ → ℕ × ℕ
+bc1_c4_step_branchless d0 d1 d2 d3 =
+    let s1 : ℕ × ℕ = cond (ltb d1 d0) (d1, 1) (d0, 0) in
+    let s2 : ℕ × ℕ = cond (ltb d2 s1.0) (d2, 2) s1 in
+    cond (leb d3 s2.0 && not (eqb s2.0 0)) (d3, 3) s2
+
+abbrev pub bc1_c4_best : ℕ → ℕ → ℕ → List ℕ → List ℕ → List ℕ → ℕ × ℕ
+bc1_c4_best pr pg pb pal_r pal_g pal_b =
+    bc1_c4_step_early
+        (rgb_sq_dist pr pg pb (get_or pal_r 0 0) (get_or pal_g 0 0) (get_or pal_b 0 0))
+        (rgb_sq_dist pr pg pb (get_or pal_r 1 0) (get_or pal_g 1 0) (get_or pal_b 1 0))
+        (rgb_sq_dist pr pg pb (get_or pal_r 2 0) (get_or pal_g 2 0) (get_or pal_b 2 0))
+        (rgb_sq_dist pr pg pb (get_or pal_r 3 0) (get_or pal_g 3 0) (get_or pal_b 3 0))
+
+abbrev pub bc1_c4_block_err : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ
+bc1_c4_block_err _ _ _ _ _ _ zero = 0
+bc1_c4_block_err rx gx bx pr pg pb (suc n) =
+    bc1_c4_block_err rx gx bx pr pg pb n
+    + (bc1_c4_best (get_or rx n 0) (get_or gx n 0) (get_or bx n 0) pr pg pb).0
+
+-- ============================================================================
+-- BC1 3-color (+ optional black) exact fullerr (rgbcx.cpp:1120-1192)
+-- ============================================================================
+
+abbrev pub bc1_c3_step : Bool → ℕ → ℕ → ℕ → ℕ → ℕ × ℕ
+bc1_c3_step use_black d0 d1 d2 d3 =
+    let s1 : ℕ × ℕ = cond (ltb d1 d0) (d1, 1) (d0, 0) in
+    let s2 : ℕ × ℕ = cond (ltb d2 s1.0) (d2, 2) s1 in
+    cond use_black (cond (ltb d3 s2.0) (d3, 3) s2) s2
+
+abbrev pub bc1_c3_best : Bool → ℕ → ℕ → ℕ → List ℕ → List ℕ → List ℕ → ℕ × ℕ
+bc1_c3_best use_black pr pg pb pal_r pal_g pal_b =
+    bc1_c3_step use_black
+        (rgb_sq_dist pr pg pb (get_or pal_r 0 0) (get_or pal_g 0 0) (get_or pal_b 0 0))
+        (rgb_sq_dist pr pg pb (get_or pal_r 1 0) (get_or pal_g 1 0) (get_or pal_b 1 0))
+        (rgb_sq_dist pr pg pb (get_or pal_r 2 0) (get_or pal_g 2 0) (get_or pal_b 2 0))
+        (rgb_sq_dist pr pg pb 0 0 0)
+
+abbrev pub bc1_c3_block_err : Bool → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ
+bc1_c3_block_err _ _ _ _ _ _ _ zero = 0
+bc1_c3_block_err ub rx gx bx pr pg pb (suc n) =
+    bc1_c3_block_err ub rx gx bx pr pg pb n
+    + (bc1_c3_best ub (get_or rx n 0) (get_or gx n 0) (get_or bx n 0) pr pg pb).0
+
+-- ============================================================================
+-- BC1 4-color fast projection + error (rgbcx.cpp:952-998)
+-- ============================================================================
+
+abbrev pub dot3_z : ℕ → ℕ → ℕ → ℤ → ℤ → ℤ → ℤ
+dot3_z r g b ax ay az = pos r *ℤ ax +ℤ pos g *ℤ ay +ℤ pos b *ℤ az
+
+abbrev pub bc1_fast4_sel_t : ℤ → ℤ → ℤ → ℤ → ℕ
+bc1_fast4_sel_t d t0 t1 t2 =
+    3 - (cond (leb_ℤ d t0) 1 0 + cond (ltb_ℤ d t1) 1 0 + cond (ltb_ℤ d t2) 1 0)
+
+abbrev pub bc1_fast4_sel : ℕ → ℕ → ℕ → List ℕ → List ℕ → List ℕ → ℕ
+bc1_fast4_sel pr pg pb pal_r pal_g pal_b =
+    let ar : ℤ = pos (get_or pal_r 3 0) -ℤ pos (get_or pal_r 0 0) in
+    let ag : ℤ = pos (get_or pal_g 3 0) -ℤ pos (get_or pal_g 0 0) in
+    let ab : ℤ = pos (get_or pal_b 3 0) -ℤ pos (get_or pal_b 0 0) in
+    let d0 : ℤ = dot3_z (get_or pal_r 0 0) (get_or pal_g 0 0) (get_or pal_b 0 0) ar ag ab in
+    let d1 : ℤ = dot3_z (get_or pal_r 1 0) (get_or pal_g 1 0) (get_or pal_b 1 0) ar ag ab in
+    let d2 : ℤ = dot3_z (get_or pal_r 2 0) (get_or pal_g 2 0) (get_or pal_b 2 0) ar ag ab in
+    let d3 : ℤ = dot3_z (get_or pal_r 3 0) (get_or pal_g 3 0) (get_or pal_b 3 0) ar ag ab in
+    let t0 : ℤ = d0 +ℤ d1 in
+    let t1 : ℤ = d1 +ℤ d2 in
+    let t2 : ℤ = d2 +ℤ d3 in
+    let d  : ℤ = dot3_z pr pg pb (ar *ℤ pos 2) (ag *ℤ pos 2) (ab *ℤ pos 2) in
+    bc1_fast4_sel_t d t0 t1 t2
+
+abbrev pub bc1_fast4_err_at : ℕ → ℕ → ℕ → List ℕ → List ℕ → List ℕ → ℕ
+bc1_fast4_err_at pr pg pb pal_r pal_g pal_b =
+    let s = bc1_fast4_sel pr pg pb pal_r pal_g pal_b in
+    rgb_sq_dist pr pg pb (get_or pal_r s 0) (get_or pal_g s 0) (get_or pal_b s 0)
+
+abbrev pub bc1_fast4_block_err : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ
+bc1_fast4_block_err _ _ _ _ _ _ zero = 0
+bc1_fast4_block_err rx gx bx pr pg pb (suc n) =
+    bc1_fast4_block_err rx gx bx pr pg pb n
+    + bc1_fast4_err_at (get_or rx n 0) (get_or gx n 0) (get_or bx n 0) pr pg pb

@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: MIT OR Unlicense
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bc7enc_rdo_base.specs use bc1_c4_block_err, bc4_abs_scan, bc4_block_err
+from Rattle.bc7enc_rdo_opt.crate.given use
+    bc1_eval4_err_batch_opt-given, bc4_eval_block_opt-given, bc4_eval_err_batch_opt-given
+from native.List use drop, get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub bc4_eval_block_opt {𝓁} : bc4_eval_block_opt-given {𝓁, _}
+bc4_eval_block_opt = record {
+  pal = λ now.
+    (1 ≤ now.j)
+    × (now.j ≤ 8)
+    × ((l : ℕ) → l < 16 → get_or now.best_d l 0 ≡ (bc4_abs_scan (get_or now.px.now l 0) now.pal.now (now.j - 1)).0)
+    × ((l : ℕ) → l < 16 → get_or now.best_s l 0 ≡ (bc4_abs_scan (get_or now.px.now l 0) now.pal.now (now.j - 1)).1);
+  pal-measure = λ now. 8 - now.j;
+}
+
+abbrev pub bc4_eval_err_batch_opt {𝓁} : bc4_eval_err_batch_opt-given {𝓁, _}
+bc4_eval_err_batch_opt = record {
+  batch = λ now.
+    (now.k ≤ now.n)
+    × (length now.out_errs.old ≡ length now.args.out_errs.old)
+    × ((t : ℕ) → t < now.k → get_or now.out_errs.old t 0 ≡ bc4_block_err now.px.now (drop (t * 8) now.pals.now) 16);
+  batch-measure = λ now. now.n - now.k;
+}
+
+abbrev pub bc1_eval4_err_batch_opt {𝓁} : bc1_eval4_err_batch_opt-given {𝓁, _}
+bc1_eval4_err_batch_opt = record {
+  batch = λ now.
+    (now.k ≤ now.n)
+    × (length now.out_errs.old ≡ length now.args.out_errs.old)
+    × ((t : ℕ) → t < now.k →
+        get_or now.out_errs.old t 0
+        ≡ bc1_c4_block_err now.px_r.now now.px_g.now now.px_b.now
+            (drop (t * 4) now.pals_r.now) (drop (t * 4) now.pals_g.now) (drop (t * 4) now.pals_b.now) 16);
+  batch-measure = λ now. now.n - now.k;
+}

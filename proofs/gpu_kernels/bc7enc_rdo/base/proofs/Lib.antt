@@ -1,0 +1,223 @@
+-- SPDX-License-Identifier: MIT OR Unlicense
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bc7enc_rdo_base.crate.needs use
+    bc1_eval3_block_base-pix-preserved-goal, bc1_eval4_block_base-pix-preserved-goal,
+    bc1_eval4_err_batch_base-batch-preserved-goal, bc1_fast4_block_base-pix-preserved-goal,
+    bc4_eval_block_base-pix-preserved-goal, bc4_eval_err_batch_base-batch-preserved-goal,
+    dot3_i32-overflow_add-result-2-goal, dot3_i32-returns-clause-bnd-goal
+from Rattle.bc7enc_rdo_base.specs use
+    bc1_c3_best, bc1_c3_block_err, bc1_c4_best, bc1_c4_block_err, bc1_fast4_block_err,
+    bc1_fast4_err_at, bc1_fast4_sel, bc4_block_err, bc4_sq_scan, sq_diff_nat
+from Rattle.bc7enc_rdo_base.specs.Lemmas.BlockQuant use bc1_c4_err_eq_min4
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Lemmas.Numbers.Integers.Signed use signed
+from Rattle.dsp_core.specs.Lemmas.BlockQuant use sq_diff_u8_bound
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Bool use ltb
+from native.List use drop, elements, get_or, length, length-set, lengths, take
+from std.Bool use Bool, cond
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌≡◌
+
+pub u8_mul_512_bound :
+    (u : ℕ) (a : ℤ)
+    → u < 256 → neg_ℤ (pos 512) ≤ℤ a → a ≤ℤ pos 512
+    → (neg_ℤ (pos 131072) ≤ℤ pos u *ℤ a) × (pos u *ℤ a ≤ℤ pos 131072)
+u8_mul_512_bound u a hu hlo hhi =
+    (grind (hu, hlo, hhi, integers), grind (hu, hlo, hhi, integers))
+
+pub bc4_sq_scan_step :
+    (p : ℕ) (pal : List ℕ) (j : ℕ)
+    → 1 ≤ j
+    → bc4_sq_scan p pal j
+      ≡ (let prev = bc4_sq_scan p pal (j - 1) in
+         let e = sq_diff_nat p (get_or pal j 0) in
+         cond (ltb e prev.0) (e, j) prev)
+bc4_sq_scan_step _ _ zero h = absurd (omega only (h))
+bc4_sq_scan_step _ _ (suc _) _ = grind
+
+pub bc4_block_err_add1 :
+    (px pal : List ℕ) (i : ℕ)
+    → bc4_block_err px pal (i + 1) ≡ bc4_block_err px pal i + (bc4_sq_scan (get_or px i 0) pal 7).0
+bc4_block_err_add1 px pal i =
+    let e : i + 1 ≡ suc i = omega in
+    ap (bc4_block_err px pal) e
+
+pub bc1_c4_block_err_add1 :
+    (rx gx bx pr pg pb : List ℕ) (i : ℕ)
+    → bc1_c4_block_err rx gx bx pr pg pb (i + 1)
+      ≡ bc1_c4_block_err rx gx bx pr pg pb i
+        + (bc1_c4_best (get_or rx i 0) (get_or gx i 0) (get_or bx i 0) pr pg pb).0
+bc1_c4_block_err_add1 rx gx bx pr pg pb i =
+    let e : i + 1 ≡ suc i = omega in
+    ap (bc1_c4_block_err rx gx bx pr pg pb) e
+
+pub bc1_c3_block_err_add1 :
+    (ub : Bool) (rx gx bx pr pg pb : List ℕ) (i : ℕ)
+    → bc1_c3_block_err ub rx gx bx pr pg pb (i + 1)
+      ≡ bc1_c3_block_err ub rx gx bx pr pg pb i
+        + (bc1_c3_best ub (get_or rx i 0) (get_or gx i 0) (get_or bx i 0) pr pg pb).0
+bc1_c3_block_err_add1 ub rx gx bx pr pg pb i =
+    let e : i + 1 ≡ suc i = omega in
+    ap (bc1_c3_block_err ub rx gx bx pr pg pb) e
+
+pub bc1_fast4_block_err_add1 :
+    (rx gx bx pr pg pb : List ℕ) (i : ℕ)
+    → bc1_fast4_block_err rx gx bx pr pg pb (i + 1)
+      ≡ bc1_fast4_block_err rx gx bx pr pg pb i
+        + bc1_fast4_err_at (get_or rx i 0) (get_or gx i 0) (get_or bx i 0) pr pg pb
+bc1_fast4_block_err_add1 rx gx bx pr pg pb i =
+    let e : i + 1 ≡ suc i = omega in
+    ap (bc1_fast4_block_err rx gx bx pr pg pb) e
+
+pub bc4_sq_scan_take_drop :
+    (p : ℕ) (xs : List ℕ) (ofs : ℕ) (k : ℕ)
+    → k < 8
+    → bc4_sq_scan p (take 8 (drop ofs xs)) k ≡ bc4_sq_scan p (drop ofs xs) k
+bc4_sq_scan_take_drop p xs ofs zero _ = grind (elements)
+bc4_sq_scan_take_drop p xs ofs (suc k) lt =
+    let ih = bc4_sq_scan_take_drop p xs ofs k omega in
+    grind (ih, elements)
+
+pub bc4_block_err_take_drop :
+    (px xs : List ℕ) (ofs n : ℕ)
+    → bc4_block_err px (take 8 (drop ofs xs)) n ≡ bc4_block_err px (drop ofs xs) n
+bc4_block_err_take_drop _ _ _ zero = refl
+bc4_block_err_take_drop px xs ofs (suc n) =
+    let ih = bc4_block_err_take_drop px xs ofs n in
+    let h = bc4_sq_scan_take_drop (get_or px n 0) xs ofs 7 omega in
+    grind only (ih, h)
+
+pub ruleset default_tactic =
+    (auto, with_elements, with_lists, elements, lengths, length-set, signed, integers,
+     sq_diff_u8_bound, bc1_c4_err_eq_min4, bc4_sq_scan_step, bc4_block_err_add1,
+     bc1_c4_block_err_add1, bc1_c3_block_err_add1, bc1_fast4_block_err_add1,
+     bc4_block_err_take_drop)
+
+pub dot3_i32-overflow_add-result-2 {𝓁} : dot3_i32-overflow_add-result-2-goal {𝓁}
+dot3_i32-overflow_add-result-2 known =
+    let br = u8_mul_512_bound known.args.r known.args.ax omega known.requires.0 known.requires.1 in
+    let bg = u8_mul_512_bound known.args.g known.args.ay omega known.requires.2 known.requires.3 in
+    let bb = u8_mul_512_bound known.args.b known.args.az omega known.requires.4 known.requires.5 in
+    grind (br, bg, bb, integers)
+
+pub dot3_i32-returns-clause-bnd {𝓁} : dot3_i32-returns-clause-bnd-goal {𝓁}
+dot3_i32-returns-clause-bnd known =
+    let br = u8_mul_512_bound known.args.r known.args.ax omega known.requires.0 known.requires.1 in
+    let bg = u8_mul_512_bound known.args.g known.args.ay omega known.requires.2 known.requires.3 in
+    let bb = u8_mul_512_bound known.args.b known.args.az omega known.requires.4 known.requires.5 in
+    (grind (br, bg, bb, integers), grind (br, bg, bb, integers))
+
+pub bc4_eval_block_base-pix-preserved {𝓁} : bc4_eval_block_base-pix-preserved-goal {𝓁}
+bc4_eval_block_base-pix-preserved known =
+    (omega,
+     grind (length-set),
+     grind (bc4_block_err_add1, elements, with_elements),
+     omega,
+     λ t lt.
+       let cases : (t < known.pix.i) ⊎ (t ≡ known.pix.i) = omega in
+       elim cases [
+         inl prev ↦ grind (elements, with_elements, known.pix.invariant.4 t prev)
+       | inr eq ↦ grind (elements, with_elements, eq)
+       ])
+
+pub bc4_eval_err_batch_base-batch-preserved {𝓁} : bc4_eval_err_batch_base-batch-preserved-goal {𝓁}
+bc4_eval_err_batch_base-batch-preserved known =
+    (omega,
+     grind (length-set),
+     λ t lt.
+       let cases : (t < known.batch.k) ⊎ (t ≡ known.batch.k) = omega in
+       elim cases [
+         inl prev ↦ grind (elements, with_elements, known.batch.invariant.2 t prev)
+       | inr eq ↦ grind (elements, with_elements, eq, bc4_block_err_take_drop)
+       ])
+
+pub bc1_eval4_block_base-pix-preserved {𝓁} : bc1_eval4_block_base-pix-preserved-goal {𝓁}
+bc1_eval4_block_base-pix-preserved known =
+    (omega,
+     grind (length-set),
+     grind (bc1_c4_block_err_add1, elements, with_elements),
+     grind,
+     λ t lt.
+       let cases : (t < known.pix.i) ⊎ (t ≡ known.pix.i) = omega in
+       elim cases [
+         inl prev ↦ grind (elements, with_elements, known.pix.invariant.4 t prev)
+       | inr eq ↦ grind (elements, with_elements, eq)
+       ])
+
+pub bc1_eval4_err_batch_base-batch-preserved {𝓁} : bc1_eval4_err_batch_base-batch-preserved-goal {𝓁}
+bc1_eval4_err_batch_base-batch-preserved known =
+    (omega,
+     grind (length-set),
+     λ t lt.
+       let cases : (t < known.batch.k) ⊎ (t ≡ known.batch.k) = omega in
+       elim cases [
+         inl prev ↦ grind (elements, with_elements, known.batch.invariant.2 t prev)
+       | inr eq ↦ grind (elements, with_elements, eq)
+       ])
+
+pub bc1_eval3_block_base-pix-preserved {𝓁} : bc1_eval3_block_base-pix-preserved-goal {𝓁}
+bc1_eval3_block_base-pix-preserved known =
+    (omega,
+     grind (length-set),
+     grind (bc1_c3_block_err_add1, elements, with_elements),
+     grind,
+     λ t lt.
+       let cases : (t < known.pix.i) ⊎ (t ≡ known.pix.i) = omega in
+       elim cases [
+         inl prev ↦ grind (elements, with_elements, known.pix.invariant.4 t prev)
+       | inr eq ↦ grind (elements, with_elements, eq)
+       ])
+
+pub bc1_fast4_block_base-pix-preserved {𝓁} : bc1_fast4_block_base-pix-preserved-goal {𝓁}
+bc1_fast4_block_base-pix-preserved known =
+    let hr0 : known.element-pal_r-2.value ≡ get_or known.args.pal_r.now 0 0 = grind (with_elements) in
+    let hg0 : known.element-pal_g-2.value ≡ get_or known.args.pal_g.now 0 0 = grind (with_elements) in
+    let hb0 : known.element-pal_b-2.value ≡ get_or known.args.pal_b.now 0 0 = grind (with_elements) in
+    let hr1 : known.element-pal_r-3.value ≡ get_or known.args.pal_r.now 1 0 = grind (with_elements) in
+    let hg1 : known.element-pal_g-3.value ≡ get_or known.args.pal_g.now 1 0 = grind (with_elements) in
+    let hb1 : known.element-pal_b-3.value ≡ get_or known.args.pal_b.now 1 0 = grind (with_elements) in
+    let hr2 : known.element-pal_r-4.value ≡ get_or known.args.pal_r.now 2 0 = grind (with_elements) in
+    let hg2 : known.element-pal_g-4.value ≡ get_or known.args.pal_g.now 2 0 = grind (with_elements) in
+    let hb2 : known.element-pal_b-4.value ≡ get_or known.args.pal_b.now 2 0 = grind (with_elements) in
+    let hr3 : known.element-pal_r.value ≡ get_or known.args.pal_r.now 3 0 = grind (with_elements) in
+    let hg3 : known.element-pal_g.value ≡ get_or known.args.pal_g.now 3 0 = grind (with_elements) in
+    let hb3 : known.element-pal_b.value ≡ get_or known.args.pal_b.now 3 0 = grind (with_elements) in
+    let hpr : known.element-px_r.value ≡ get_or known.args.px_r.now known.pix.i 0 = grind (with_elements) in
+    let hpg : known.element-px_g.value ≡ get_or known.args.px_g.now known.pix.i 0 = grind (with_elements) in
+    let hpb : known.element-px_b.value ≡ get_or known.args.px_b.now known.pix.i 0 = grind (with_elements) in
+    let hsel :
+        known.classify_fast4-sel.result
+        ≡ bc1_fast4_sel (get_or known.args.px_r.now known.pix.i 0)
+            (get_or known.args.px_g.now known.pix.i 0)
+            (get_or known.args.px_b.now known.pix.i 0)
+            known.args.pal_r.now known.args.pal_g.now known.args.pal_b.now
+      = grind_qf only (hr0, hg0, hb0, hr1, hg1, hb1, hr2, hg2, hb2, hr3, hg3, hb3, hpr, hpg, hpb,
+                       known.ar.is, known.ag.is, known.ab.is,
+                       known.dot3_i32-d0.ensures.val, known.dot3_i32-d1.ensures.val,
+                       known.dot3_i32-d2.ensures.val, known.dot3_i32-d3.ensures.val,
+                       known.t0.is, known.t1.is, known.t2.is,
+                       known.ar2.is, known.ag2.is, known.ab2.is,
+                       known.dot3_i32-d.ensures.val, known.classify_fast4-sel.ensures.val) in
+    let hstep :
+        known.rgb_sq_u8.result
+        ≡ bc1_fast4_err_at (get_or known.args.px_r.now known.pix.i 0)
+            (get_or known.args.px_g.now known.pix.i 0)
+            (get_or known.args.px_b.now known.pix.i 0)
+            known.args.pal_r.now known.args.pal_g.now known.args.pal_b.now
+      = grind (with_elements, hpr, hpg, hpb, hsel) in
+    (omega,
+     grind (length-set),
+     grind (bc1_fast4_block_err_add1, hstep),
+     omega,
+     λ t lt.
+       let cases : (t < known.pix.i) ⊎ (t ≡ known.pix.i) = omega in
+       elim cases [
+         inl prev ↦ grind (elements, with_elements, known.pix.invariant.4 t prev)
+       | inr eq ↦ grind (elements, with_elements, hsel, eq)
+       ])

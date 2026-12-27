@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: MIT OR Unlicense
+#![targets("x86_64-linux")]
+#![total]
+
+//! Roofline-optimized proved SIMD kernels for `richgel999/bc7enc_rdo` (`rgbcx.cpp`).
+//! Regime A exact integer arithmetic: 16-lane `u8x16` / `u16x16` / `u32x16` / `i32x16` SIMD,
+//! `#![total]`, `proved = True`, 0 axioms, 0 `unsafe`, bit-exact match to `bc7enc_rdo_base`.
+
+use core::simd::prelude::*;
+
+ghost { from native.List use get_or };
+
+// ============================================================================
+// Proved zero-cost SIMD lane helpers (`#[inline(always)]`)
+// ============================================================================
+
+#[inline(always)]
+fn abs_diff_splat_u8x16(v: u8x16, c: u8) -> u8x16
+    ensures {
+        (l : ℕ) → l < 16 → get_or result l 0 ≡ specs.abs_diff_nat (get_or v l 0) c
+    }
+{
+    v.abs_diff(u8x16::splat(c))
+}
+
+#[inline(always)]
+fn sq_u8_to_u32x16(d: u8x16) -> u32x16
+    ensures {
+        (l : ℕ) → l < 16 → get_or result l 0 ≡ get_or d l 0 * get_or d l 0
+    }
+{
+    let d16: u16x16 = d.cast::<u16>();
+    (d16 * d16).cast::<u32>()
+}
+
+#[inline(always)]
+fn rgb_sq_u32x16(vr: u8x16, vg: u8x16, vb: u8x16, cr: u8, cg: u8, cb: u8) -> u32x16
+    ensures {
+        (l : ℕ) → l < 16 →
+            get_or result l 0
+            ≡ specs.rgb_sq_dist (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) cr cg cb
+    }
+{
+    let er = sq_u8_to_u32x16(abs_diff_splat_u8x16(vr, cr));
+    let eg = sq_u8_to_u32x16(abs_diff_splat_u8x16(vg, cg));
+    let eb = sq_u8_to_u32x16(abs_diff_splat_u8x16(vb, cb));
+    er + eg + eb
+}
+
+// ============================================================================
+// 1. BC4 HQ SIMD 16-pixel × 8-palette kernels
+// ============================================================================
+
+/// Error-only 16-lane SIMD BC4 evaluation using proved `min_j (p-c_j)^2 == (min_j |p-c_j|)^2`.
+#[inline(always)]
+fn bc4_eval_err_vec(vpx: u8x16, pal: &[u8]) -> u32
+    requires { 8 ≤ length pal.now }
+    ensures { result ≡ specs.bc4_block_err vpx pal.now 16 }
+{
+    let b0 = abs_diff_splat_u8x16(vpx, pal[0]);
+    let b1 = b0.simd_min(abs_diff_splat_u8x16(vpx, pal[1]));
+    let b2 = b1.simd_min(abs_diff_splat_u8x16(vpx, pal[2]));
+    let b3 = b2.simd_min(abs_diff_splat_u8x16(vpx, pal[3]));
+    let b4 = b3.simd_min(abs_diff_splat_u8x16(vpx, pal[4]));
+    let b5 = b4.simd_min(abs_diff_splat_u8x16(vpx, pal[5]));
+    let b6 = b5.simd_min(abs_diff_splat_u8x16(vpx, pal[6]));
+    let b7 = b6.simd_min(abs_diff_splat_u8x16(vpx, pal[7]));
+    sq_u8_to_u32x16(b7).reduce_sum()
+}
+
+/// Single-palette error-only SIMD BC4 evaluation (the ~97% reject path in `encode_bc4_hq`).
+#[inline(never)]
+pub fn bc4_eval_err_opt(px: &[u8], pal: &[u8]) -> u32
+    requires { 16 ≤ length px.now × 8 ≤ length pal.now }
+    ensures { result ≡ specs.bc4_block_err px.now pal.now 16 }
+{
+    let vpx = u8x16::from_slice(px);
+    bc4_eval_err_vec(vpx, pal)
+}
+
+/// Full SIMD BC4 evaluation returning exact squared error and exact first-min selectors.
+#[inline(never)]
+pub fn bc4_eval_block_opt(px: &[u8], pal: &[u8], sels: &mut [u8]) -> u32
+    requires { 16 ≤ length px.now × 8 ≤ length pal.now × 16 ≤ length sels.old }
+    ensures same_len { length sels.new ≡ length sels.old }
+    ensures err { result ≡ specs.bc4_block_err px.now pal.now 16 }
+    ensures sel {
+        (i : ℕ) → i < 16 →
+            get_or sels.new i 0 ≡ (specs.bc4_sq_scan (get_or px.now i 0) pal.now 7).1
+    }
+{
+    let vpx = u8x16::from_slice(px);
+    let mut best_d = abs_diff_splat_u8x16(vpx, pal[0]);
+    let mut best_s = u8x16::splat(0u8);
+    let mut j: usize = 1;
+    'pal: while j < 8 {
+        let d = abs_diff_splat_u8x16(vpx, pal[j]);
+        let m = d.simd_lt(best_d);
+        best_d = m.select(d, best_d);
+        best_s = m.select(u8x16::splat(j as u8), best_s);
+        j += 1;
+    }
+    best_s.copy_to_slice(sels);
+    sq_u8_to_u32x16(best_d).reduce_sum()
+}
+
+/// Batched error-only SIMD BC4 evaluation hoisting the 16-pixel load outside `n` trials.
+#[inline(never)]
+pub fn bc4_eval_err_batch_opt(px: &[u8], pals: &[u8], n: usize, out_errs: &mut [u32])
+    requires { 16 ≤ length px.now × n ≤ 1024 × n * 8 ≤ length pals.now × n ≤ length out_errs.old }
+    ensures same_len { length out_errs.new ≡ length out_errs.old }
+    ensures errs {
+        (k : ℕ) → k < n →
+            get_or out_errs.new k 0 ≡ specs.bc4_block_err px.now (drop (k * 8) pals.now) 16
+    }
+{
+    let vpx = u8x16::from_slice(px);
+    let mut k: usize = 0;
+    'batch: while k < n {
+        let pal = &pals[k * 8..k * 8 + 8];
+        out_errs[k] = bc4_eval_err_vec(vpx, pal);
+        k += 1;
+    }
+}
+
+// ============================================================================
+// 2. BC1 4-color exact fullerr SIMD kernels
+// ============================================================================
+
+#[inline(always)]
+fn bc1_eval4_err_vec(
+    vr: u8x16,
+    vg: u8x16,
+    vb: u8x16,
+    pal_r: &[u8],
+    pal_g: &[u8],
+    pal_b: &[u8],
+) -> u32
+    requires { 4 ≤ length pal_r.now × 4 ≤ length pal_g.now × 4 ≤ length pal_b.now }
+    ensures { result ≡ specs.bc1_c4_block_err vr vg vb pal_r.now pal_g.now pal_b.now 16 }
+{
+    let e0 = rgb_sq_u32x16(vr, vg, vb, pal_r[0], pal_g[0], pal_b[0]);
+    let e1 = rgb_sq_u32x16(vr, vg, vb, pal_r[1], pal_g[1], pal_b[1]);
+    let e2 = rgb_sq_u32x16(vr, vg, vb, pal_r[2], pal_g[2], pal_b[2]);
+    let e3 = rgb_sq_u32x16(vr, vg, vb, pal_r[3], pal_g[3], pal_b[3]);
+    let m01 = e0.simd_min(e1);
+    let m012 = m01.simd_min(e2);
+    m012.simd_min(e3).reduce_sum()
+}
+
+/// Full 16-lane SIMD BC1 4-color evaluation with exact branchless tie-breaking.
+#[inline(never)]
+pub fn bc1_eval4_block_opt(
+    px_r: &[u8],
+    px_g: &[u8],
+    px_b: &[u8],
+    pal_r: &[u8],
+    pal_g: &[u8],
+    pal_b: &[u8],
+    sels: &mut [u8],
+) -> u32
+    requires {
+        16 ≤ length px_r.now × 16 ≤ length px_g.now × 16 ≤ length px_b.now
+        × 4 ≤ length pal_r.now × 4 ≤ length pal_g.now × 4 ≤ length pal_b.now
+        × 16 ≤ length sels.old
+    }
+    ensures same_len { length sels.new ≡ length sels.old }
+    ensures err { result ≡ specs.bc1_c4_block_err px_r.now px_g.now px_b.now pal_r.now pal_g.now pal_b.now 16 }
+    ensures sel {
+        (i : ℕ) → i < 16 →
+            get_or sels.new i 0
+            ≡ (specs.bc1_c4_best (get_or px_r.now i 0) (get_or px_g.now i 0) (get_or px_b.now i 0)
+                pal_r.now pal_g.now pal_b.now).1
+    }
+{
+    let vr = u8x16::from_slice(px_r);
+    let vg = u8x16::from_slice(px_g);
+    let vb = u8x16::from_slice(px_b);
+
+    let e0 = rgb_sq_u32x16(vr, vg, vb, pal_r[0], pal_g[0], pal_b[0]);
+    let e1 = rgb_sq_u32x16(vr, vg, vb, pal_r[1], pal_g[1], pal_b[1]);
+    let e2 = rgb_sq_u32x16(vr, vg, vb, pal_r[2], pal_g[2], pal_b[2]);
+    let e3 = rgb_sq_u32x16(vr, vg, vb, pal_r[3], pal_g[3], pal_b[3]);
+
+    let m1 = e1.simd_lt(e0);
+    let e01 = m1.select(e1, e0);
+    let s01 = m1.select(u32x16::splat(1), u32x16::splat(0));
+
+    let m2 = e2.simd_lt(e01);
+    let e012 = m2.select(e2, e01);
+    let s012 = m2.select(u32x16::splat(2), s01);
+
+    let m3 = e3.simd_le(e012) & e012.simd_ne(u32x16::splat(0));
+    let best_e = m3.select(e3, e012);
+    let best_s = m3.select(u32x16::splat(3), s012);
+
+    best_s.cast::<u8>().copy_to_slice(sels);
+    best_e.reduce_sum()
+}
+
+/// Batched error-only SIMD BC1 4-color evaluation hoisting pixel loads outside `n` trials.
+#[inline(never)]
+pub fn bc1_eval4_err_batch_opt(
+    px_r: &[u8],
+    px_g: &[u8],
+    px_b: &[u8],
+    pals_r: &[u8],
+    pals_g: &[u8],
+    pals_b: &[u8],
+    n: usize,
+    out_errs: &mut [u32],
+)
+    requires {
+        16 ≤ length px_r.now × 16 ≤ length px_g.now × 16 ≤ length px_b.now
+        × n ≤ 1024
+        × n * 4 ≤ length pals_r.now × n * 4 ≤ length pals_g.now × n * 4 ≤ length pals_b.now
+        × n ≤ length out_errs.old
+    }
+    ensures same_len { length out_errs.new ≡ length out_errs.old }
+    ensures errs {
+        (k : ℕ) → k < n →
+            get_or out_errs.new k 0
+            ≡ specs.bc1_c4_block_err px_r.now px_g.now px_b.now
+                (drop (k * 4) pals_r.now) (drop (k * 4) pals_g.now) (drop (k * 4) pals_b.now) 16
+    }
+{
+    let vr = u8x16::from_slice(px_r);
+    let vg = u8x16::from_slice(px_g);
+    let vb = u8x16::from_slice(px_b);
+    let mut k: usize = 0;
+    'batch: while k < n {
+        let base_idx = k * 4;
+        let pr = &pals_r[base_idx..base_idx + 4];
+        let pg = &pals_g[base_idx..base_idx + 4];
+        let pb = &pals_b[base_idx..base_idx + 4];
+        out_errs[k] = bc1_eval4_err_vec(vr, vg, vb, pr, pg, pb);
+        k += 1;
+    }
+}
+
+// ============================================================================
+// 3. BC1 3-color (+ optional black) exact fullerr SIMD kernel
+// ============================================================================
+
+#[inline(never)]
+pub fn bc1_eval3_block_opt(
+    use_black: bool,
+    px_r: &[u8],
+    px_g: &[u8],
+    px_b: &[u8],
+    pal_r: &[u8],
+    pal_g: &[u8],
+    pal_b: &[u8],
+    sels: &mut [u8],
+) -> u32
+    requires {
+        16 ≤ length px_r.now × 16 ≤ length px_g.now × 16 ≤ length px_b.now
+        × 3 ≤ length pal_r.now × 3 ≤ length pal_g.now × 3 ≤ length pal_b.now
+        × 16 ≤ length sels.old
+    }
+    ensures same_len { length sels.new ≡ length sels.old }
+    ensures err {
+        result ≡ specs.bc1_c3_block_err use_black px_r.now px_g.now px_b.now pal_r.now pal_g.now pal_b.now 16
+    }
+    ensures sel {
+        (i : ℕ) → i < 16 →
+            get_or sels.new i 0
+            ≡ (specs.bc1_c3_best use_black (get_or px_r.now i 0) (get_or px_g.now i 0) (get_or px_b.now i 0)
+                pal_r.now pal_g.now pal_b.now).1
+    }
+{
+    let vr = u8x16::from_slice(px_r);
+    let vg = u8x16::from_slice(px_g);
+    let vb = u8x16::from_slice(px_b);
+
+    let e0 = rgb_sq_u32x16(vr, vg, vb, pal_r[0], pal_g[0], pal_b[0]);
+    let e1 = rgb_sq_u32x16(vr, vg, vb, pal_r[1], pal_g[1], pal_b[1]);
+    let e2 = rgb_sq_u32x16(vr, vg, vb, pal_r[2], pal_g[2], pal_b[2]);
+
+    let m1 = e1.simd_lt(e0);
+    let e01 = m1.select(e1, e0);
+    let s01 = m1.select(u32x16::splat(1), u32x16::splat(0));
+
+    let m2 = e2.simd_lt(e01);
+    let mut best_e = m2.select(e2, e01);
+    let mut best_s = m2.select(u32x16::splat(2), s01);
+
+    if use_black {
+        let e3 = rgb_sq_u32x16(vr, vg, vb, 0, 0, 0);
+        let m3 = e3.simd_lt(best_e);
+        best_e = m3.select(e3, best_e);
+        best_s = m3.select(u32x16::splat(3), best_s);
+    }
+
+    best_s.cast::<u8>().copy_to_slice(sels);
+    best_e.reduce_sum()
+}
+
+// ============================================================================
+// 4. BC1 4-color fast projection + error SIMD kernel (with `swizzle_dyn`)
+// ============================================================================
+
+#[inline(never)]
+pub fn bc1_fast4_block_opt(
+    px_r: &[u8],
+    px_g: &[u8],
+    px_b: &[u8],
+    pal_r: &[u8],
+    pal_g: &[u8],
+    pal_b: &[u8],
+    sels: &mut [u8],
+) -> u32
+    requires {
+        16 ≤ length px_r.now × 16 ≤ length px_g.now × 16 ≤ length px_b.now
+        × 4 ≤ length pal_r.now × 4 ≤ length pal_g.now × 4 ≤ length pal_b.now
+        × 16 ≤ length sels.old
+    }
+    ensures same_len { length sels.new ≡ length sels.old }
+    ensures err {
+        result ≡ specs.bc1_fast4_block_err px_r.now px_g.now px_b.now pal_r.now pal_g.now pal_b.now 16
+    }
+    ensures sel {
+        (i : ℕ) → i < 16 →
+            get_or sels.new i 0
+            ≡ specs.bc1_fast4_sel (get_or px_r.now i 0) (get_or px_g.now i 0) (get_or px_b.now i 0)
+                pal_r.now pal_g.now pal_b.now
+    }
+{
+    let pr0 = pal_r[0]; let pr1 = pal_r[1]; let pr2 = pal_r[2]; let pr3 = pal_r[3];
+    let pg0 = pal_g[0]; let pg1 = pal_g[1]; let pg2 = pal_g[2]; let pg3 = pal_g[3];
+    let pb0 = pal_b[0]; let pb1 = pal_b[1]; let pb2 = pal_b[2]; let pb3 = pal_b[3];
+
+    let ar: i32 = (pr3 as i32) - (pr0 as i32);
+    let ag: i32 = (pg3 as i32) - (pg0 as i32);
+    let ab: i32 = (pb3 as i32) - (pb0 as i32);
+
+    let d0: i32 = bc7enc_rdo_base::dot3_i32(pr0, pg0, pb0, ar, ag, ab);
+    let d1: i32 = bc7enc_rdo_base::dot3_i32(pr1, pg1, pb1, ar, ag, ab);
+    let d2: i32 = bc7enc_rdo_base::dot3_i32(pr2, pg2, pb2, ar, ag, ab);
+    let d3: i32 = bc7enc_rdo_base::dot3_i32(pr3, pg3, pb3, ar, ag, ab);
+
+    let t0 = i32x16::splat(d0 + d1);
+    let t1 = i32x16::splat(d1 + d2);
+    let t2 = i32x16::splat(d2 + d3);
+
+    let vr = u8x16::from_slice(px_r);
+    let vg = u8x16::from_slice(px_g);
+    let vb = u8x16::from_slice(px_b);
+
+    let d_vec: i32x16 =
+        vr.cast::<i32>() * i32x16::splat(ar * 2)
+        + vg.cast::<i32>() * i32x16::splat(ag * 2)
+        + vb.cast::<i32>() * i32x16::splat(ab * 2);
+
+    let one = u32x16::splat(1);
+    let zero = u32x16::splat(0);
+    let c0 = d_vec.simd_le(t0).select(one, zero);
+    let c1 = d_vec.simd_lt(t1).select(one, zero);
+    let c2 = d_vec.simd_lt(t2).select(one, zero);
+    let sel_u8 = (u32x16::splat(3) - (c0 + c1 + c2)).cast::<u8>();
+    sel_u8.copy_to_slice(sels);
+
+    let lut_r = u8x16::from_array([pr0, pr1, pr2, pr3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let lut_g = u8x16::from_array([pg0, pg1, pg2, pg3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let lut_b = u8x16::from_array([pb0, pb1, pb2, pb3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+    let er = sq_u8_to_u32x16(vr.abs_diff(lut_r.swizzle_dyn(sel_u8)));
+    let eg = sq_u8_to_u32x16(vg.abs_diff(lut_g.swizzle_dyn(sel_u8)));
+    let eb = sq_u8_to_u32x16(vb.abs_diff(lut_b.swizzle_dyn(sel_u8)));
+    (er + eg + eb).reduce_sum()
+}
+
+#[test]
+fn test_opt_matches_base() {
+    let px: [u8; 16] = [0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255];
+    let pal: [u8; 8] = [255, 0, 218, 182, 145, 109, 72, 36];
+    let mut s_base = [0u8; 16];
+    let mut s_opt = [0u8; 16];
+    let e_base = bc7enc_rdo_base::bc4_eval_block_base(&px, &pal, &mut s_base);
+    let e_opt = bc4_eval_block_opt(&px, &pal, &mut s_opt);
+    let e_only = bc4_eval_err_opt(&px, &pal);
+    assert!(e_base == e_opt && e_base == e_only);
+    assert!(s_base[0] == s_opt[0] && s_base[7] == s_opt[7] && s_base[15] == s_opt[15]);
+
+    let pr: [u8; 4] = [0, 85, 170, 255];
+    let pg: [u8; 4] = [255, 170, 85, 0];
+    let pb: [u8; 4] = [10, 90, 170, 250];
+    let eb4 = bc7enc_rdo_base::bc1_eval4_block_base(&px, &px, &px, &pr, &pg, &pb, &mut s_base);
+    let eo4 = bc1_eval4_block_opt(&px, &px, &px, &pr, &pg, &pb, &mut s_opt);
+    assert!(eb4 == eo4);
+    assert!(s_base[0] == s_opt[0] && s_base[7] == s_opt[7] && s_base[15] == s_opt[15]);
+
+    let eb3 = bc7enc_rdo_base::bc1_eval3_block_base(true, &px, &px, &px, &pr, &pg, &pb, &mut s_base);
+    let eo3 = bc1_eval3_block_opt(true, &px, &px, &px, &pr, &pg, &pb, &mut s_opt);
+    assert!(eb3 == eo3);
+    assert!(s_base[0] == s_opt[0] && s_base[15] == s_opt[15]);
+
+    let ebf = bc7enc_rdo_base::bc1_fast4_block_base(&px, &px, &px, &pr, &pg, &pb, &mut s_base);
+    let eof = bc1_fast4_block_opt(&px, &px, &px, &pr, &pg, &pb, &mut s_opt);
+    assert!(ebf == eof);
+    assert!(s_base[0] == s_opt[0] && s_base[15] == s_opt[15]);
+}

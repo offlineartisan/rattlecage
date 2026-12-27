@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT OR Unlicense
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "bc7enc_rdo_opt",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//dsp_core",
+        "//gpu_kernels/bc7enc_rdo/base:bc7enc_rdo_base",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "bc7enc_rdo_opt_test",
+    size = "small",
+    crate = ":bc7enc_rdo_opt",
+    proved = True,
+)

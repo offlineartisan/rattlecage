@@ -1,0 +1,259 @@
+-- Generic integer SIMD lane extraction, cast, arithmetic, swizzle-LUT, and
+-- `u32x16` horizontal reduction helpers (0 axioms).
+-- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-select_lanes, get_or-zip_with
+from Rattle.core.specs.Numbers.Simd use bools, i32, select_lanes, u16, u32, u8
+from Rattle.dsp_core.specs.BlockQuant use abs_diff_nat, list_sum_nat, sum_upto
+from Rattle.dsp_core.specs.Lanes use lane_z
+from Rattle.dsp_core.specs.Lemmas.BlockQuant use
+    abs_diff_eq_u8_wrap_sub, foldl_u32_add_eq_sum, list_sum_eq_upto, sum_upto_bound
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use
+    get_or-map-lt, get_or_replicate, simd_z_op, u_bin_lane, u_splat_lane
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Bool use eqb
+from native.List use elements, get_elem?, get_or, length, lengths, replicate, set, take
+from std.Bool use Bool, cond, false, not
+from std.List use List, [], foldl, map, zip_with, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- End-to-end SIMD `u32x16::reduce_sum()` -> `sum_upto f 16`.
+pub reduce_sum_u32x16_eq :
+    (xs : List ℕ) (f : ℕ → ℕ) (cap : ℕ)
+    → length xs ≡ 16
+    → 16 * cap < 2 ^ 32
+    → ((i : ℕ) → i < 16 → get_or xs i 0 ≡ f i)
+    → ((i : ℕ) → i < 16 → f i ≤ cap)
+    → foldl u32.add u32.zero xs ≡ sum_upto f 16
+reduce_sum_u32x16_eq xs f cap hlen hcap heq hbound =
+    let hsum : list_sum_nat xs ≡ sum_upto f 16 = list_sum_eq_upto xs 16 f hlen heq in
+    let hle : sum_upto f 16 ≤ 16 * cap = sum_upto_bound f 16 cap hbound in
+    let hlt : list_sum_nat xs < 2 ^ 32 = omega only (hsum, hle, hcap) in
+    foldl_u32_add_eq_sum xs hlt ∙ hsum
+
+-- Lane extraction for `u8::abs_diff` against a splatted scalar.
+pub u8_abs_diff_splat_lane :
+    (a sp r : List ℕ) (c l : ℕ)
+    → sp ≡ replicate 16 c
+    → r ≡ zip_with (λ x y. u8.sub (u8.max x y) (u8.min x y)) a sp
+    → length a ≡ 16 → l < 16
+    → get_or a l 0 < 256 → c < 256
+    → get_or r l 0 ≡ abs_diff_nat (get_or a l 0) c
+u8_abs_diff_splat_lane a sp r c l hsp hr ha hl hax hc =
+    let hlen_sp : length sp ≡ 16 = grind only (hsp, lengths) in
+    let h1 = u_bin_lane (λ x y. u8.sub (u8.max x y) (u8.min x y)) a sp r l hr (omega only (ha, hl)) (omega only (hlen_sp, hl)) in
+    let h2 = u_splat_lane 16 c l sp hsp hl in
+    let h3 = abs_diff_eq_u8_wrap_sub (get_or a l 0) c hax hc in
+    grind only (h1, h2, h3)
+
+-- Lane extraction for `u8::abs_diff` between two vectors.
+pub u8_abs_diff_vec_lane :
+    (a b r : List ℕ) (l : ℕ)
+    → r ≡ zip_with (λ x y. u8.sub (u8.max x y) (u8.min x y)) a b
+    → length a ≡ 16 → length b ≡ 16 → l < 16
+    → get_or a l 0 < 256 → get_or b l 0 < 256
+    → get_or r l 0 ≡ abs_diff_nat (get_or a l 0) (get_or b l 0)
+u8_abs_diff_vec_lane a b r l hr ha hb hl hax hbx =
+    let h1 = u_bin_lane (λ x y. u8.sub (u8.max x y) (u8.min x y)) a b r l hr (omega only (ha, hl)) (omega only (hb, hl)) in
+    let h2 = abs_diff_eq_u8_wrap_sub (get_or a l 0) (get_or b l 0) hax hbx in
+    grind only (h1, h2)
+
+-- Lane extraction for `cast::<u16>()` from `u8` (value < 256 -> exact).
+pub cast_u8_to_u16_lane :
+    (a r : List ℕ) (l : ℕ)
+    → r ≡ map (λ x. u16.from_number (u8.to_number x)) a
+    → l < length a → get_or a l 0 < 256
+    → get_or r l 0 ≡ get_or a l 0
+cast_u8_to_u16_lane a r l hr hl ha =
+    let h1 : get_or r l 0 ≡ u16.from_number (u8.to_number (get_or a l 0)) =
+        ap (λ xs. get_or xs l 0) hr ∙ get_or-map-lt (λ x. u16.from_number (u8.to_number x)) a l 0 0 hl in
+    grind (h1, ha, integers)
+
+-- Lane extraction for `d * d` in `u16` when `d < 256` -> exact `d * d`.
+pub sq_u16_lane :
+    (a r : List ℕ) (l : ℕ)
+    → r ≡ zip_with u16.mul a a
+    → l < length a → get_or a l 0 < 256
+    → get_or r l 0 ≡ get_or a l 0 * get_or a l 0
+sq_u16_lane a r l hr hl ha =
+    let h1 = u_bin_lane u16.mul a a r l hr hl hl in
+    let hle : get_or a l 0 * get_or a l 0 < 65536 = grind only (ha) in
+    grind only (h1, hle)
+
+-- Lane extraction for `cast::<u32>()` from `u16` (value < 65536 -> exact).
+pub cast_u16_to_u32_lane :
+    (a r : List ℕ) (l : ℕ)
+    → r ≡ map (λ x. u32.from_number (u16.to_number x)) a
+    → l < length a → get_or a l 0 < 65536
+    → get_or r l 0 ≡ get_or a l 0
+cast_u16_to_u32_lane a r l hr hl ha =
+    let h1 : get_or r l 0 ≡ u32.from_number (u16.to_number (get_or a l 0)) =
+        ap (λ xs. get_or xs l 0) hr ∙ get_or-map-lt (λ x. u32.from_number (u16.to_number x)) a l 0 0 hl in
+    grind (h1, ha, integers)
+
+-- Lane extraction for `cast::<u8>()` from `u32` (value < 256 -> exact).
+pub cast_u32_to_u8_lane :
+    (a r : List ℕ) (l : ℕ)
+    → r ≡ map (λ x. u8.from_number (u32.to_number x)) a
+    → l < length a → get_or a l 0 < 256
+    → get_or r l 0 ≡ get_or a l 0
+cast_u32_to_u8_lane a r l hr hl ha =
+    let h1 : get_or r l 0 ≡ u8.from_number (u32.to_number (get_or a l 0)) =
+        ap (λ xs. get_or xs l 0) hr ∙ get_or-map-lt (λ x. u8.from_number (u32.to_number x)) a l 0 0 hl in
+    grind (h1, ha, integers)
+
+-- Lane extraction for `cast::<i32>()` from `u8` (value < 256 -> exact `pos`).
+pub cast_u8_to_i32_lane :
+    (a : List ℕ) (r : List ℤ) (l : ℕ)
+    → r ≡ map (λ x. i32.from_number (u8.to_number x)) a
+    → l < length a → get_or a l 0 < 256
+    → lane_z r l ≡ pos (get_or a l 0)
+cast_u8_to_i32_lane a r l hr hl ha =
+    let h1 : lane_z r l ≡ i32.from_number (u8.to_number (get_or a l 0)) =
+        ap (λ xs. get_or xs l (pos 0)) hr
+        ∙ get_or-map-lt (λ x. i32.from_number (u8.to_number x)) a l 0 (pos 0) hl in
+    grind (h1, ha, integers)
+
+-- Lane extraction for unsigned `select_lanes`.
+pub u_select_lane :
+    (m : List ℤ) (a b r : List ℕ) (l : ℕ)
+    → r ≡ select_lanes (bools m) a b
+    → l < length (bools m) → l < length a → l < length b
+    → get_or r l 0 ≡ cond (get_or (bools m) l false) (get_or a l 0) (get_or b l 0)
+u_select_lane m a b r l eq im ia ib =
+    ap (λ xs. get_or xs l 0) eq ∙ get_or-select_lanes (bools m) a b l 0 im ia ib
+
+-- Lane extraction for unsigned SIMD comparisons (`simd_lt`, `simd_le`, `simd_eq`).
+pub u_cmp_lane :
+    (cmp : ℕ → ℕ → Bool) (a b : List ℕ) (m : List ℤ) (l : ℕ)
+    → bools m ≡ zip_with cmp a b → l < length a → l < length b
+    → get_or (bools m) l false ≡ cmp (get_or a l 0) (get_or b l 0)
+u_cmp_lane cmp a b m l eq ia ib =
+    ap (λ xs. get_or xs l false) eq ∙ get_or-zip_with cmp a b l 0 0 false ia ib
+
+-- Lane extraction for signed SIMD comparisons (`i32` `simd_lt`, `simd_le`).
+pub z_cmp_lane :
+    (cmp : ℤ → ℤ → Bool) (a b : List ℤ) (m : List ℤ) (l : ℕ)
+    → bools m ≡ zip_with cmp a b → l < length a → l < length b
+    → get_or (bools m) l false ≡ cmp (lane_z a l) (lane_z b l)
+z_cmp_lane cmp a b m l eq ia ib =
+    ap (λ xs. get_or xs l false) eq ∙ get_or-zip_with cmp a b l (pos 0) (pos 0) false ia ib
+
+-- Lane extraction for unsigned SIMD `simd_ne`.
+pub u_ne_lane :
+    (a b : List ℕ) (m : List ℤ) (l : ℕ)
+    → bools m ≡ map not (zip_with eqb a b)
+    → l < length a → l < length b
+    → get_or (bools m) l false ≡ not (eqb (get_or a l 0) (get_or b l 0))
+u_ne_lane a b m l eq ia ib =
+    let hlen : l < length (zip_with eqb a b) = grind (lengths, ia, ib) in
+    ap (λ xs. get_or xs l false) eq
+    ∙ get_or-map-lt not (zip_with eqb a b) l false false hlen
+    ∙ ap not (get_or-zip_with eqb a b l 0 0 false ia ib)
+
+-- Lane extraction for signed SIMD `splat`.
+pub z_splat_lane :
+    (w : ℕ) (c : ℤ) (l : ℕ) (v : List ℤ)
+    → v ≡ replicate w c → l < w → lane_z v l ≡ c
+z_splat_lane w c l v eq lt =
+    ap (λ xs. get_or xs l (pos 0)) eq ∙ get_or_replicate w c (pos 0) l lt
+
+-- Exact non-wrapping lane extraction for `u32` add/sub and `i32` mul/add.
+pub u32_add_lane_exact :
+    (a b r : List ℕ) (l : ℕ)
+    → r ≡ zip_with u32.add a b
+    → l < length a → l < length b
+    → get_or a l 0 + get_or b l 0 < 2 ^ 32
+    → get_or r l 0 ≡ get_or a l 0 + get_or b l 0
+u32_add_lane_exact a b r l hr ha hb hlt =
+    let h1 = u_bin_lane u32.add a b r l hr ha hb in
+    grind only (h1, hlt)
+
+pub u32_sub_lane_exact :
+    (a b r : List ℕ) (l : ℕ)
+    → r ≡ zip_with u32.sub a b
+    → l < length a → l < length b
+    → get_or b l 0 ≤ get_or a l 0 → get_or a l 0 < 2 ^ 32
+    → get_or r l 0 ≡ get_or a l 0 - get_or b l 0
+u32_sub_lane_exact a b r l hr ha hb hle ha_lt =
+    let h1 = u_bin_lane u32.sub a b r l hr ha hb in
+    grind only (h1, hle, ha_lt)
+
+pub i32_mul_lane_exact :
+    (a b r : List ℤ) (l : ℕ)
+    → r ≡ zip_with i32.mul a b
+    → l < length a → l < length b
+    → neg_ℤ (pos 1000000000) ≤ℤ (lane_z a l *ℤ lane_z b l)
+    → (lane_z a l *ℤ lane_z b l) ≤ℤ pos 1000000000
+    → lane_z r l ≡ lane_z a l *ℤ lane_z b l
+i32_mul_lane_exact a b r l hr ha hb hlo hhi =
+    let h1 = simd_z_op i32.mul a b r l hr ha hb in
+    grind (h1, hlo, hhi, integers)
+
+pub i32_add_lane_exact :
+    (a b r : List ℤ) (l : ℕ)
+    → r ≡ zip_with i32.add a b
+    → l < length a → l < length b
+    → neg_ℤ (pos 1000000000) ≤ℤ (lane_z a l +ℤ lane_z b l)
+    → (lane_z a l +ℤ lane_z b l) ≤ℤ pos 1000000000
+    → lane_z r l ≡ lane_z a l +ℤ lane_z b l
+i32_add_lane_exact a b r l hr ha hb hlo hhi =
+    let h1 = simd_z_op i32.add a b r l hr ha hb in
+    grind (h1, hlo, hhi, integers)
+
+-- List helpers for `copy_to_slice`, `from_slice`, `set`, and `get_elem?`.
+pub get_or_append_left :
+    {A : Type 0} (xs ys : List A) (i : ℕ) (d : A)
+    → i < length xs → get_or (xs ++ ys) i d ≡ get_or xs i d
+get_or_append_left [] _ _ _ lt = absurd (omega only lt)
+get_or_append_left (_ ∷ _) _ zero _ _ = refl
+get_or_append_left (_ ∷ xs) ys (suc i) d lt = get_or_append_left xs ys i d (omega only lt)
+
+pub get_or_take16 :
+    (xs : List ℕ) (i : ℕ) → i < 16 → get_or (take 16 xs) i 0 ≡ get_or xs i 0
+get_or_take16 xs i lt = grind (elements, lt)
+
+pub get_elem_to_get_or :
+    (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ some v → v ≡ get_or xs i 0
+get_elem_to_get_or [] _ _ h = absurd (grind h)
+get_elem_to_get_or (_ ∷ _) zero _ h = sym (grind h)
+get_elem_to_get_or (_ ∷ xs) (suc i) v h = get_elem_to_get_or xs i v h
+
+pub get_or_set_step :
+    (xs : List ℕ) (f : ℕ → ℕ) (k v t : ℕ)
+    → k < length xs → t < k + 1
+    → v ≡ f k
+    → ((j : ℕ) → j < k → get_or xs j 0 ≡ f j)
+    → get_or (set xs k v) t 0 ≡ f t
+get_or_set_step xs f k v t hkl ht hv hprev =
+    grind (elements, hkl, ht, hv, hprev)
+
+-- 4-entry `u8x16::swizzle_dyn` LUT lane extraction helper.
+lut4_lookup :
+    (pal : List ℕ) (p0 p1 p2 p3 k : ℕ)
+    → p0 ≡ get_or pal 0 0 → p1 ≡ get_or pal 1 0 → p2 ≡ get_or pal 2 0 → p3 ≡ get_or pal 3 0
+    → k < 4
+    → get_or (p0 ∷ p1 ∷ p2 ∷ p3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []) k 0
+      ≡ get_or pal k 0
+lut4_lookup _ _ _ _ _ zero h0 _ _ _ _ = h0
+lut4_lookup _ _ _ _ _ (suc zero) _ h1 _ _ _ = h1
+lut4_lookup _ _ _ _ _ (suc (suc zero)) _ _ h2 _ _ = h2
+lut4_lookup _ _ _ _ _ (suc (suc (suc zero))) _ _ _ h3 _ = h3
+lut4_lookup _ _ _ _ _ (suc (suc (suc (suc _)))) _ _ _ _ hlt = absurd (omega only hlt)
+
+pub swizzle_lut4_lane :
+    (pal lut idx res : List ℕ) (p0 p1 p2 p3 l : ℕ)
+    → lut ≡ p0 ∷ p1 ∷ p2 ∷ p3 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ []
+    → res ≡ map (λ index. get_or lut index 0) idx
+    → p0 ≡ get_or pal 0 0 → p1 ≡ get_or pal 1 0 → p2 ≡ get_or pal 2 0 → p3 ≡ get_or pal 3 0
+    → l < length idx → get_or idx l 0 < 4
+    → get_or res l 0 ≡ get_or pal (get_or idx l 0) 0
+swizzle_lut4_lane pal lut idx res p0 p1 p2 p3 l hlut hres h0 h1 h2 h3 hl hlt =
+    let hm : get_or res l 0 ≡ get_or lut (get_or idx l 0) 0 =
+        ap (λ xs. get_or xs l 0) hres
+        ∙ get_or-map-lt (λ index. get_or lut index 0) idx l 0 0 hl in
+    let hlu = ap (λ xs. get_or xs (get_or idx l 0) 0) hlut in
+    hm ∙ hlu ∙ lut4_lookup pal p0 p1 p2 p3 (get_or idx l 0) h0 h1 h2 h3 hlt

@@ -1,0 +1,1066 @@
+-- SPDX-License-Identifier: MIT OR Unlicense
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod SimdHelpers
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bc7enc_rdo_base.specs use
+    abs_diff_nat, bc1_c3_best, bc1_c3_block_err, bc1_c4_best, bc1_c4_block_err,
+    bc1_fast4_block_err, bc1_fast4_err_at, bc1_fast4_sel, bc4_abs_min, bc4_abs_scan,
+    bc4_block_err, bc4_sq_scan, dot3_z, rgb_sq_dist, sq_diff_nat
+from Rattle.bc7enc_rdo_base.specs.Lemmas.BlockQuant use
+    bc1_c3_err_eq_min, bc1_c4_early_eq_branchless, bc1_c4_err_eq_min4, bc4_abs_min_step_min,
+    bc4_sq_err_eq_sq_abs_min, bc4_sq_scan_eq_abs_scan
+from Rattle.bc7enc_rdo_opt.crate.needs use
+    abs_diff_splat_u8x16-returns-goal, bc1_eval3_block_opt-returns-clause-err-goal,
+    bc1_eval3_block_opt-returns-clause-sel-goal, bc1_eval4_block_opt-returns-clause-err-goal,
+    bc1_eval4_block_opt-returns-clause-sel-goal, bc1_eval4_err_batch_opt-batch-preserved-goal,
+    bc1_eval4_err_vec-returns-goal, bc1_fast4_block_opt-returns-clause-err-goal,
+    bc1_fast4_block_opt-returns-clause-sel-goal, bc4_eval_block_opt-pal-preserved-goal,
+    bc4_eval_block_opt-returns-clause-err-goal, bc4_eval_block_opt-returns-clause-sel-goal,
+    bc4_eval_err_batch_opt-batch-preserved-goal, bc4_eval_err_vec-returns-goal,
+    rgb_sq_u32x16-returns-goal, sq_u8_to_u32x16-returns-goal
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Lemmas.Numbers.Integers.Signed use signed
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.core.specs.Numbers.Simd use bools, both, u32, u8
+from Rattle.dsp_core.specs.Lanes use lane_z
+from Rattle.dsp_core.specs.Lemmas.BlockQuant use abs_diff_eq_u8_wrap_sub, sq_diff_u8_bound
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use
+    cast_u16_to_u32_lane, cast_u32_to_u8_lane, cast_u8_to_i32_lane, cast_u8_to_u16_lane,
+    get_elem_to_get_or, get_or_append_left, get_or_set_step, get_or_take16, i32_add_lane_exact,
+    i32_mul_lane_exact, reduce_sum_u32x16_eq, sq_u16_lane, swizzle_lut4_lane, u32_add_lane_exact,
+    u32_sub_lane_exact, u8_abs_diff_splat_lane, u8_abs_diff_vec_lane, u_cmp_lane, u_ne_lane,
+    u_select_lane, z_cmp_lane, z_splat_lane
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use simd_mask_bin, u_bin_lane, u_splat_lane
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, neg_ℤ, pos, ◌*ℤ◌, ◌+ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from SimdHelpers use
+    bc1_c3_block_err_eq_sum_upto, bc1_c4_block_err_drop_take4, bc1_c4_block_err_eq_sum_upto,
+    bc1_c4_block_err_take16_px, bc1_fast4_block_err_eq_sum_upto, bc4_block_err_drop_take8,
+    bc4_block_err_eq_sum_upto, bc4_block_err_take16_px, u8_mul_510_bound
+from native.Bool use leb, ltb
+from native.List use drop, elements, get_or, length, length-set, lengths, set, take
+from std.Logic use inl, inr
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic =
+    (auto, with_elements, with_lists, elements, lengths, length-set, lanes, signed, integers,
+     abs_diff_eq_u8_wrap_sub, bc4_abs_min_step_min, bc1_c4_early_eq_branchless,
+     bc1_c4_err_eq_min4, bc1_c3_err_eq_min, sq_diff_u8_bound)
+
+-- ============================================================================
+-- Helper functions: abs_diff_splat_u8x16, sq_u8_to_u32x16, rgb_sq_u32x16
+-- ============================================================================
+
+pub abs_diff_splat_u8x16-returns {𝓁} : abs_diff_splat_u8x16-returns-goal {𝓁}
+abs_diff_splat_u8x16-returns known = λ l hl.
+    let hax : get_or known.args.v l 0 < 256 = known.ranges.v-lanes l hl in
+    u8_abs_diff_splat_lane known.args.v known.splat.result known.abs_diff.result known.args.c l
+        known.splat.ensures.value known.abs_diff.ensures.value
+        known.ranges.v-length hl hax known.ranges.c
+
+pub sq_u8_to_u32x16-returns {𝓁} : sq_u8_to_u32x16-returns-goal {𝓁}
+sq_u8_to_u32x16-returns known = λ l hl.
+    let hdl : l < length known.args.d = omega only (known.ranges.d-length, hl) in
+    let hdx : get_or known.args.d l 0 < 256 = known.ranges.d-lanes l hl in
+    let h1 = cast_u8_to_u16_lane known.args.d known.cast-d16.result l
+        known.cast-d16.ensures.value hdl hdx in
+    let h16_lt : get_or known.cast-d16.result l 0 < 256 = omega only (h1, hdx) in
+    let hlen16 : l < length known.cast-d16.result = omega only (known.cast-d16.range-length, hl) in
+    let h2 = sq_u16_lane known.cast-d16.result known.mul.result l
+        known.mul.ensures.value hlen16 h16_lt in
+    let hmul_lt : get_or known.mul.result l 0 < 65536 = grind only (h2, h16_lt) in
+    let hlenm : l < length known.mul.result = omega only (known.mul.range-length, hl) in
+    let h3 = cast_u16_to_u32_lane known.mul.result known.cast.result l
+        known.cast.ensures.value hlenm hmul_lt in
+    grind only (h1, h2, h3)
+
+pub rgb_sq_u32x16-returns {𝓁} : rgb_sq_u32x16-returns-goal {𝓁}
+rgb_sq_u32x16-returns known = λ l hl.
+    let hdr = known.abs_diff_splat_u8x16.ensures.value l hl in
+    let her = known.sq_u8_to_u32x16-er.ensures.value l hl in
+    let hdg = known.abs_diff_splat_u8x16-2.ensures.value l hl in
+    let heg = known.sq_u8_to_u32x16-eg.ensures.value l hl in
+    let hdb = known.abs_diff_splat_u8x16-3.ensures.value l hl in
+    let heb = known.sq_u8_to_u32x16-eb.ensures.value l hl in
+    let hbr = sq_diff_u8_bound (get_or known.args.vr l 0) known.args.cr
+        (known.ranges.vr-lanes l hl) known.ranges.cr in
+    let hbg = sq_diff_u8_bound (get_or known.args.vg l 0) known.args.cg
+        (known.ranges.vg-lanes l hl) known.ranges.cg in
+    let hbb = sq_diff_u8_bound (get_or known.args.vb l 0) known.args.cb
+        (known.ranges.vb-lanes l hl) known.ranges.cb in
+    let her_eq : get_or known.sq_u8_to_u32x16-er.result l 0
+        ≡ sq_diff_nat (get_or known.args.vr l 0) known.args.cr = grind only (hdr, her) in
+    let heg_eq : get_or known.sq_u8_to_u32x16-eg.result l 0
+        ≡ sq_diff_nat (get_or known.args.vg l 0) known.args.cg = grind only (hdg, heg) in
+    let heb_eq : get_or known.sq_u8_to_u32x16-eb.result l 0
+        ≡ sq_diff_nat (get_or known.args.vb l 0) known.args.cb = grind only (hdb, heb) in
+    let ha1 = u32_add_lane_exact known.sq_u8_to_u32x16-er.result known.sq_u8_to_u32x16-eg.result
+        known.add.result l known.add.ensures.value
+        (omega only (known.sq_u8_to_u32x16-er.range-length, hl))
+        (omega only (known.sq_u8_to_u32x16-eg.range-length, hl))
+        (omega only (her_eq, heg_eq, hbr, hbg)) in
+    let ha2 = u32_add_lane_exact known.add.result known.sq_u8_to_u32x16-eb.result
+        known.add-2.result l known.add-2.ensures.value
+        (omega only (known.add.range-length, hl))
+        (omega only (known.sq_u8_to_u32x16-eb.range-length, hl))
+        (omega only (ha1, her_eq, heg_eq, heb_eq, hbr, hbg, hbb)) in
+    grind only (ha1, ha2, her_eq, heg_eq, heb_eq)
+
+-- ============================================================================
+-- 1. BC4 HQ SIMD kernels
+-- ============================================================================
+
+pub bc4_eval_err_vec-returns {𝓁} : bc4_eval_err_vec-returns-goal {𝓁}
+bc4_eval_err_vec-returns known =
+    let pal = known.args.pal.now in
+    let vpx = known.args.vpx in
+    let hp0 = get_elem_to_get_or pal 0 known.element-pal.value known.element-pal.is in
+    let hp1 = get_elem_to_get_or pal 1 known.element-pal-2.value known.element-pal-2.is in
+    let hp2 = get_elem_to_get_or pal 2 known.element-pal-3.value known.element-pal-3.is in
+    let hp3 = get_elem_to_get_or pal 3 known.element-pal-4.value known.element-pal-4.is in
+    let hp4 = get_elem_to_get_or pal 4 known.element-pal-5.value known.element-pal-5.is in
+    let hp5 = get_elem_to_get_or pal 5 known.element-pal-6.value known.element-pal-6.is in
+    let hp6 = get_elem_to_get_or pal 6 known.element-pal-7.value known.element-pal-7.is in
+    let hp7 = get_elem_to_get_or pal 7 known.element-pal-8.value known.element-pal-8.is in
+    let hlane : (l : ℕ) → l < 16
+        → get_or known.sq_u8_to_u32x16.result l 0 ≡ (bc4_sq_scan (get_or vpx l 0) pal 7).0 =
+      λ l hl.
+        let p = get_or vpx l 0 in
+        let h0 : get_or known.abs_diff_splat_u8x16-b0.result l 0 ≡ bc4_abs_min p pal 0 =
+            known.abs_diff_splat_u8x16-b0.ensures.value l hl ∙ ap (abs_diff_nat p) hp0 in
+        let hd1 : get_or known.abs_diff_splat_u8x16.result l 0 ≡ abs_diff_nat p (get_or pal 1 0) =
+            known.abs_diff_splat_u8x16.ensures.value l hl ∙ ap (abs_diff_nat p) hp1 in
+        let hm1 = u_bin_lane u8.min known.abs_diff_splat_u8x16-b0.result known.abs_diff_splat_u8x16.result
+            known.simd_min-b1.result l known.simd_min-b1.ensures.value
+            (omega only (known.abs_diff_splat_u8x16-b0.range-length, hl))
+            (omega only (known.abs_diff_splat_u8x16.range-length, hl)) in
+        let h1 : get_or known.simd_min-b1.result l 0 ≡ bc4_abs_min p pal 1 =
+            grind only (hm1, h0, hd1, bc4_abs_min_step_min p pal 0) in
+        let hd2 : get_or known.abs_diff_splat_u8x16-2.result l 0 ≡ abs_diff_nat p (get_or pal 2 0) =
+            known.abs_diff_splat_u8x16-2.ensures.value l hl ∙ ap (abs_diff_nat p) hp2 in
+        let hm2 = u_bin_lane u8.min known.simd_min-b1.result known.abs_diff_splat_u8x16-2.result
+            known.simd_min-b2.result l known.simd_min-b2.ensures.value
+            (omega only (known.simd_min-b1.range-length, hl))
+            (omega only (known.abs_diff_splat_u8x16-2.range-length, hl)) in
+        let h2 : get_or known.simd_min-b2.result l 0 ≡ bc4_abs_min p pal 2 =
+            grind only (hm2, h1, hd2, bc4_abs_min_step_min p pal 1) in
+        let hd3 : get_or known.abs_diff_splat_u8x16-3.result l 0 ≡ abs_diff_nat p (get_or pal 3 0) =
+            known.abs_diff_splat_u8x16-3.ensures.value l hl ∙ ap (abs_diff_nat p) hp3 in
+        let hm3 = u_bin_lane u8.min known.simd_min-b2.result known.abs_diff_splat_u8x16-3.result
+            known.simd_min-b3.result l known.simd_min-b3.ensures.value
+            (omega only (known.simd_min-b2.range-length, hl))
+            (omega only (known.abs_diff_splat_u8x16-3.range-length, hl)) in
+        let h3 : get_or known.simd_min-b3.result l 0 ≡ bc4_abs_min p pal 3 =
+            grind only (hm3, h2, hd3, bc4_abs_min_step_min p pal 2) in
+        let hd4 : get_or known.abs_diff_splat_u8x16-4.result l 0 ≡ abs_diff_nat p (get_or pal 4 0) =
+            known.abs_diff_splat_u8x16-4.ensures.value l hl ∙ ap (abs_diff_nat p) hp4 in
+        let hm4 = u_bin_lane u8.min known.simd_min-b3.result known.abs_diff_splat_u8x16-4.result
+            known.simd_min-b4.result l known.simd_min-b4.ensures.value
+            (omega only (known.simd_min-b3.range-length, hl))
+            (omega only (known.abs_diff_splat_u8x16-4.range-length, hl)) in
+        let h4 : get_or known.simd_min-b4.result l 0 ≡ bc4_abs_min p pal 4 =
+            grind only (hm4, h3, hd4, bc4_abs_min_step_min p pal 3) in
+        let hd5 : get_or known.abs_diff_splat_u8x16-5.result l 0 ≡ abs_diff_nat p (get_or pal 5 0) =
+            known.abs_diff_splat_u8x16-5.ensures.value l hl ∙ ap (abs_diff_nat p) hp5 in
+        let hm5 = u_bin_lane u8.min known.simd_min-b4.result known.abs_diff_splat_u8x16-5.result
+            known.simd_min-b5.result l known.simd_min-b5.ensures.value
+            (omega only (known.simd_min-b4.range-length, hl))
+            (omega only (known.abs_diff_splat_u8x16-5.range-length, hl)) in
+        let h5 : get_or known.simd_min-b5.result l 0 ≡ bc4_abs_min p pal 5 =
+            grind only (hm5, h4, hd5, bc4_abs_min_step_min p pal 4) in
+        let hd6 : get_or known.abs_diff_splat_u8x16-6.result l 0 ≡ abs_diff_nat p (get_or pal 6 0) =
+            known.abs_diff_splat_u8x16-6.ensures.value l hl ∙ ap (abs_diff_nat p) hp6 in
+        let hm6 = u_bin_lane u8.min known.simd_min-b5.result known.abs_diff_splat_u8x16-6.result
+            known.simd_min-b6.result l known.simd_min-b6.ensures.value
+            (omega only (known.simd_min-b5.range-length, hl))
+            (omega only (known.abs_diff_splat_u8x16-6.range-length, hl)) in
+        let h6 : get_or known.simd_min-b6.result l 0 ≡ bc4_abs_min p pal 6 =
+            grind only (hm6, h5, hd6, bc4_abs_min_step_min p pal 5) in
+        let hd7 : get_or known.abs_diff_splat_u8x16-7.result l 0 ≡ abs_diff_nat p (get_or pal 7 0) =
+            known.abs_diff_splat_u8x16-7.ensures.value l hl ∙ ap (abs_diff_nat p) hp7 in
+        let hm7 = u_bin_lane u8.min known.simd_min-b6.result known.abs_diff_splat_u8x16-7.result
+            known.simd_min-b7.result l known.simd_min-b7.ensures.value
+            (omega only (known.simd_min-b6.range-length, hl))
+            (omega only (known.abs_diff_splat_u8x16-7.range-length, hl)) in
+        let h7 : get_or known.simd_min-b7.result l 0 ≡ bc4_abs_min p pal 7 =
+            grind only (hm7, h6, hd7, bc4_abs_min_step_min p pal 6) in
+        let hsq = known.sq_u8_to_u32x16.ensures.value l hl in
+        let heq = bc4_sq_err_eq_sq_abs_min p pal 7 in
+        grind only (h7, hsq, heq) in
+    let hcap : (l : ℕ) → l < 16 → (bc4_sq_scan (get_or vpx l 0) pal 7).0 ≤ 65025 =
+      λ l hl.
+        let h7lt : get_or known.simd_min-b7.result l 0 < 256 = known.simd_min-b7.range-lanes l hl in
+        let hsq = known.sq_u8_to_u32x16.ensures.value l hl in
+        let hln = hlane l hl in
+        grind only (h7lt, hsq, hln) in
+    known.reduce_sum.ensures.value
+    ∙ reduce_sum_u32x16_eq known.sq_u8_to_u32x16.result
+        (λ l. (bc4_sq_scan (get_or vpx l 0) pal 7).0) 65025
+        known.sq_u8_to_u32x16.range-length omega hlane hcap
+    ∙ sym (bc4_block_err_eq_sum_upto vpx pal 16)
+
+pub bc4_eval_block_opt-pal-preserved {𝓁} : bc4_eval_block_opt-pal-preserved-goal {𝓁}
+bc4_eval_block_opt-pal-preserved known =
+    let inv = known.pal.invariant in
+    let j = known.pal.j in
+    let hj1 : 1 ≤ j = inv.0 in
+    let hjt : j < 8 = known.pal-test.is in
+    let hj_eq : j ≡ suc (j - 1) = omega only (hj1) in
+    let hjn_eq : known.j.result - 1 ≡ suc (j - 1) = omega only (known.j.is, hj1) in
+    let hpal_j = get_elem_to_get_or known.args.pal.now j known.element-pal-2.value known.element-pal-2.is in
+    let hlen_m : length (bools known.simd_lt-m.result) ≡ 16 =
+        grind (known.simd_lt-m.ensures.value, lengths, known.abs_diff_splat_u8x16-d.range-length,
+               known.ranges-pal-2.best_d-length) in
+    let hstep_d : (l : ℕ) → l < 16
+        → get_or known.select-best_d.result l 0
+          ≡ (bc4_abs_scan (get_or known.args.px.now l 0) known.args.pal.now (known.j.result - 1)).0 =
+      λ l hl.
+        let hpx = ap (λ xs. get_or xs l 0) known.from_slice-vpx.ensures.value
+            ∙ get_or_take16 known.args.px.now l hl in
+        let hd = known.abs_diff_splat_u8x16-d.ensures.value l hl in
+        let hm = u_cmp_lane ltb known.abs_diff_splat_u8x16-d.result known.pal.best_d
+            known.simd_lt-m.result l known.simd_lt-m.ensures.value
+            (omega only (known.abs_diff_splat_u8x16-d.range-length, hl))
+            (omega only (known.ranges-pal-2.best_d-length, hl)) in
+        let hs = u_select_lane known.simd_lt-m.result known.abs_diff_splat_u8x16-d.result
+            known.pal.best_d known.select-best_d.result l known.select-best_d.ensures.value
+            (omega only (hlen_m, hl))
+            (omega only (known.abs_diff_splat_u8x16-d.range-length, hl))
+            (omega only (known.ranges-pal-2.best_d-length, hl)) in
+        let hprev = inv.2 l hl in
+        let hgoal : (bc4_abs_scan (get_or known.args.px.now l 0) known.args.pal.now (known.j.result - 1)).0
+            ≡ (bc4_abs_scan (get_or known.args.px.now l 0) known.args.pal.now (suc (j - 1))).0 =
+            ap (λ k. (bc4_abs_scan (get_or known.args.px.now l 0) known.args.pal.now k).0) hjn_eq in
+        grind only (hs, hm, hd, hpx, hpal_j, hprev, hj_eq, hgoal) in
+    let hstep_s : (l : ℕ) → l < 16
+        → get_or known.select-best_s.result l 0
+          ≡ (bc4_abs_scan (get_or known.args.px.now l 0) known.args.pal.now (known.j.result - 1)).1 =
+      λ l hl.
+        let hpx = ap (λ xs. get_or xs l 0) known.from_slice-vpx.ensures.value
+            ∙ get_or_take16 known.args.px.now l hl in
+        let hd = known.abs_diff_splat_u8x16-d.ensures.value l hl in
+        let hm = u_cmp_lane ltb known.abs_diff_splat_u8x16-d.result known.pal.best_d
+            known.simd_lt-m.result l known.simd_lt-m.ensures.value
+            (omega only (known.abs_diff_splat_u8x16-d.range-length, hl))
+            (omega only (known.ranges-pal-2.best_d-length, hl)) in
+        let hsp = u_splat_lane 16 j l known.splat.result known.splat.ensures.value hl in
+        let hs = u_select_lane known.simd_lt-m.result known.splat.result
+            known.pal.best_s known.select-best_s.result l known.select-best_s.ensures.value
+            (omega only (hlen_m, hl))
+            (omega only (known.splat.range-length, hl))
+            (omega only (known.ranges-pal-2.best_s-length, hl)) in
+        let hprev_d = inv.2 l hl in
+        let hprev_s = inv.3 l hl in
+        let hgoal : (bc4_abs_scan (get_or known.args.px.now l 0) known.args.pal.now (known.j.result - 1)).1
+            ≡ (bc4_abs_scan (get_or known.args.px.now l 0) known.args.pal.now (suc (j - 1))).1 =
+            ap (λ k. (bc4_abs_scan (get_or known.args.px.now l 0) known.args.pal.now k).1) hjn_eq in
+        grind only (hs, hm, hsp, hd, hpx, hpal_j, hprev_d, hprev_s, hj_eq, hgoal) in
+    (omega only (hj1, known.j.is), omega only (hjt, known.j.is), hstep_d, hstep_s)
+
+pub bc4_eval_block_opt-returns-clause-err {𝓁} : bc4_eval_block_opt-returns-clause-err-goal {𝓁}
+bc4_eval_block_opt-returns-clause-err known =
+    let inv = known.pal.invariant in
+    let hj7 : known.pal.j - 1 ≡ 7 = omega only (inv.1, known.pal-test.is) in
+    let hlane : (l : ℕ) → l < 16
+        → get_or known.sq_u8_to_u32x16.result l 0
+          ≡ (bc4_sq_scan (get_or known.args.px.now l 0) known.args.pal.now 7).0 =
+      λ l hl.
+        let hd = inv.2 l hl ∙ ap (λ k. (bc4_abs_scan (get_or known.args.px.now l 0) known.args.pal.now k).0) hj7 in
+        let hsq = known.sq_u8_to_u32x16.ensures.value l hl in
+        let hrel = (bc4_sq_scan_eq_abs_scan (get_or known.args.px.now l 0) known.args.pal.now 7).0 in
+        grind only (hd, hsq, hrel) in
+    let hcap : (l : ℕ) → l < 16
+        → (bc4_sq_scan (get_or known.args.px.now l 0) known.args.pal.now 7).0 ≤ 65025 =
+      λ l hl.
+        let hlt = known.ranges-pal-2.best_d-lanes l hl in
+        let hsq = known.sq_u8_to_u32x16.ensures.value l hl in
+        let hln = hlane l hl in
+        grind only (hlt, hsq, hln) in
+    known.reduce_sum.ensures.value
+    ∙ reduce_sum_u32x16_eq known.sq_u8_to_u32x16.result
+        (λ l. (bc4_sq_scan (get_or known.args.px.now l 0) known.args.pal.now 7).0) 65025
+        known.sq_u8_to_u32x16.range-length omega hlane hcap
+    ∙ sym (bc4_block_err_eq_sum_upto known.args.px.now known.args.pal.now 16)
+
+pub bc4_eval_block_opt-returns-clause-sel {𝓁} : bc4_eval_block_opt-returns-clause-sel-goal {𝓁}
+bc4_eval_block_opt-returns-clause-sel known = λ i hi.
+    let inv = known.pal.invariant in
+    let hj7 : known.pal.j - 1 ≡ 7 = omega only (inv.1, known.pal-test.is) in
+    let hcopy = ap (λ xs. get_or xs i 0) (known.end-sels ∙ known.copy_to_slice.ensures.value)
+        ∙ get_or_append_left known.pal.best_s (drop 16 known.args.sels.old) i 0
+            (omega only (known.ranges-pal-2.best_s-length, hi)) in
+    let hs = inv.3 i hi ∙ ap (λ k. (bc4_abs_scan (get_or known.args.px.now i 0) known.args.pal.now k).1) hj7 in
+    let hrel = (bc4_sq_scan_eq_abs_scan (get_or known.args.px.now i 0) known.args.pal.now 7).1 in
+    hcopy ∙ hs ∙ sym hrel
+
+pub bc4_eval_err_batch_opt-batch-preserved {𝓁} : bc4_eval_err_batch_opt-batch-preserved-goal {𝓁}
+bc4_eval_err_batch_opt-batch-preserved known =
+    let inv = known.batch.invariant in
+    let k = known.batch.k in
+    let hpx = ap (λ xs. bc4_block_err xs known.index-pal.result.now 16) known.from_slice-vpx.ensures.value
+        ∙ bc4_block_err_take16_px known.args.px.now known.index-pal.result.now 16 omega in
+    let hpal_slice : known.index-pal.result.now ≡ drop (k * 8) (take (k * 8 + 8) known.args.pals.now) =
+        known.index-pal.ensures.value in
+    let hpal = ap (λ ys. bc4_block_err known.args.px.now ys 16) hpal_slice
+        ∙ bc4_block_err_drop_take8 known.args.px.now known.args.pals.now (k * 8) 16 in
+    let hval : known.bc4_eval_err_vec-out_errs.result
+        ≡ bc4_block_err known.args.px.now (drop (k * 8) known.args.pals.now) 16 =
+        known.bc4_eval_err_vec-out_errs.ensures.value ∙ hpx ∙ hpal in
+    let hlen : length (set known.batch.out_errs k known.bc4_eval_err_vec-out_errs.result)
+        ≡ length known.args.out_errs.old =
+        grind (length-set, inv.1) in
+    let hkl : k < length known.batch.out_errs = omega only (known.batch-test.is, known.requires, inv.1) in
+    let hall : (t : ℕ) → t < known.k.result
+        → get_or (set known.batch.out_errs k known.bc4_eval_err_vec-out_errs.result) t 0
+          ≡ bc4_block_err known.args.px.now (drop (t * 8) known.args.pals.now) 16 =
+      λ t ht.
+        get_or_set_step known.batch.out_errs
+            (λ j. bc4_block_err known.args.px.now (drop (j * 8) known.args.pals.now) 16)
+            k known.bc4_eval_err_vec-out_errs.result t hkl (omega only (ht, known.k.is)) hval inv.2 in
+    (omega only (known.batch-test.is, known.k.is), hlen, hall)
+
+-- ============================================================================
+-- 2. BC1 4-color exact fullerr SIMD kernels
+-- ============================================================================
+
+pub bc1_eval4_err_vec-returns {𝓁} : bc1_eval4_err_vec-returns-goal {𝓁}
+bc1_eval4_err_vec-returns known =
+    let pr = known.args.pal_r.now in
+    let pg = known.args.pal_g.now in
+    let pb = known.args.pal_b.now in
+    let vr = known.args.vr in
+    let vg = known.args.vg in
+    let vb = known.args.vb in
+    let hpr0 = get_elem_to_get_or pr 0 known.element-pal_r.value known.element-pal_r.is in
+    let hpg0 = get_elem_to_get_or pg 0 known.element-pal_g.value known.element-pal_g.is in
+    let hpb0 = get_elem_to_get_or pb 0 known.element-pal_b.value known.element-pal_b.is in
+    let hpr1 = get_elem_to_get_or pr 1 known.element-pal_r-2.value known.element-pal_r-2.is in
+    let hpg1 = get_elem_to_get_or pg 1 known.element-pal_g-2.value known.element-pal_g-2.is in
+    let hpb1 = get_elem_to_get_or pb 1 known.element-pal_b-2.value known.element-pal_b-2.is in
+    let hpr2 = get_elem_to_get_or pr 2 known.element-pal_r-3.value known.element-pal_r-3.is in
+    let hpg2 = get_elem_to_get_or pg 2 known.element-pal_g-3.value known.element-pal_g-3.is in
+    let hpb2 = get_elem_to_get_or pb 2 known.element-pal_b-3.value known.element-pal_b-3.is in
+    let hpr3 = get_elem_to_get_or pr 3 known.element-pal_r-4.value known.element-pal_r-4.is in
+    let hpg3 = get_elem_to_get_or pg 3 known.element-pal_g-4.value known.element-pal_g-4.is in
+    let hpb3 = get_elem_to_get_or pb 3 known.element-pal_b-4.value known.element-pal_b-4.is in
+    let hlane : (l : ℕ) → l < 16
+        → get_or known.simd_min.result l 0
+          ≡ (bc1_c4_best (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) pr pg pb).0 =
+      λ l hl.
+        let he0 = known.rgb_sq_u32x16-e0.ensures.value l hl in
+        let he1 = known.rgb_sq_u32x16-e1.ensures.value l hl in
+        let he2 = known.rgb_sq_u32x16-e2.ensures.value l hl in
+        let he3 = known.rgb_sq_u32x16-e3.ensures.value l hl in
+        let hm01 = u_bin_lane u32.min known.rgb_sq_u32x16-e0.result known.rgb_sq_u32x16-e1.result
+            known.simd_min-m01.result l known.simd_min-m01.ensures.value
+            (omega only (known.rgb_sq_u32x16-e0.range-length, hl))
+            (omega only (known.rgb_sq_u32x16-e1.range-length, hl)) in
+        let hm012 = u_bin_lane u32.min known.simd_min-m01.result known.rgb_sq_u32x16-e2.result
+            known.simd_min-m012.result l known.simd_min-m012.ensures.value
+            (omega only (known.simd_min-m01.range-length, hl))
+            (omega only (known.rgb_sq_u32x16-e2.range-length, hl)) in
+        let hm = u_bin_lane u32.min known.simd_min-m012.result known.rgb_sq_u32x16-e3.result
+            known.simd_min.result l known.simd_min.ensures.value
+            (omega only (known.simd_min-m012.range-length, hl))
+            (omega only (known.rgb_sq_u32x16-e3.range-length, hl)) in
+        let hmin4 = bc1_c4_err_eq_min4
+            (rgb_sq_dist (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) (get_or pr 0 0) (get_or pg 0 0) (get_or pb 0 0))
+            (rgb_sq_dist (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) (get_or pr 1 0) (get_or pg 1 0) (get_or pb 1 0))
+            (rgb_sq_dist (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) (get_or pr 2 0) (get_or pg 2 0) (get_or pb 2 0))
+            (rgb_sq_dist (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) (get_or pr 3 0) (get_or pg 3 0) (get_or pb 3 0)) in
+        grind only (he0, he1, he2, he3, hm01, hm012, hm, hmin4,
+                    hpr0, hpg0, hpb0, hpr1, hpg1, hpb1, hpr2, hpg2, hpb2, hpr3, hpg3, hpb3) in
+    let hcap : (l : ℕ) → l < 16
+        → (bc1_c4_best (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) pr pg pb).0 ≤ 195075 =
+      λ l hl.
+        let hbr = sq_diff_u8_bound (get_or vr l 0) known.element-pal_r.value (known.ranges.vr-lanes l hl) known.ranges-pal_r.value in
+        let hbg = sq_diff_u8_bound (get_or vg l 0) known.element-pal_g.value (known.ranges.vg-lanes l hl) known.ranges-pal_g.value in
+        let hbb = sq_diff_u8_bound (get_or vb l 0) known.element-pal_b.value (known.ranges.vb-lanes l hl) known.ranges-pal_b.value in
+        let hmin4 = bc1_c4_err_eq_min4
+            (rgb_sq_dist (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) (get_or pr 0 0) (get_or pg 0 0) (get_or pb 0 0))
+            (rgb_sq_dist (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) (get_or pr 1 0) (get_or pg 1 0) (get_or pb 1 0))
+            (rgb_sq_dist (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) (get_or pr 2 0) (get_or pg 2 0) (get_or pb 2 0))
+            (rgb_sq_dist (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) (get_or pr 3 0) (get_or pg 3 0) (get_or pb 3 0)) in
+        grind only (hbr, hbg, hbb, hpr0, hpg0, hpb0, hmin4) in
+    known.reduce_sum.ensures.value
+    ∙ reduce_sum_u32x16_eq known.simd_min.result
+        (λ l. (bc1_c4_best (get_or vr l 0) (get_or vg l 0) (get_or vb l 0) pr pg pb).0) 195075
+        known.simd_min.range-length omega hlane hcap
+    ∙ sym (bc1_c4_block_err_eq_sum_upto vr vg vb pr pg pb 16)
+
+pub bc1_eval4_block_opt-returns-clause-err {𝓁} : bc1_eval4_block_opt-returns-clause-err-goal {𝓁}
+bc1_eval4_block_opt-returns-clause-err known =
+    let pr = known.args.pal_r.now in
+    let pg = known.args.pal_g.now in
+    let pb = known.args.pal_b.now in
+    let rx = known.args.px_r.now in
+    let gx = known.args.px_g.now in
+    let bx = known.args.px_b.now in
+    let hpr0 = get_elem_to_get_or pr 0 known.element-pal_r.value known.element-pal_r.is in
+    let hpg0 = get_elem_to_get_or pg 0 known.element-pal_g.value known.element-pal_g.is in
+    let hpb0 = get_elem_to_get_or pb 0 known.element-pal_b.value known.element-pal_b.is in
+    let hpr1 = get_elem_to_get_or pr 1 known.element-pal_r-2.value known.element-pal_r-2.is in
+    let hpg1 = get_elem_to_get_or pg 1 known.element-pal_g-2.value known.element-pal_g-2.is in
+    let hpb1 = get_elem_to_get_or pb 1 known.element-pal_b-2.value known.element-pal_b-2.is in
+    let hpr2 = get_elem_to_get_or pr 2 known.element-pal_r-3.value known.element-pal_r-3.is in
+    let hpg2 = get_elem_to_get_or pg 2 known.element-pal_g-3.value known.element-pal_g-3.is in
+    let hpb2 = get_elem_to_get_or pb 2 known.element-pal_b-3.value known.element-pal_b-3.is in
+    let hpr3 = get_elem_to_get_or pr 3 known.element-pal_r-4.value known.element-pal_r-4.is in
+    let hpg3 = get_elem_to_get_or pg 3 known.element-pal_g-4.value known.element-pal_g-4.is in
+    let hpb3 = get_elem_to_get_or pb 3 known.element-pal_b-4.value known.element-pal_b-4.is in
+    let hlen_m1 : length (bools known.simd_lt-m1.result) ≡ 16 =
+        grind (known.simd_lt-m1.ensures.value, lengths, known.rgb_sq_u32x16-e1.range-length, known.rgb_sq_u32x16-e0.range-length) in
+    let hlen_m2 : length (bools known.simd_lt-m2.result) ≡ 16 =
+        grind (known.simd_lt-m2.ensures.value, lengths, known.rgb_sq_u32x16-e2.range-length, known.select-e01.range-length) in
+    let hlen_le : length (bools known.simd_le.result) ≡ 16 =
+        grind (known.simd_le.ensures.value, lengths, known.rgb_sq_u32x16-e3.range-length, known.select-e012.range-length) in
+    let hlen_ne : length (bools known.simd_ne.result) ≡ 16 =
+        grind (known.simd_ne.ensures.value, lengths, known.select-e012.range-length, known.splat-4.range-length) in
+    let hlen_m3 : length (bools known.bitand-m3.result) ≡ 16 =
+        grind (known.bitand-m3.ensures.value, lengths, hlen_le, hlen_ne) in
+    let hlane : (l : ℕ) → l < 16
+        → get_or known.select-best_e.result l 0
+          ≡ (bc1_c4_best (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) pr pg pb).0 =
+      λ l hl.
+        let hvr = ap (λ xs. get_or xs l 0) known.from_slice-vr.ensures.value ∙ get_or_take16 rx l hl in
+        let hvg = ap (λ xs. get_or xs l 0) known.from_slice-vg.ensures.value ∙ get_or_take16 gx l hl in
+        let hvb = ap (λ xs. get_or xs l 0) known.from_slice-vb.ensures.value ∙ get_or_take16 bx l hl in
+        let he0 = known.rgb_sq_u32x16-e0.ensures.value l hl in
+        let he1 = known.rgb_sq_u32x16-e1.ensures.value l hl in
+        let he2 = known.rgb_sq_u32x16-e2.ensures.value l hl in
+        let he3 = known.rgb_sq_u32x16-e3.ensures.value l hl in
+        let hm1 = u_cmp_lane ltb known.rgb_sq_u32x16-e1.result known.rgb_sq_u32x16-e0.result
+            known.simd_lt-m1.result l known.simd_lt-m1.ensures.value
+            (omega only (known.rgb_sq_u32x16-e1.range-length, hl))
+            (omega only (known.rgb_sq_u32x16-e0.range-length, hl)) in
+        let h01 = u_select_lane known.simd_lt-m1.result known.rgb_sq_u32x16-e1.result known.rgb_sq_u32x16-e0.result
+            known.select-e01.result l known.select-e01.ensures.value
+            (omega only (hlen_m1, hl))
+            (omega only (known.rgb_sq_u32x16-e1.range-length, hl))
+            (omega only (known.rgb_sq_u32x16-e0.range-length, hl)) in
+        let hm2 = u_cmp_lane ltb known.rgb_sq_u32x16-e2.result known.select-e01.result
+            known.simd_lt-m2.result l known.simd_lt-m2.ensures.value
+            (omega only (known.rgb_sq_u32x16-e2.range-length, hl))
+            (omega only (known.select-e01.range-length, hl)) in
+        let h012 = u_select_lane known.simd_lt-m2.result known.rgb_sq_u32x16-e2.result known.select-e01.result
+            known.select-e012.result l known.select-e012.ensures.value
+            (omega only (hlen_m2, hl))
+            (omega only (known.rgb_sq_u32x16-e2.range-length, hl))
+            (omega only (known.select-e01.range-length, hl)) in
+        let hle = u_cmp_lane leb known.rgb_sq_u32x16-e3.result known.select-e012.result
+            known.simd_le.result l known.simd_le.ensures.value
+            (omega only (known.rgb_sq_u32x16-e3.range-length, hl))
+            (omega only (known.select-e012.range-length, hl)) in
+        let hsp0 = u_splat_lane 16 0 l known.splat-4.result known.splat-4.ensures.value hl in
+        let hne = u_ne_lane known.select-e012.result known.splat-4.result
+            known.simd_ne.result l known.simd_ne.ensures.value
+            (omega only (known.select-e012.range-length, hl))
+            (omega only (known.splat-4.range-length, hl)) in
+        let hm3 = simd_mask_bin both known.simd_le.result known.simd_ne.result
+            known.bitand-m3.result l known.bitand-m3.ensures.value
+            (omega only (hlen_le, hl)) (omega only (hlen_ne, hl)) in
+        let hbe = u_select_lane known.bitand-m3.result known.rgb_sq_u32x16-e3.result known.select-e012.result
+            known.select-best_e.result l known.select-best_e.ensures.value
+            (omega only (hlen_m3, hl))
+            (omega only (known.rgb_sq_u32x16-e3.range-length, hl))
+            (omega only (known.select-e012.range-length, hl)) in
+        let hbr = bc1_c4_early_eq_branchless
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 0 0) (get_or pg 0 0) (get_or pb 0 0))
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 1 0) (get_or pg 1 0) (get_or pb 1 0))
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 2 0) (get_or pg 2 0) (get_or pb 2 0))
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 3 0) (get_or pg 3 0) (get_or pb 3 0)) in
+        grind only (hvr, hvg, hvb, he0, he1, he2, he3, hm1, h01, hm2, h012, hle, hsp0, hne, hm3, hbe, hbr,
+                    hpr0, hpg0, hpb0, hpr1, hpg1, hpb1, hpr2, hpg2, hpb2, hpr3, hpg3, hpb3) in
+    let hcap : (l : ℕ) → l < 16
+        → (bc1_c4_best (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) pr pg pb).0 ≤ 195075 =
+      λ l hl.
+        let hvr = ap (λ xs. get_or xs l 0) known.from_slice-vr.ensures.value ∙ get_or_take16 rx l hl in
+        let hvg = ap (λ xs. get_or xs l 0) known.from_slice-vg.ensures.value ∙ get_or_take16 gx l hl in
+        let hvb = ap (λ xs. get_or xs l 0) known.from_slice-vb.ensures.value ∙ get_or_take16 bx l hl in
+        let hbr = sq_diff_u8_bound (get_or known.from_slice-vr.result l 0) known.element-pal_r.value (known.from_slice-vr.range-lanes l hl) known.ranges-pal_r.value in
+        let hbg = sq_diff_u8_bound (get_or known.from_slice-vg.result l 0) known.element-pal_g.value (known.from_slice-vg.range-lanes l hl) known.ranges-pal_g.value in
+        let hbb = sq_diff_u8_bound (get_or known.from_slice-vb.result l 0) known.element-pal_b.value (known.from_slice-vb.range-lanes l hl) known.ranges-pal_b.value in
+        let hmin4 = bc1_c4_err_eq_min4
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 0 0) (get_or pg 0 0) (get_or pb 0 0))
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 1 0) (get_or pg 1 0) (get_or pb 1 0))
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 2 0) (get_or pg 2 0) (get_or pb 2 0))
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 3 0) (get_or pg 3 0) (get_or pb 3 0)) in
+        grind only (hvr, hvg, hvb, hbr, hbg, hbb, hpr0, hpg0, hpb0, hmin4) in
+    known.reduce_sum.ensures.value
+    ∙ reduce_sum_u32x16_eq known.select-best_e.result
+        (λ l. (bc1_c4_best (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) pr pg pb).0) 195075
+        known.select-best_e.range-length omega hlane hcap
+    ∙ sym (bc1_c4_block_err_eq_sum_upto rx gx bx pr pg pb 16)
+
+pub bc1_eval4_block_opt-returns-clause-sel {𝓁} : bc1_eval4_block_opt-returns-clause-sel-goal {𝓁}
+bc1_eval4_block_opt-returns-clause-sel known = λ i hi.
+    let pr = known.args.pal_r.now in
+    let pg = known.args.pal_g.now in
+    let pb = known.args.pal_b.now in
+    let rx = known.args.px_r.now in
+    let gx = known.args.px_g.now in
+    let bx = known.args.px_b.now in
+    let hpr0 = get_elem_to_get_or pr 0 known.element-pal_r.value known.element-pal_r.is in
+    let hpg0 = get_elem_to_get_or pg 0 known.element-pal_g.value known.element-pal_g.is in
+    let hpb0 = get_elem_to_get_or pb 0 known.element-pal_b.value known.element-pal_b.is in
+    let hpr1 = get_elem_to_get_or pr 1 known.element-pal_r-2.value known.element-pal_r-2.is in
+    let hpg1 = get_elem_to_get_or pg 1 known.element-pal_g-2.value known.element-pal_g-2.is in
+    let hpb1 = get_elem_to_get_or pb 1 known.element-pal_b-2.value known.element-pal_b-2.is in
+    let hpr2 = get_elem_to_get_or pr 2 known.element-pal_r-3.value known.element-pal_r-3.is in
+    let hpg2 = get_elem_to_get_or pg 2 known.element-pal_g-3.value known.element-pal_g-3.is in
+    let hpb2 = get_elem_to_get_or pb 2 known.element-pal_b-3.value known.element-pal_b-3.is in
+    let hpr3 = get_elem_to_get_or pr 3 known.element-pal_r-4.value known.element-pal_r-4.is in
+    let hpg3 = get_elem_to_get_or pg 3 known.element-pal_g-4.value known.element-pal_g-4.is in
+    let hpb3 = get_elem_to_get_or pb 3 known.element-pal_b-4.value known.element-pal_b-4.is in
+    let hlen_m1 : length (bools known.simd_lt-m1.result) ≡ 16 =
+        grind (known.simd_lt-m1.ensures.value, lengths, known.rgb_sq_u32x16-e1.range-length, known.rgb_sq_u32x16-e0.range-length) in
+    let hlen_m2 : length (bools known.simd_lt-m2.result) ≡ 16 =
+        grind (known.simd_lt-m2.ensures.value, lengths, known.rgb_sq_u32x16-e2.range-length, known.select-e01.range-length) in
+    let hlen_le : length (bools known.simd_le.result) ≡ 16 =
+        grind (known.simd_le.ensures.value, lengths, known.rgb_sq_u32x16-e3.range-length, known.select-e012.range-length) in
+    let hlen_ne : length (bools known.simd_ne.result) ≡ 16 =
+        grind (known.simd_ne.ensures.value, lengths, known.select-e012.range-length, known.splat-4.range-length) in
+    let hlen_m3 : length (bools known.bitand-m3.result) ≡ 16 =
+        grind (known.bitand-m3.ensures.value, lengths, hlen_le, hlen_ne) in
+    let hvr = ap (λ xs. get_or xs i 0) known.from_slice-vr.ensures.value ∙ get_or_take16 rx i hi in
+    let hvg = ap (λ xs. get_or xs i 0) known.from_slice-vg.ensures.value ∙ get_or_take16 gx i hi in
+    let hvb = ap (λ xs. get_or xs i 0) known.from_slice-vb.ensures.value ∙ get_or_take16 bx i hi in
+    let he0 = known.rgb_sq_u32x16-e0.ensures.value i hi in
+    let he1 = known.rgb_sq_u32x16-e1.ensures.value i hi in
+    let he2 = known.rgb_sq_u32x16-e2.ensures.value i hi in
+    let he3 = known.rgb_sq_u32x16-e3.ensures.value i hi in
+    let hm1 = u_cmp_lane ltb known.rgb_sq_u32x16-e1.result known.rgb_sq_u32x16-e0.result
+        known.simd_lt-m1.result i known.simd_lt-m1.ensures.value
+        (omega only (known.rgb_sq_u32x16-e1.range-length, hi))
+        (omega only (known.rgb_sq_u32x16-e0.range-length, hi)) in
+    let h01 = u_select_lane known.simd_lt-m1.result known.rgb_sq_u32x16-e1.result known.rgb_sq_u32x16-e0.result
+        known.select-e01.result i known.select-e01.ensures.value
+        (omega only (hlen_m1, hi))
+        (omega only (known.rgb_sq_u32x16-e1.range-length, hi))
+        (omega only (known.rgb_sq_u32x16-e0.range-length, hi)) in
+    let hsp1 = u_splat_lane 16 1 i known.splat.result known.splat.ensures.value hi in
+    let hsp0a = u_splat_lane 16 0 i known.splat-2.result known.splat-2.ensures.value hi in
+    let hs01 = u_select_lane known.simd_lt-m1.result known.splat.result known.splat-2.result
+        known.select-s01.result i known.select-s01.ensures.value
+        (omega only (hlen_m1, hi))
+        (omega only (known.splat.range-length, hi))
+        (omega only (known.splat-2.range-length, hi)) in
+    let hm2 = u_cmp_lane ltb known.rgb_sq_u32x16-e2.result known.select-e01.result
+        known.simd_lt-m2.result i known.simd_lt-m2.ensures.value
+        (omega only (known.rgb_sq_u32x16-e2.range-length, hi))
+        (omega only (known.select-e01.range-length, hi)) in
+    let h012 = u_select_lane known.simd_lt-m2.result known.rgb_sq_u32x16-e2.result known.select-e01.result
+        known.select-e012.result i known.select-e012.ensures.value
+        (omega only (hlen_m2, hi))
+        (omega only (known.rgb_sq_u32x16-e2.range-length, hi))
+        (omega only (known.select-e01.range-length, hi)) in
+    let hsp2 = u_splat_lane 16 2 i known.splat-3.result known.splat-3.ensures.value hi in
+    let hs012 = u_select_lane known.simd_lt-m2.result known.splat-3.result known.select-s01.result
+        known.select-s012.result i known.select-s012.ensures.value
+        (omega only (hlen_m2, hi))
+        (omega only (known.splat-3.range-length, hi))
+        (omega only (known.select-s01.range-length, hi)) in
+    let hle = u_cmp_lane leb known.rgb_sq_u32x16-e3.result known.select-e012.result
+        known.simd_le.result i known.simd_le.ensures.value
+        (omega only (known.rgb_sq_u32x16-e3.range-length, hi))
+        (omega only (known.select-e012.range-length, hi)) in
+    let hsp0 = u_splat_lane 16 0 i known.splat-4.result known.splat-4.ensures.value hi in
+    let hne = u_ne_lane known.select-e012.result known.splat-4.result
+        known.simd_ne.result i known.simd_ne.ensures.value
+        (omega only (known.select-e012.range-length, hi))
+        (omega only (known.splat-4.range-length, hi)) in
+    let hm3 = simd_mask_bin both known.simd_le.result known.simd_ne.result
+        known.bitand-m3.result i known.bitand-m3.ensures.value
+        (omega only (hlen_le, hi)) (omega only (hlen_ne, hi)) in
+    let hsp3 = u_splat_lane 16 3 i known.splat-5.result known.splat-5.ensures.value hi in
+    let hbs = u_select_lane known.bitand-m3.result known.splat-5.result known.select-s012.result
+        known.select-best_s.result i known.select-best_s.ensures.value
+        (omega only (hlen_m3, hi))
+        (omega only (known.splat-5.range-length, hi))
+        (omega only (known.select-s012.range-length, hi)) in
+    let hbs_lt : get_or known.select-best_s.result i 0 < 256 =
+        grind only (hsp0a, hsp1, hsp2, hsp3, hs01, hs012, hbs) in
+    let hcast = cast_u32_to_u8_lane known.select-best_s.result known.cast.result i
+        known.cast.ensures.value (omega only (known.select-best_s.range-length, hi)) hbs_lt in
+    let hcopy = ap (λ xs. get_or xs i 0) (known.end-sels ∙ known.copy_to_slice.ensures.value)
+        ∙ get_or_append_left known.cast.result (drop 16 known.args.sels.old) i 0
+            (omega only (known.cast.range-length, hi)) in
+    let hbr = bc1_c4_early_eq_branchless
+        (rgb_sq_dist (get_or rx i 0) (get_or gx i 0) (get_or bx i 0) (get_or pr 0 0) (get_or pg 0 0) (get_or pb 0 0))
+        (rgb_sq_dist (get_or rx i 0) (get_or gx i 0) (get_or bx i 0) (get_or pr 1 0) (get_or pg 1 0) (get_or pb 1 0))
+        (rgb_sq_dist (get_or rx i 0) (get_or gx i 0) (get_or bx i 0) (get_or pr 2 0) (get_or pg 2 0) (get_or pb 2 0))
+        (rgb_sq_dist (get_or rx i 0) (get_or gx i 0) (get_or bx i 0) (get_or pr 3 0) (get_or pg 3 0) (get_or pb 3 0)) in
+    grind only (hcopy, hcast, hvr, hvg, hvb, he0, he1, he2, he3, hm1, h01, hsp1, hsp0a, hs01,
+                hm2, h012, hsp2, hs012, hle, hsp0, hne, hm3, hsp3, hbs, hbr,
+                hpr0, hpg0, hpb0, hpr1, hpg1, hpb1, hpr2, hpg2, hpb2, hpr3, hpg3, hpb3)
+
+pub bc1_eval4_err_batch_opt-batch-preserved {𝓁} : bc1_eval4_err_batch_opt-batch-preserved-goal {𝓁}
+bc1_eval4_err_batch_opt-batch-preserved known =
+    let inv = known.batch.invariant in
+    let k = known.batch.k in
+    let hpr_s : known.index-pr.result.now ≡ drop (k * 4) (take (k * 4 + 4) known.args.pals_r.now) =
+        known.index-pr.ensures.value
+        ∙ ap (λ b. drop b (take (b + 4) known.args.pals_r.now)) known.base_idx.is in
+    let hpg_s : known.index-pg.result.now ≡ drop (k * 4) (take (k * 4 + 4) known.args.pals_g.now) =
+        known.index-pg.ensures.value
+        ∙ ap (λ b. drop b (take (b + 4) known.args.pals_g.now)) known.base_idx.is in
+    let hpb_s : known.index-pb.result.now ≡ drop (k * 4) (take (k * 4 + 4) known.args.pals_b.now) =
+        known.index-pb.ensures.value
+        ∙ ap (λ b. drop b (take (b + 4) known.args.pals_b.now)) known.base_idx.is in
+    let hpx =
+        (λ i. bc1_c4_block_err (known.from_slice-vr.ensures.value i) (known.from_slice-vg.ensures.value i)
+                (known.from_slice-vb.ensures.value i)
+                known.index-pr.result.now known.index-pg.result.now known.index-pb.result.now 16)
+        ∙ bc1_c4_block_err_take16_px known.args.px_r.now known.args.px_g.now known.args.px_b.now
+            known.index-pr.result.now known.index-pg.result.now known.index-pb.result.now 16 omega in
+    let hpal =
+        (λ i. bc1_c4_block_err known.args.px_r.now known.args.px_g.now known.args.px_b.now
+                (hpr_s i) (hpg_s i) (hpb_s i) 16)
+        ∙ bc1_c4_block_err_drop_take4 known.args.px_r.now known.args.px_g.now known.args.px_b.now
+            known.args.pals_r.now known.args.pals_g.now known.args.pals_b.now (k * 4) 16 in
+    let hval : known.bc1_eval4_err_vec-out_errs.result
+        ≡ bc1_c4_block_err known.args.px_r.now known.args.px_g.now known.args.px_b.now
+            (drop (k * 4) known.args.pals_r.now) (drop (k * 4) known.args.pals_g.now)
+            (drop (k * 4) known.args.pals_b.now) 16 =
+        known.bc1_eval4_err_vec-out_errs.ensures.value ∙ hpx ∙ hpal in
+    let hlen : length (set known.batch.out_errs k known.bc1_eval4_err_vec-out_errs.result)
+        ≡ length known.args.out_errs.old =
+        grind (length-set, inv.1) in
+    let hkl : k < length known.batch.out_errs = omega only (known.batch-test.is, known.requires, inv.1) in
+    let hall : (t : ℕ) → t < known.k.result
+        → get_or (set known.batch.out_errs k known.bc1_eval4_err_vec-out_errs.result) t 0
+          ≡ bc1_c4_block_err known.args.px_r.now known.args.px_g.now known.args.px_b.now
+              (drop (t * 4) known.args.pals_r.now) (drop (t * 4) known.args.pals_g.now)
+              (drop (t * 4) known.args.pals_b.now) 16 =
+      λ t ht.
+        get_or_set_step known.batch.out_errs
+            (λ j. bc1_c4_block_err known.args.px_r.now known.args.px_g.now known.args.px_b.now
+                    (drop (j * 4) known.args.pals_r.now) (drop (j * 4) known.args.pals_g.now)
+                    (drop (j * 4) known.args.pals_b.now) 16)
+            k known.bc1_eval4_err_vec-out_errs.result t hkl (omega only (ht, known.k.is)) hval inv.2 in
+    (omega only (known.batch-test.is, known.k.is), hlen, hall)
+
+-- ============================================================================
+-- 3. BC1 3-color (+ optional black) exact fullerr SIMD kernel
+-- ============================================================================
+
+pub bc1_eval3_block_opt-returns-clause-err {𝓁} : bc1_eval3_block_opt-returns-clause-err-goal {𝓁}
+bc1_eval3_block_opt-returns-clause-err known =
+    let pr = known.args.pal_r.now in
+    let pg = known.args.pal_g.now in
+    let pb = known.args.pal_b.now in
+    let rx = known.args.px_r.now in
+    let gx = known.args.px_g.now in
+    let bx = known.args.px_b.now in
+    let ub = known.args.use_black in
+    let hpr0 = get_elem_to_get_or pr 0 known.element-pal_r.value known.element-pal_r.is in
+    let hpg0 = get_elem_to_get_or pg 0 known.element-pal_g.value known.element-pal_g.is in
+    let hpb0 = get_elem_to_get_or pb 0 known.element-pal_b.value known.element-pal_b.is in
+    let hpr1 = get_elem_to_get_or pr 1 known.element-pal_r-2.value known.element-pal_r-2.is in
+    let hpg1 = get_elem_to_get_or pg 1 known.element-pal_g-2.value known.element-pal_g-2.is in
+    let hpb1 = get_elem_to_get_or pb 1 known.element-pal_b-2.value known.element-pal_b-2.is in
+    let hpr2 = get_elem_to_get_or pr 2 known.element-pal_r-3.value known.element-pal_r-3.is in
+    let hpg2 = get_elem_to_get_or pg 2 known.element-pal_g-3.value known.element-pal_g-3.is in
+    let hpb2 = get_elem_to_get_or pb 2 known.element-pal_b-3.value known.element-pal_b-3.is in
+    let hlen_m1 : length (bools known.simd_lt-m1.result) ≡ 16 =
+        grind (known.simd_lt-m1.ensures.value, lengths, known.rgb_sq_u32x16-e1.range-length, known.rgb_sq_u32x16-e0.range-length) in
+    let hlen_m2 : length (bools known.simd_lt-m2.result) ≡ 16 =
+        grind (known.simd_lt-m2.ensures.value, lengths, known.rgb_sq_u32x16-e2.range-length, known.select-e01.range-length) in
+    let hlane : (l : ℕ) → l < 16
+        → get_or known.if-use_black.best_e l 0
+          ≡ (bc1_c3_best ub (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) pr pg pb).0 =
+      λ l hl.
+        let hvr = ap (λ xs. get_or xs l 0) known.from_slice-vr.ensures.value ∙ get_or_take16 rx l hl in
+        let hvg = ap (λ xs. get_or xs l 0) known.from_slice-vg.ensures.value ∙ get_or_take16 gx l hl in
+        let hvb = ap (λ xs. get_or xs l 0) known.from_slice-vb.ensures.value ∙ get_or_take16 bx l hl in
+        let he0 = known.rgb_sq_u32x16-e0.ensures.value l hl in
+        let he1 = known.rgb_sq_u32x16-e1.ensures.value l hl in
+        let he2 = known.rgb_sq_u32x16-e2.ensures.value l hl in
+        let hm1 = u_cmp_lane ltb known.rgb_sq_u32x16-e1.result known.rgb_sq_u32x16-e0.result
+            known.simd_lt-m1.result l known.simd_lt-m1.ensures.value
+            (omega only (known.rgb_sq_u32x16-e1.range-length, hl))
+            (omega only (known.rgb_sq_u32x16-e0.range-length, hl)) in
+        let h01 = u_select_lane known.simd_lt-m1.result known.rgb_sq_u32x16-e1.result known.rgb_sq_u32x16-e0.result
+            known.select-e01.result l known.select-e01.ensures.value
+            (omega only (hlen_m1, hl))
+            (omega only (known.rgb_sq_u32x16-e1.range-length, hl))
+            (omega only (known.rgb_sq_u32x16-e0.range-length, hl)) in
+        let hm2 = u_cmp_lane ltb known.rgb_sq_u32x16-e2.result known.select-e01.result
+            known.simd_lt-m2.result l known.simd_lt-m2.ensures.value
+            (omega only (known.rgb_sq_u32x16-e2.range-length, hl))
+            (omega only (known.select-e01.range-length, hl)) in
+        let h012 = u_select_lane known.simd_lt-m2.result known.rgb_sq_u32x16-e2.result known.select-e01.result
+            known.select-best_e.result l known.select-best_e.ensures.value
+            (omega only (hlen_m2, hl))
+            (omega only (known.rgb_sq_u32x16-e2.range-length, hl))
+            (omega only (known.select-e01.range-length, hl)) in
+        elim known.if-use_black.branch [
+          | inl way ↦
+              let hlen_m3 : length (bools way.simd_lt-m3.result) ≡ 16 =
+                  grind (way.simd_lt-m3.ensures.value, lengths, way.rgb_sq_u32x16-e3.range-length, known.select-best_e.range-length) in
+              let he3 = way.rgb_sq_u32x16-e3.ensures.value l hl in
+              let hm3 = u_cmp_lane ltb way.rgb_sq_u32x16-e3.result known.select-best_e.result
+                  way.simd_lt-m3.result l way.simd_lt-m3.ensures.value
+                  (omega only (way.rgb_sq_u32x16-e3.range-length, hl))
+                  (omega only (known.select-best_e.range-length, hl)) in
+              let hbe = u_select_lane way.simd_lt-m3.result way.rgb_sq_u32x16-e3.result known.select-best_e.result
+                  way.select-best_e-then-use_black.result l way.select-best_e-then-use_black.ensures.value
+                  (omega only (hlen_m3, hl))
+                  (omega only (way.rgb_sq_u32x16-e3.range-length, hl))
+                  (omega only (known.select-best_e.range-length, hl)) in
+              grind only (way.if-use_black.is, way.best_e-is, hvr, hvg, hvb, he0, he1, he2, he3,
+                          hm1, h01, hm2, h012, hm3, hbe,
+                          hpr0, hpg0, hpb0, hpr1, hpg1, hpb1, hpr2, hpg2, hpb2)
+          | inr way ↦
+              grind only (way.if-use_black.is, way.best_e-is, hvr, hvg, hvb, he0, he1, he2,
+                          hm1, h01, hm2, h012,
+                          hpr0, hpg0, hpb0, hpr1, hpg1, hpb1, hpr2, hpg2, hpb2)
+        ] in
+    let hcap : (l : ℕ) → l < 16
+        → (bc1_c3_best ub (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) pr pg pb).0 ≤ 195075 =
+      λ l hl.
+        let hvr = ap (λ xs. get_or xs l 0) known.from_slice-vr.ensures.value ∙ get_or_take16 rx l hl in
+        let hvg = ap (λ xs. get_or xs l 0) known.from_slice-vg.ensures.value ∙ get_or_take16 gx l hl in
+        let hvb = ap (λ xs. get_or xs l 0) known.from_slice-vb.ensures.value ∙ get_or_take16 bx l hl in
+        let hbr = sq_diff_u8_bound (get_or known.from_slice-vr.result l 0) known.element-pal_r.value (known.from_slice-vr.range-lanes l hl) known.ranges-pal_r.value in
+        let hbg = sq_diff_u8_bound (get_or known.from_slice-vg.result l 0) known.element-pal_g.value (known.from_slice-vg.range-lanes l hl) known.ranges-pal_g.value in
+        let hbb = sq_diff_u8_bound (get_or known.from_slice-vb.result l 0) known.element-pal_b.value (known.from_slice-vb.range-lanes l hl) known.ranges-pal_b.value in
+        let hmin3 = bc1_c3_err_eq_min ub
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 0 0) (get_or pg 0 0) (get_or pb 0 0))
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 1 0) (get_or pg 1 0) (get_or pb 1 0))
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) (get_or pr 2 0) (get_or pg 2 0) (get_or pb 2 0))
+            (rgb_sq_dist (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) 0 0 0) in
+        grind only (hvr, hvg, hvb, hbr, hbg, hbb, hpr0, hpg0, hpb0, hmin3) in
+    known.reduce_sum.ensures.value
+    ∙ reduce_sum_u32x16_eq known.if-use_black.best_e
+        (λ l. (bc1_c3_best ub (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) pr pg pb).0) 195075
+        known.ranges-if-use_black.best_e-length omega hlane hcap
+    ∙ sym (bc1_c3_block_err_eq_sum_upto ub rx gx bx pr pg pb 16)
+
+pub bc1_eval3_block_opt-returns-clause-sel {𝓁} : bc1_eval3_block_opt-returns-clause-sel-goal {𝓁}
+bc1_eval3_block_opt-returns-clause-sel known = λ i hi.
+    let pr = known.args.pal_r.now in
+    let pg = known.args.pal_g.now in
+    let pb = known.args.pal_b.now in
+    let rx = known.args.px_r.now in
+    let gx = known.args.px_g.now in
+    let bx = known.args.px_b.now in
+    let hpr0 = get_elem_to_get_or pr 0 known.element-pal_r.value known.element-pal_r.is in
+    let hpg0 = get_elem_to_get_or pg 0 known.element-pal_g.value known.element-pal_g.is in
+    let hpb0 = get_elem_to_get_or pb 0 known.element-pal_b.value known.element-pal_b.is in
+    let hpr1 = get_elem_to_get_or pr 1 known.element-pal_r-2.value known.element-pal_r-2.is in
+    let hpg1 = get_elem_to_get_or pg 1 known.element-pal_g-2.value known.element-pal_g-2.is in
+    let hpb1 = get_elem_to_get_or pb 1 known.element-pal_b-2.value known.element-pal_b-2.is in
+    let hpr2 = get_elem_to_get_or pr 2 known.element-pal_r-3.value known.element-pal_r-3.is in
+    let hpg2 = get_elem_to_get_or pg 2 known.element-pal_g-3.value known.element-pal_g-3.is in
+    let hpb2 = get_elem_to_get_or pb 2 known.element-pal_b-3.value known.element-pal_b-3.is in
+    let hlen_m1 : length (bools known.simd_lt-m1.result) ≡ 16 =
+        grind (known.simd_lt-m1.ensures.value, lengths, known.rgb_sq_u32x16-e1.range-length, known.rgb_sq_u32x16-e0.range-length) in
+    let hlen_m2 : length (bools known.simd_lt-m2.result) ≡ 16 =
+        grind (known.simd_lt-m2.ensures.value, lengths, known.rgb_sq_u32x16-e2.range-length, known.select-e01.range-length) in
+    let hvr = ap (λ xs. get_or xs i 0) known.from_slice-vr.ensures.value ∙ get_or_take16 rx i hi in
+    let hvg = ap (λ xs. get_or xs i 0) known.from_slice-vg.ensures.value ∙ get_or_take16 gx i hi in
+    let hvb = ap (λ xs. get_or xs i 0) known.from_slice-vb.ensures.value ∙ get_or_take16 bx i hi in
+    let he0 = known.rgb_sq_u32x16-e0.ensures.value i hi in
+    let he1 = known.rgb_sq_u32x16-e1.ensures.value i hi in
+    let he2 = known.rgb_sq_u32x16-e2.ensures.value i hi in
+    let hm1 = u_cmp_lane ltb known.rgb_sq_u32x16-e1.result known.rgb_sq_u32x16-e0.result
+        known.simd_lt-m1.result i known.simd_lt-m1.ensures.value
+        (omega only (known.rgb_sq_u32x16-e1.range-length, hi))
+        (omega only (known.rgb_sq_u32x16-e0.range-length, hi)) in
+    let h01 = u_select_lane known.simd_lt-m1.result known.rgb_sq_u32x16-e1.result known.rgb_sq_u32x16-e0.result
+        known.select-e01.result i known.select-e01.ensures.value
+        (omega only (hlen_m1, hi))
+        (omega only (known.rgb_sq_u32x16-e1.range-length, hi))
+        (omega only (known.rgb_sq_u32x16-e0.range-length, hi)) in
+    let hsp1 = u_splat_lane 16 1 i known.splat.result known.splat.ensures.value hi in
+    let hsp0 = u_splat_lane 16 0 i known.splat-2.result known.splat-2.ensures.value hi in
+    let hs01 = u_select_lane known.simd_lt-m1.result known.splat.result known.splat-2.result
+        known.select-s01.result i known.select-s01.ensures.value
+        (omega only (hlen_m1, hi))
+        (omega only (known.splat.range-length, hi))
+        (omega only (known.splat-2.range-length, hi)) in
+    let hm2 = u_cmp_lane ltb known.rgb_sq_u32x16-e2.result known.select-e01.result
+        known.simd_lt-m2.result i known.simd_lt-m2.ensures.value
+        (omega only (known.rgb_sq_u32x16-e2.range-length, hi))
+        (omega only (known.select-e01.range-length, hi)) in
+    let h012 = u_select_lane known.simd_lt-m2.result known.rgb_sq_u32x16-e2.result known.select-e01.result
+        known.select-best_e.result i known.select-best_e.ensures.value
+        (omega only (hlen_m2, hi))
+        (omega only (known.rgb_sq_u32x16-e2.range-length, hi))
+        (omega only (known.select-e01.range-length, hi)) in
+    let hsp2 = u_splat_lane 16 2 i known.splat-3.result known.splat-3.ensures.value hi in
+    let hs012 = u_select_lane known.simd_lt-m2.result known.splat-3.result known.select-s01.result
+        known.select-best_s.result i known.select-best_s.ensures.value
+        (omega only (hlen_m2, hi))
+        (omega only (known.splat-3.range-length, hi))
+        (omega only (known.select-s01.range-length, hi)) in
+    let hcopy = ap (λ xs. get_or xs i 0) (known.end-sels ∙ known.copy_to_slice.ensures.value)
+        ∙ get_or_append_left known.cast.result (drop 16 known.args.sels.old) i 0
+            (omega only (known.cast.range-length, hi)) in
+    elim known.if-use_black.branch [
+      | inl way ↦
+          let hlen_m3 : length (bools way.simd_lt-m3.result) ≡ 16 =
+              grind (way.simd_lt-m3.ensures.value, lengths, way.rgb_sq_u32x16-e3.range-length, known.select-best_e.range-length) in
+          let he3 = way.rgb_sq_u32x16-e3.ensures.value i hi in
+          let hm3 = u_cmp_lane ltb way.rgb_sq_u32x16-e3.result known.select-best_e.result
+              way.simd_lt-m3.result i way.simd_lt-m3.ensures.value
+              (omega only (way.rgb_sq_u32x16-e3.range-length, hi))
+              (omega only (known.select-best_e.range-length, hi)) in
+          let hsp3 = u_splat_lane 16 3 i way.splat-then-use_black.result way.splat-then-use_black.ensures.value hi in
+          let hbs = u_select_lane way.simd_lt-m3.result way.splat-then-use_black.result known.select-best_s.result
+              way.select-best_s-then-use_black.result i way.select-best_s-then-use_black.ensures.value
+              (omega only (hlen_m3, hi))
+              (omega only (way.splat-then-use_black.range-length, hi))
+              (omega only (known.select-best_s.range-length, hi)) in
+          let hbs_lt : get_or known.if-use_black.best_s i 0 < 256 =
+              grind only (way.best_s-is, hsp0, hsp1, hsp2, hsp3, hs01, hs012, hbs) in
+          let hcast = cast_u32_to_u8_lane known.if-use_black.best_s known.cast.result i
+              known.cast.ensures.value (omega only (known.ranges-if-use_black.best_s-length, hi)) hbs_lt in
+          grind only (hcopy, hcast, way.if-use_black.is, way.best_s-is, hvr, hvg, hvb, he0, he1, he2, he3,
+                      hm1, h01, hsp1, hsp0, hs01, hm2, h012, hsp2, hs012, hm3, hsp3, hbs,
+                      hpr0, hpg0, hpb0, hpr1, hpg1, hpb1, hpr2, hpg2, hpb2)
+      | inr way ↦
+          let hbs_lt : get_or known.if-use_black.best_s i 0 < 256 =
+              grind only (way.best_s-is, hsp0, hsp1, hsp2, hs01, hs012) in
+          let hcast = cast_u32_to_u8_lane known.if-use_black.best_s known.cast.result i
+              known.cast.ensures.value (omega only (known.ranges-if-use_black.best_s-length, hi)) hbs_lt in
+          grind only (hcopy, hcast, way.if-use_black.is, way.best_s-is, hvr, hvg, hvb, he0, he1, he2,
+                      hm1, h01, hsp1, hsp0, hs01, hm2, h012, hsp2, hs012,
+                      hpr0, hpg0, hpb0, hpr1, hpg1, hpb1, hpr2, hpg2, hpb2)
+    ]
+
+-- ============================================================================
+-- 4. BC1 4-color fast projection + error SIMD kernel (with `swizzle_dyn`)
+-- ============================================================================
+
+pub bc1_fast4_block_opt-returns-clause-sel {𝓁} : bc1_fast4_block_opt-returns-clause-sel-goal {𝓁}
+bc1_fast4_block_opt-returns-clause-sel known = λ i hi.
+    let pr = known.args.pal_r.now in
+    let pg = known.args.pal_g.now in
+    let pb = known.args.pal_b.now in
+    let rx = known.args.px_r.now in
+    let gx = known.args.px_g.now in
+    let bx = known.args.px_b.now in
+    let hpr0 = get_elem_to_get_or pr 0 known.element-pal_r.value known.element-pal_r.is in
+    let hpr1 = get_elem_to_get_or pr 1 known.element-pal_r-2.value known.element-pal_r-2.is in
+    let hpr2 = get_elem_to_get_or pr 2 known.element-pal_r-3.value known.element-pal_r-3.is in
+    let hpr3 = get_elem_to_get_or pr 3 known.element-pal_r-4.value known.element-pal_r-4.is in
+    let hpg0 = get_elem_to_get_or pg 0 known.element-pal_g.value known.element-pal_g.is in
+    let hpg1 = get_elem_to_get_or pg 1 known.element-pal_g-2.value known.element-pal_g-2.is in
+    let hpg2 = get_elem_to_get_or pg 2 known.element-pal_g-3.value known.element-pal_g-3.is in
+    let hpg3 = get_elem_to_get_or pg 3 known.element-pal_g-4.value known.element-pal_g-4.is in
+    let hpb0 = get_elem_to_get_or pb 0 known.element-pal_b.value known.element-pal_b.is in
+    let hpb1 = get_elem_to_get_or pb 1 known.element-pal_b-2.value known.element-pal_b-2.is in
+    let hpb2 = get_elem_to_get_or pb 2 known.element-pal_b-3.value known.element-pal_b-3.is in
+    let hpb3 = get_elem_to_get_or pb 3 known.element-pal_b-4.value known.element-pal_b-4.is in
+    let hvr = ap (λ xs. get_or xs i 0) known.from_slice-vr.ensures.value ∙ get_or_take16 rx i hi in
+    let hvg = ap (λ xs. get_or xs i 0) known.from_slice-vg.ensures.value ∙ get_or_take16 gx i hi in
+    let hvb = ap (λ xs. get_or xs i 0) known.from_slice-vb.ensures.value ∙ get_or_take16 bx i hi in
+    let hcr = cast_u8_to_i32_lane known.from_slice-vr.result known.cast.result i
+        known.cast.ensures.value (omega only (known.from_slice-vr.range-length, hi)) (known.from_slice-vr.range-lanes i hi) in
+    let hcg = cast_u8_to_i32_lane known.from_slice-vg.result known.cast-2.result i
+        known.cast-2.ensures.value (omega only (known.from_slice-vg.range-length, hi)) (known.from_slice-vg.range-lanes i hi) in
+    let hcb = cast_u8_to_i32_lane known.from_slice-vb.result known.cast-3.result i
+        known.cast-3.ensures.value (omega only (known.from_slice-vb.range-length, hi)) (known.from_slice-vb.range-lanes i hi) in
+    let hsr = z_splat_lane 16 (known.ar.result *ℤ pos 2) i known.splat.result known.splat.ensures.value hi in
+    let hsg = z_splat_lane 16 (known.ag.result *ℤ pos 2) i known.splat-2.result known.splat-2.ensures.value hi in
+    let hsb = z_splat_lane 16 (known.ab.result *ℤ pos 2) i known.splat-3.result known.splat-3.ensures.value hi in
+    let har_b : (neg_ℤ (pos 510) ≤ℤ (known.ar.result *ℤ pos 2)) × ((known.ar.result *ℤ pos 2) ≤ℤ pos 510) =
+        grind (known.ar.is, known.ranges-pr0.pr0, known.ranges-pr3.pr3, integers) in
+    let hag_b : (neg_ℤ (pos 510) ≤ℤ (known.ag.result *ℤ pos 2)) × ((known.ag.result *ℤ pos 2) ≤ℤ pos 510) =
+        grind (known.ag.is, known.ranges-pg0.pg0, known.ranges-pg3.pg3, integers) in
+    let hab_b : (neg_ℤ (pos 510) ≤ℤ (known.ab.result *ℤ pos 2)) × ((known.ab.result *ℤ pos 2) ≤ℤ pos 510) =
+        grind (known.ab.is, known.ranges-pb0.pb0, known.ranges-pb3.pb3, integers) in
+    let hmr_b = u8_mul_510_bound (get_or known.from_slice-vr.result i 0) (known.ar.result *ℤ pos 2)
+        (known.from_slice-vr.range-lanes i hi) har_b.0 har_b.1 in
+    let hmg_b = u8_mul_510_bound (get_or known.from_slice-vg.result i 0) (known.ag.result *ℤ pos 2)
+        (known.from_slice-vg.range-lanes i hi) hag_b.0 hag_b.1 in
+    let hmb_b = u8_mul_510_bound (get_or known.from_slice-vb.result i 0) (known.ab.result *ℤ pos 2)
+        (known.from_slice-vb.range-lanes i hi) hab_b.0 hab_b.1 in
+    let hmr = i32_mul_lane_exact known.cast.result known.splat.result known.mul.result i
+        known.mul.ensures.value
+        (omega only (known.cast.range-length, hi)) (omega only (known.splat.range-length, hi))
+        (grind (hcr, hsr, hmr_b.0, integers)) (grind (hcr, hsr, hmr_b.1, integers)) in
+    let hmg = i32_mul_lane_exact known.cast-2.result known.splat-2.result known.mul-2.result i
+        known.mul-2.ensures.value
+        (omega only (known.cast-2.range-length, hi)) (omega only (known.splat-2.range-length, hi))
+        (grind (hcg, hsg, hmg_b.0, integers)) (grind (hcg, hsg, hmg_b.1, integers)) in
+    let hmb = i32_mul_lane_exact known.cast-3.result known.splat-3.result known.mul-3.result i
+        known.mul-3.ensures.value
+        (omega only (known.cast-3.range-length, hi)) (omega only (known.splat-3.range-length, hi))
+        (grind (hcb, hsb, hmb_b.0, integers)) (grind (hcb, hsb, hmb_b.1, integers)) in
+    let ha1 = i32_add_lane_exact known.mul.result known.mul-2.result known.add.result i
+        known.add.ensures.value
+        (omega only (known.mul.range-length, hi)) (omega only (known.mul-2.range-length, hi))
+        (grind (hmr, hmg, hcr, hsr, hcg, hsg, hmr_b.0, hmg_b.0, integers))
+        (grind (hmr, hmg, hcr, hsr, hcg, hsg, hmr_b.1, hmg_b.1, integers)) in
+    let ha2 = i32_add_lane_exact known.add.result known.mul-3.result known.add-d_vec.result i
+        known.add-d_vec.ensures.value
+        (omega only (known.add.range-length, hi)) (omega only (known.mul-3.range-length, hi))
+        (grind (ha1, hmr, hmg, hmb, hcr, hsr, hcg, hsg, hcb, hsb, hmr_b.0, hmg_b.0, hmb_b.0, integers))
+        (grind (ha1, hmr, hmg, hmb, hcr, hsr, hcg, hsg, hcb, hsb, hmr_b.1, hmg_b.1, hmb_b.1, integers)) in
+    let ht0 = z_splat_lane 16 (known.dot3_i32-d0.result +ℤ known.dot3_i32-d1.result) i known.splat-t0.result known.splat-t0.ensures.value hi in
+    let ht1 = z_splat_lane 16 (known.dot3_i32-d1.result +ℤ known.dot3_i32-d2.result) i known.splat-t1.result known.splat-t1.ensures.value hi in
+    let ht2 = z_splat_lane 16 (known.dot3_i32-d2.result +ℤ known.dot3_i32-d3.result) i known.splat-t2.result known.splat-t2.ensures.value hi in
+    let hlen_le : length (bools known.simd_le.result) ≡ 16 =
+        grind (known.simd_le.ensures.value, lengths, known.add-d_vec.range-length, known.splat-t0.range-length) in
+    let hlen_lt1 : length (bools known.simd_lt.result) ≡ 16 =
+        grind (known.simd_lt.ensures.value, lengths, known.add-d_vec.range-length, known.splat-t1.range-length) in
+    let hlen_lt2 : length (bools known.simd_lt-2.result) ≡ 16 =
+        grind (known.simd_lt-2.ensures.value, lengths, known.add-d_vec.range-length, known.splat-t2.range-length) in
+    let hm0 = z_cmp_lane leb_ℤ known.add-d_vec.result known.splat-t0.result known.simd_le.result i
+        known.simd_le.ensures.value (omega only (known.add-d_vec.range-length, hi)) (omega only (known.splat-t0.range-length, hi)) in
+    let hm1 = z_cmp_lane ltb_ℤ known.add-d_vec.result known.splat-t1.result known.simd_lt.result i
+        known.simd_lt.ensures.value (omega only (known.add-d_vec.range-length, hi)) (omega only (known.splat-t1.range-length, hi)) in
+    let hm2 = z_cmp_lane ltb_ℤ known.add-d_vec.result known.splat-t2.result known.simd_lt-2.result i
+        known.simd_lt-2.ensures.value (omega only (known.add-d_vec.range-length, hi)) (omega only (known.splat-t2.range-length, hi)) in
+    let hone = u_splat_lane 16 1 i known.splat-one.result known.splat-one.ensures.value hi in
+    let hzero = u_splat_lane 16 0 i known.splat-zero.result known.splat-zero.ensures.value hi in
+    let hthree = u_splat_lane 16 3 i known.splat-4.result known.splat-4.ensures.value hi in
+    let hc0 = u_select_lane known.simd_le.result known.splat-one.result known.splat-zero.result
+        known.select-c0.result i known.select-c0.ensures.value
+        (omega only (hlen_le, hi)) (omega only (known.splat-one.range-length, hi)) (omega only (known.splat-zero.range-length, hi)) in
+    let hc1 = u_select_lane known.simd_lt.result known.splat-one.result known.splat-zero.result
+        known.select-c1.result i known.select-c1.ensures.value
+        (omega only (hlen_lt1, hi)) (omega only (known.splat-one.range-length, hi)) (omega only (known.splat-zero.range-length, hi)) in
+    let hc2 = u_select_lane known.simd_lt-2.result known.splat-one.result known.splat-zero.result
+        known.select-c2.result i known.select-c2.ensures.value
+        (omega only (hlen_lt2, hi)) (omega only (known.splat-one.range-length, hi)) (omega only (known.splat-zero.range-length, hi)) in
+    let hc0_le : get_or known.select-c0.result i 0 ≤ 1 = grind only (hc0, hone, hzero) in
+    let hc1_le : get_or known.select-c1.result i 0 ≤ 1 = grind only (hc1, hone, hzero) in
+    let hc2_le : get_or known.select-c2.result i 0 ≤ 1 = grind only (hc2, hone, hzero) in
+    let hadd2 = u32_add_lane_exact known.select-c0.result known.select-c1.result known.add-2.result i
+        known.add-2.ensures.value (omega only (known.select-c0.range-length, hi)) (omega only (known.select-c1.range-length, hi))
+        (omega only (hc0_le, hc1_le)) in
+    let hadd3 = u32_add_lane_exact known.add-2.result known.select-c2.result known.add-3.result i
+        known.add-3.ensures.value (omega only (known.add-2.range-length, hi)) (omega only (known.select-c2.range-length, hi))
+        (omega only (hadd2, hc0_le, hc1_le, hc2_le)) in
+    let hsub = u32_sub_lane_exact known.splat-4.result known.add-3.result known.sub.result i
+        known.sub.ensures.value (omega only (known.splat-4.range-length, hi)) (omega only (known.add-3.range-length, hi))
+        (omega only (hthree, hadd3, hadd2, hc0_le, hc1_le, hc2_le)) (omega only (hthree)) in
+    let hcast = cast_u32_to_u8_lane known.sub.result known.cast-sel_u8.result i
+        known.cast-sel_u8.ensures.value (omega only (known.sub.range-length, hi)) (omega only (hsub, hthree)) in
+    let hcopy = ap (λ xs. get_or xs i 0) (known.end-sels ∙ known.copy_to_slice.ensures.value)
+        ∙ get_or_append_left known.cast-sel_u8.result (drop 16 known.args.sels.old) i 0
+            (omega only (known.cast-sel_u8.range-length, hi)) in
+    let hd_eq : lane_z known.add-d_vec.result i
+        ≡ dot3_z (get_or rx i 0) (get_or gx i 0) (get_or bx i 0)
+            (known.ar.result *ℤ pos 2) (known.ag.result *ℤ pos 2) (known.ab.result *ℤ pos 2) =
+        grind only (ha2, ha1, hmr, hmg, hmb, hcr, hsr, hcg, hsg, hcb, hsb, hvr, hvg, hvb) in
+    grind only (hcopy, hcast, hsub, hthree, hadd3, hadd2, hc0, hc1, hc2, hone, hzero,
+                hm0, hm1, hm2, ht0, ht1, ht2, hd_eq,
+                known.ar.is, known.ag.is, known.ab.is,
+                known.dot3_i32-d0.ensures.val, known.dot3_i32-d1.ensures.val,
+                known.dot3_i32-d2.ensures.val, known.dot3_i32-d3.ensures.val,
+                hpr0, hpr1, hpr2, hpr3, hpg0, hpg1, hpg2, hpg3, hpb0, hpb1, hpb2, hpb3)
+
+pub bc1_fast4_block_opt-returns-clause-err {𝓁} : bc1_fast4_block_opt-returns-clause-err-goal {𝓁}
+bc1_fast4_block_opt-returns-clause-err known =
+    let pr = known.args.pal_r.now in
+    let pg = known.args.pal_g.now in
+    let pb = known.args.pal_b.now in
+    let rx = known.args.px_r.now in
+    let gx = known.args.px_g.now in
+    let bx = known.args.px_b.now in
+    let hpr0 = get_elem_to_get_or pr 0 known.element-pal_r.value known.element-pal_r.is in
+    let hpr1 = get_elem_to_get_or pr 1 known.element-pal_r-2.value known.element-pal_r-2.is in
+    let hpr2 = get_elem_to_get_or pr 2 known.element-pal_r-3.value known.element-pal_r-3.is in
+    let hpr3 = get_elem_to_get_or pr 3 known.element-pal_r-4.value known.element-pal_r-4.is in
+    let hpg0 = get_elem_to_get_or pg 0 known.element-pal_g.value known.element-pal_g.is in
+    let hpg1 = get_elem_to_get_or pg 1 known.element-pal_g-2.value known.element-pal_g-2.is in
+    let hpg2 = get_elem_to_get_or pg 2 known.element-pal_g-3.value known.element-pal_g-3.is in
+    let hpg3 = get_elem_to_get_or pg 3 known.element-pal_g-4.value known.element-pal_g-4.is in
+    let hpb0 = get_elem_to_get_or pb 0 known.element-pal_b.value known.element-pal_b.is in
+    let hpb1 = get_elem_to_get_or pb 1 known.element-pal_b-2.value known.element-pal_b-2.is in
+    let hpb2 = get_elem_to_get_or pb 2 known.element-pal_b-3.value known.element-pal_b-3.is in
+    let hpb3 = get_elem_to_get_or pb 3 known.element-pal_b-4.value known.element-pal_b-4.is in
+    let hsel_all = bc1_fast4_block_opt-returns-clause-sel known in
+    let hlane : (l : ℕ) → l < 16
+        → get_or known.add-5.result l 0
+          ≡ bc1_fast4_err_at (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) pr pg pb =
+      λ l hl.
+        let hcopy = ap (λ xs. get_or xs l 0) (known.end-sels ∙ known.copy_to_slice.ensures.value)
+            ∙ get_or_append_left known.cast-sel_u8.result (drop 16 known.args.sels.old) l 0
+                (omega only (known.cast-sel_u8.range-length, hl)) in
+        let hsel : get_or known.cast-sel_u8.result l 0
+            ≡ bc1_fast4_sel (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) pr pg pb =
+            sym hcopy ∙ hsel_all l hl in
+        let hsel_lt4 : get_or known.cast-sel_u8.result l 0 < 4 =
+            grind only (hsel) in
+        let hvr = ap (λ xs. get_or xs l 0) known.from_slice-vr.ensures.value ∙ get_or_take16 rx l hl in
+        let hvg = ap (λ xs. get_or xs l 0) known.from_slice-vg.ensures.value ∙ get_or_take16 gx l hl in
+        let hvb = ap (λ xs. get_or xs l 0) known.from_slice-vb.ensures.value ∙ get_or_take16 bx l hl in
+        let hswr = swizzle_lut4_lane pr known.from_array-lut_r.result known.cast-sel_u8.result known.swizzle_dyn.result
+            known.element-pal_r.value known.element-pal_r-2.value known.element-pal_r-3.value known.element-pal_r-4.value l
+            known.from_array-lut_r.ensures.value known.swizzle_dyn.ensures.value
+            hpr0 hpr1 hpr2 hpr3 (omega only (known.cast-sel_u8.range-length, hl)) hsel_lt4 in
+        let hswg = swizzle_lut4_lane pg known.from_array-lut_g.result known.cast-sel_u8.result known.swizzle_dyn-2.result
+            known.element-pal_g.value known.element-pal_g-2.value known.element-pal_g-3.value known.element-pal_g-4.value l
+            known.from_array-lut_g.ensures.value known.swizzle_dyn-2.ensures.value
+            hpg0 hpg1 hpg2 hpg3 (omega only (known.cast-sel_u8.range-length, hl)) hsel_lt4 in
+        let hswb = swizzle_lut4_lane pb known.from_array-lut_b.result known.cast-sel_u8.result known.swizzle_dyn-3.result
+            known.element-pal_b.value known.element-pal_b-2.value known.element-pal_b-3.value known.element-pal_b-4.value l
+            known.from_array-lut_b.ensures.value known.swizzle_dyn-3.ensures.value
+            hpb0 hpb1 hpb2 hpb3 (omega only (known.cast-sel_u8.range-length, hl)) hsel_lt4 in
+        let hdr = u8_abs_diff_vec_lane known.from_slice-vr.result known.swizzle_dyn.result known.abs_diff.result l
+            known.abs_diff.ensures.value known.from_slice-vr.range-length known.swizzle_dyn.range-length hl
+            (known.from_slice-vr.range-lanes l hl) (known.swizzle_dyn.range-lanes l hl) in
+        let hdg = u8_abs_diff_vec_lane known.from_slice-vg.result known.swizzle_dyn-2.result known.abs_diff-2.result l
+            known.abs_diff-2.ensures.value known.from_slice-vg.range-length known.swizzle_dyn-2.range-length hl
+            (known.from_slice-vg.range-lanes l hl) (known.swizzle_dyn-2.range-lanes l hl) in
+        let hdb = u8_abs_diff_vec_lane known.from_slice-vb.result known.swizzle_dyn-3.result known.abs_diff-3.result l
+            known.abs_diff-3.ensures.value known.from_slice-vb.range-length known.swizzle_dyn-3.range-length hl
+            (known.from_slice-vb.range-lanes l hl) (known.swizzle_dyn-3.range-lanes l hl) in
+        let her = known.sq_u8_to_u32x16-er.ensures.value l hl in
+        let heg = known.sq_u8_to_u32x16-eg.ensures.value l hl in
+        let heb = known.sq_u8_to_u32x16-eb.ensures.value l hl in
+        let her_le : get_or known.sq_u8_to_u32x16-er.result l 0 ≤ 65025 =
+            grind only (her, known.abs_diff.range-lanes l hl) in
+        let heg_le : get_or known.sq_u8_to_u32x16-eg.result l 0 ≤ 65025 =
+            grind only (heg, known.abs_diff-2.range-lanes l hl) in
+        let heb_le : get_or known.sq_u8_to_u32x16-eb.result l 0 ≤ 65025 =
+            grind only (heb, known.abs_diff-3.range-lanes l hl) in
+        let ha4 = u32_add_lane_exact known.sq_u8_to_u32x16-er.result known.sq_u8_to_u32x16-eg.result
+            known.add-4.result l known.add-4.ensures.value
+            (omega only (known.sq_u8_to_u32x16-er.range-length, hl))
+            (omega only (known.sq_u8_to_u32x16-eg.range-length, hl))
+            (omega only (her_le, heg_le)) in
+        let ha5 = u32_add_lane_exact known.add-4.result known.sq_u8_to_u32x16-eb.result
+            known.add-5.result l known.add-5.ensures.value
+            (omega only (known.add-4.range-length, hl))
+            (omega only (known.sq_u8_to_u32x16-eb.range-length, hl))
+            (omega only (ha4, her_le, heg_le, heb_le)) in
+        grind only (ha5, ha4, her, heg, heb, hdr, hdg, hdb, hswr, hswg, hswb, hsel, hvr, hvg, hvb) in
+    let hcap : (l : ℕ) → l < 16
+        → bc1_fast4_err_at (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) pr pg pb ≤ 195075 =
+      λ l hl.
+        let her = known.sq_u8_to_u32x16-er.ensures.value l hl in
+        let heg = known.sq_u8_to_u32x16-eg.ensures.value l hl in
+        let heb = known.sq_u8_to_u32x16-eb.ensures.value l hl in
+        let her_le : get_or known.sq_u8_to_u32x16-er.result l 0 ≤ 65025 =
+            grind only (her, known.abs_diff.range-lanes l hl) in
+        let heg_le : get_or known.sq_u8_to_u32x16-eg.result l 0 ≤ 65025 =
+            grind only (heg, known.abs_diff-2.range-lanes l hl) in
+        let heb_le : get_or known.sq_u8_to_u32x16-eb.result l 0 ≤ 65025 =
+            grind only (heb, known.abs_diff-3.range-lanes l hl) in
+        let ha4 = u32_add_lane_exact known.sq_u8_to_u32x16-er.result known.sq_u8_to_u32x16-eg.result
+            known.add-4.result l known.add-4.ensures.value
+            (omega only (known.sq_u8_to_u32x16-er.range-length, hl))
+            (omega only (known.sq_u8_to_u32x16-eg.range-length, hl))
+            (omega only (her_le, heg_le)) in
+        let ha5 = u32_add_lane_exact known.add-4.result known.sq_u8_to_u32x16-eb.result
+            known.add-5.result l known.add-5.ensures.value
+            (omega only (known.add-4.range-length, hl))
+            (omega only (known.sq_u8_to_u32x16-eb.range-length, hl))
+            (omega only (ha4, her_le, heg_le, heb_le)) in
+        let hln = hlane l hl in
+        omega only (hln, ha5, ha4, her_le, heg_le, heb_le) in
+    known.reduce_sum.ensures.value
+    ∙ reduce_sum_u32x16_eq known.add-5.result
+        (λ l. bc1_fast4_err_at (get_or rx l 0) (get_or gx l 0) (get_or bx l 0) pr pg pb) 195075
+        known.add-5.range-length omega hlane hcap
+    ∙ sym (bc1_fast4_block_err_eq_sum_upto rx gx bx pr pg pb 16)

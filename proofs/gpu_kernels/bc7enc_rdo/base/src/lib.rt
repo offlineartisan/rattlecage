@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: MIT OR Unlicense
+#![targets("x86_64-linux")]
+#![total]
+
+//! Faithful scalar Regime A reference kernels for `richgel999/bc7enc_rdo` (`rgbcx.cpp`:
+//! BC4 HQ & BC1 full/fast selector search).
+//! Every function is `#![total]`, `proved = True`, 0 axioms, 0 `unsafe`, with exact integer contracts.
+
+ghost { from native.List use get_or };
+ghost { from RattleIntegers.Integer use neg_ℤ };
+
+#[inline(always)]
+fn abs_diff_u8(a: u8, b: u8) -> u32
+    ensures { result ≡ specs.abs_diff_nat a b }
+{
+    if a < b {
+        (b as u32) - (a as u32)
+    } else {
+        (a as u32) - (b as u32)
+    }
+}
+
+#[inline(always)]
+fn sq_diff_u8(a: u8, b: u8) -> u32
+    ensures { result ≡ specs.sq_diff_nat a b }
+{
+    let d = abs_diff_u8(a, b);
+    d * d
+}
+
+#[inline(always)]
+fn rgb_sq_u8(pr: u8, pg: u8, pb: u8, cr: u8, cg: u8, cb: u8) -> u32
+    ensures val { result ≡ specs.rgb_sq_dist pr pg pb cr cg cb }
+    ensures bnd { result ≤ 195075 }
+{
+    sq_diff_u8(pr, cr) + sq_diff_u8(pg, cg) + sq_diff_u8(pb, cb)
+}
+
+#[inline(always)]
+pub fn dot3_i32(r: u8, g: u8, b: u8, ax: i32, ay: i32, az: i32) -> i32
+    requires {
+        (neg_ℤ (pos 512) ≤ℤ ax) × (ax ≤ℤ pos 512)
+        × (neg_ℤ (pos 512) ≤ℤ ay) × (ay ≤ℤ pos 512)
+        × (neg_ℤ (pos 512) ≤ℤ az) × (az ≤ℤ pos 512)
+    }
+    ensures val { result ≡ specs.dot3_z r g b ax ay az }
+    ensures bnd { (neg_ℤ (pos 400000) ≤ℤ result) × (result ≤ℤ pos 400000) }
+{
+    let pr: i32 = (r as i32) * ax;
+    let pg: i32 = (g as i32) * ay;
+    let pb: i32 = (b as i32) * az;
+    pr + pg + pb
+}
+
+// ============================================================================
+// 1. BC4 HQ scalar 16-pixel × 8-palette exact squared error & selector search
+// ============================================================================
+
+/// Evaluate exact squared error and first-minimum selector for 16 BC4 pixels against 8 palette values.
+pub fn bc4_eval_block_base(px: &[u8], pal: &[u8], sels: &mut [u8]) -> u32
+    requires { 16 ≤ length px.now × 8 ≤ length pal.now × 16 ≤ length sels.old }
+    ensures same_len { length sels.new ≡ length sels.old }
+    ensures err { result ≡ specs.bc4_block_err px.now pal.now 16 }
+    ensures sel {
+        (i : ℕ) → i < 16 →
+            get_or sels.new i 0 ≡ (specs.bc4_sq_scan (get_or px.now i 0) pal.now 7).1
+    }
+{
+    let mut total_err: u32 = 0;
+    let mut i: usize = 0;
+    'pix: while i < 16 {
+        let p = px[i];
+        let mut best_err: u32 = sq_diff_u8(p, pal[0]);
+        let mut best_sel: u8 = 0;
+        let mut j: usize = 1;
+        'pal: while j < 8 {
+            let e = sq_diff_u8(p, pal[j]);
+            if e < best_err {
+                best_err = e;
+                best_sel = j as u8;
+            }
+            j += 1;
+        }
+        total_err += best_err;
+        sels[i] = best_sel;
+        i += 1;
+    }
+    total_err
+}
+
+/// Evaluate exact BC4 squared error for `n` candidate 8-entry palettes against one 16-pixel block.
+pub fn bc4_eval_err_batch_base(px: &[u8], pals: &[u8], n: usize, out_errs: &mut [u32])
+    requires { 16 ≤ length px.now × n ≤ 1024 × n * 8 ≤ length pals.now × n ≤ length out_errs.old }
+    ensures same_len { length out_errs.new ≡ length out_errs.old }
+    ensures errs {
+        (k : ℕ) → k < n →
+            get_or out_errs.new k 0 ≡ specs.bc4_block_err px.now (drop (k * 8) pals.now) 16
+    }
+{
+    let mut k: usize = 0;
+    'batch: while k < n {
+        let pal = &pals[k * 8..k * 8 + 8];
+        let mut total_err: u32 = 0;
+        let mut i: usize = 0;
+        'pix: while i < 16 {
+            let p = px[i];
+            let mut best_err: u32 = sq_diff_u8(p, pal[0]);
+            let mut j: usize = 1;
+            'pal: while j < 8 {
+                let e = sq_diff_u8(p, pal[j]);
+                if e < best_err {
+                    best_err = e;
+                }
+                j += 1;
+            }
+            total_err += best_err;
+            i += 1;
+        }
+        out_errs[k] = total_err;
+        k += 1;
+    }
+}
+
+// ============================================================================
+// 2. BC1 4-color exact fullerr (rgbcx.cpp:1047-1081)
+// ============================================================================
+
+pub fn bc1_eval4_block_base(
+    px_r: &[u8],
+    px_g: &[u8],
+    px_b: &[u8],
+    pal_r: &[u8],
+    pal_g: &[u8],
+    pal_b: &[u8],
+    sels: &mut [u8],
+) -> u32
+    requires {
+        16 ≤ length px_r.now × 16 ≤ length px_g.now × 16 ≤ length px_b.now
+        × 4 ≤ length pal_r.now × 4 ≤ length pal_g.now × 4 ≤ length pal_b.now
+        × 16 ≤ length sels.old
+    }
+    ensures same_len { length sels.new ≡ length sels.old }
+    ensures err { result ≡ specs.bc1_c4_block_err px_r.now px_g.now px_b.now pal_r.now pal_g.now pal_b.now 16 }
+    ensures sel {
+        (i : ℕ) → i < 16 →
+            get_or sels.new i 0
+            ≡ (specs.bc1_c4_best (get_or px_r.now i 0) (get_or px_g.now i 0) (get_or px_b.now i 0)
+                pal_r.now pal_g.now pal_b.now).1
+    }
+{
+    let pr0 = pal_r[0]; let pg0 = pal_g[0]; let pb0 = pal_b[0];
+    let pr1 = pal_r[1]; let pg1 = pal_g[1]; let pb1 = pal_b[1];
+    let pr2 = pal_r[2]; let pg2 = pal_g[2]; let pb2 = pal_b[2];
+    let pr3 = pal_r[3]; let pg3 = pal_g[3]; let pb3 = pal_b[3];
+
+    let mut total_err: u32 = 0;
+    let mut i: usize = 0;
+    'pix: while i < 16 {
+        let r = px_r[i];
+        let g = px_g[i];
+        let b = px_b[i];
+
+        let d0 = rgb_sq_u8(r, g, b, pr0, pg0, pb0);
+        let d1 = rgb_sq_u8(r, g, b, pr1, pg1, pb1);
+        let d2 = rgb_sq_u8(r, g, b, pr2, pg2, pb2);
+        let d3 = rgb_sq_u8(r, g, b, pr3, pg3, pb3);
+
+        let mut best_err: u32 = d0;
+        let mut best_sel: u8 = 0;
+        if best_err != 0 {
+            if d1 < best_err {
+                best_err = d1;
+                best_sel = 1;
+            }
+            if best_err != 0 {
+                if d2 < best_err {
+                    best_err = d2;
+                    best_sel = 2;
+                }
+                if best_err != 0 {
+                    if d3 <= best_err {
+                        best_err = d3;
+                        best_sel = 3;
+                    }
+                }
+            }
+        }
+        total_err += best_err;
+        sels[i] = best_sel;
+        i += 1;
+    }
+    total_err
+}
+
+pub fn bc1_eval4_err_batch_base(
+    px_r: &[u8],
+    px_g: &[u8],
+    px_b: &[u8],
+    pals_r: &[u8],
+    pals_g: &[u8],
+    pals_b: &[u8],
+    n: usize,
+    out_errs: &mut [u32],
+)
+    requires {
+        16 ≤ length px_r.now × 16 ≤ length px_g.now × 16 ≤ length px_b.now
+        × n ≤ 1024
+        × n * 4 ≤ length pals_r.now × n * 4 ≤ length pals_g.now × n * 4 ≤ length pals_b.now
+        × n ≤ length out_errs.old
+    }
+    ensures same_len { length out_errs.new ≡ length out_errs.old }
+    ensures errs {
+        (k : ℕ) → k < n →
+            get_or out_errs.new k 0
+            ≡ specs.bc1_c4_block_err px_r.now px_g.now px_b.now
+                (drop (k * 4) pals_r.now) (drop (k * 4) pals_g.now) (drop (k * 4) pals_b.now) 16
+    }
+{
+    let mut k: usize = 0;
+    'batch: while k < n {
+        let base_idx = k * 4;
+        let pr0 = pals_r[base_idx]; let pg0 = pals_g[base_idx]; let pb0 = pals_b[base_idx];
+        let pr1 = pals_r[base_idx + 1]; let pg1 = pals_g[base_idx + 1]; let pb1 = pals_b[base_idx + 1];
+        let pr2 = pals_r[base_idx + 2]; let pg2 = pals_g[base_idx + 2]; let pb2 = pals_b[base_idx + 2];
+        let pr3 = pals_r[base_idx + 3]; let pg3 = pals_g[base_idx + 3]; let pb3 = pals_b[base_idx + 3];
+
+        let mut total_err: u32 = 0;
+        let mut i: usize = 0;
+        'pix: while i < 16 {
+            let r = px_r[i];
+            let g = px_g[i];
+            let b = px_b[i];
+            let d0 = rgb_sq_u8(r, g, b, pr0, pg0, pb0);
+            let d1 = rgb_sq_u8(r, g, b, pr1, pg1, pb1);
+            let d2 = rgb_sq_u8(r, g, b, pr2, pg2, pb2);
+            let d3 = rgb_sq_u8(r, g, b, pr3, pg3, pb3);
+            let mut best_err = d0;
+            if d1 < best_err { best_err = d1; }
+            if d2 < best_err { best_err = d2; }
+            if d3 < best_err { best_err = d3; }
+            total_err += best_err;
+            i += 1;
+        }
+        out_errs[k] = total_err;
+        k += 1;
+    }
+}
+
+// ============================================================================
+// 3. BC1 3-color (+ optional black) exact fullerr (rgbcx.cpp:1120-1192)
+// ============================================================================
+
+pub fn bc1_eval3_block_base(
+    use_black: bool,
+    px_r: &[u8],
+    px_g: &[u8],
+    px_b: &[u8],
+    pal_r: &[u8],
+    pal_g: &[u8],
+    pal_b: &[u8],
+    sels: &mut [u8],
+) -> u32
+    requires {
+        16 ≤ length px_r.now × 16 ≤ length px_g.now × 16 ≤ length px_b.now
+        × 3 ≤ length pal_r.now × 3 ≤ length pal_g.now × 3 ≤ length pal_b.now
+        × 16 ≤ length sels.old
+    }
+    ensures same_len { length sels.new ≡ length sels.old }
+    ensures err {
+        result ≡ specs.bc1_c3_block_err use_black px_r.now px_g.now px_b.now pal_r.now pal_g.now pal_b.now 16
+    }
+    ensures sel {
+        (i : ℕ) → i < 16 →
+            get_or sels.new i 0
+            ≡ (specs.bc1_c3_best use_black (get_or px_r.now i 0) (get_or px_g.now i 0) (get_or px_b.now i 0)
+                pal_r.now pal_g.now pal_b.now).1
+    }
+{
+    let pr0 = pal_r[0]; let pg0 = pal_g[0]; let pb0 = pal_b[0];
+    let pr1 = pal_r[1]; let pg1 = pal_g[1]; let pb1 = pal_b[1];
+    let pr2 = pal_r[2]; let pg2 = pal_g[2]; let pb2 = pal_b[2];
+
+    let mut total_err: u32 = 0;
+    let mut i: usize = 0;
+    'pix: while i < 16 {
+        let r = px_r[i];
+        let g = px_g[i];
+        let b = px_b[i];
+
+        let mut best_err = rgb_sq_u8(r, g, b, pr0, pg0, pb0);
+        let mut best_sel: u8 = 0;
+        let d1 = rgb_sq_u8(r, g, b, pr1, pg1, pb1);
+        if d1 < best_err {
+            best_err = d1;
+            best_sel = 1;
+        }
+        let d2 = rgb_sq_u8(r, g, b, pr2, pg2, pb2);
+        if d2 < best_err {
+            best_err = d2;
+            best_sel = 2;
+        }
+        if use_black {
+            let d3 = rgb_sq_u8(r, g, b, 0, 0, 0);
+            if d3 < best_err {
+                best_err = d3;
+                best_sel = 3;
+            }
+        }
+        total_err += best_err;
+        sels[i] = best_sel;
+        i += 1;
+    }
+    total_err
+}
+
+// ============================================================================
+// 4. BC1 4-color fast projection + error (rgbcx.cpp:952-998)
+// ============================================================================
+
+#[inline(always)]
+fn classify_fast4(d: i32, t0: i32, t1: i32, t2: i32) -> u8
+    ensures val { result ≡ specs.bc1_fast4_sel_t d t0 t1 t2 }
+    ensures bnd { result < 4 }
+{
+    let c0: u8 = if d <= t0 { 1 } else { 0 };
+    let c1: u8 = if d < t1 { 1 } else { 0 };
+    let c2: u8 = if d < t2 { 1 } else { 0 };
+    3 - (c0 + c1 + c2)
+}
+
+pub fn bc1_fast4_block_base(
+    px_r: &[u8],
+    px_g: &[u8],
+    px_b: &[u8],
+    pal_r: &[u8],
+    pal_g: &[u8],
+    pal_b: &[u8],
+    sels: &mut [u8],
+) -> u32
+    requires {
+        16 ≤ length px_r.now × 16 ≤ length px_g.now × 16 ≤ length px_b.now
+        × 4 ≤ length pal_r.now × 4 ≤ length pal_g.now × 4 ≤ length pal_b.now
+        × 16 ≤ length sels.old
+    }
+    ensures same_len { length sels.new ≡ length sels.old }
+    ensures err {
+        result ≡ specs.bc1_fast4_block_err px_r.now px_g.now px_b.now pal_r.now pal_g.now pal_b.now 16
+    }
+    ensures sel {
+        (i : ℕ) → i < 16 →
+            get_or sels.new i 0
+            ≡ specs.bc1_fast4_sel (get_or px_r.now i 0) (get_or px_g.now i 0) (get_or px_b.now i 0)
+                pal_r.now pal_g.now pal_b.now
+    }
+{
+    let ar: i32 = (pal_r[3] as i32) - (pal_r[0] as i32);
+    let ag: i32 = (pal_g[3] as i32) - (pal_g[0] as i32);
+    let ab: i32 = (pal_b[3] as i32) - (pal_b[0] as i32);
+
+    let d0: i32 = dot3_i32(pal_r[0], pal_g[0], pal_b[0], ar, ag, ab);
+    let d1: i32 = dot3_i32(pal_r[1], pal_g[1], pal_b[1], ar, ag, ab);
+    let d2: i32 = dot3_i32(pal_r[2], pal_g[2], pal_b[2], ar, ag, ab);
+    let d3: i32 = dot3_i32(pal_r[3], pal_g[3], pal_b[3], ar, ag, ab);
+
+    let t0: i32 = d0 + d1;
+    let t1: i32 = d1 + d2;
+    let t2: i32 = d2 + d3;
+
+    let ar2: i32 = ar * 2;
+    let ag2: i32 = ag * 2;
+    let ab2: i32 = ab * 2;
+
+    let mut total_err: u32 = 0;
+    let mut i: usize = 0;
+    'pix: while i < 16 {
+        let r = px_r[i];
+        let g = px_g[i];
+        let b = px_b[i];
+        let d: i32 = dot3_i32(r, g, b, ar2, ag2, ab2);
+        let sel: u8 = classify_fast4(d, t0, t1, t2);
+        sels[i] = sel;
+        let s_idx = sel as usize;
+        total_err += rgb_sq_u8(r, g, b, pal_r[s_idx], pal_g[s_idx], pal_b[s_idx]);
+        i += 1;
+    }
+    total_err
+}
+
+#[test]
+fn test_base_smoke() {
+    let px: [u8; 16] = [0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255];
+    let pal: [u8; 8] = [255, 0, 218, 182, 145, 109, 72, 36];
+    let mut sels = [0u8; 16];
+    let err = bc4_eval_block_base(&px, &pal, &mut sels);
+    assert!(err > 0 && err < 2000);
+    assert!(sels[0] == 1);
+    assert!(sels[15] == 0);
+
+    let pal_r: [u8; 4] = [0, 85, 170, 255];
+    let pal_g: [u8; 4] = [0, 85, 170, 255];
+    let pal_b: [u8; 4] = [0, 85, 170, 255];
+    let err4 = bc1_eval4_block_base(&px, &px, &px, &pal_r, &pal_g, &pal_b, &mut sels);
+    assert!(err4 > 0);
+    assert!(sels[0] == 0);
+    assert!(sels[15] == 3);
+}

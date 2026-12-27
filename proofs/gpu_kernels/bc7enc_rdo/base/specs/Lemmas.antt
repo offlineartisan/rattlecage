@@ -1,0 +1,4 @@
+-- SPDX-License-Identifier: MIT OR Unlicense
+-- BC4/BC1 block quantization lemmas exported from `lemmas/`.
+
+pub mod BlockQuant

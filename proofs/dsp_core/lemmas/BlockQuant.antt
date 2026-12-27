@@ -1,0 +1,115 @@
+-- Cleanroom Regime A integer quantization, squared-error monotonicity, and
+-- non-overflowing wrapping-u32 reduction lemmas over ℕ/ℤ (0 axioms).
+-- Promoted from richgel999/bc7enc_rdo (`MIT OR Unlicense`).
+
+pub from Rattle.dsp_core.specs.BlockQuant use abs_diff_nat, list_sum_nat, sq_diff_nat, sum_upto
+
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Bool use ltb
+from native.List use get_or, length
+from std.List use List, [], foldl, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- Monotonicity of squaring & absolute difference over ℕ
+-- ============================================================================
+
+pub sq_mono_lt : (a b : ℕ) → a < b → a * a < b * b
+sq_mono_lt a b lt = grind only (lt)
+
+pub sq_mono_le : (a b : ℕ) → a ≤ b → a * a ≤ b * b
+sq_mono_le a b le = grind only (le)
+
+pub sq_lt_iff : (a b : ℕ) → ltb (a * a) (b * b) ≡ ltb a b
+sq_lt_iff a b =
+    let cases : (a < b) ⊎ (b ≤ a) = omega in
+    elim cases [
+      inl lt ↦ grind only (lt, sq_mono_lt a b lt)
+    | inr ge ↦ grind only (ge, sq_mono_le b a ge)
+    ]
+
+pub sq_min : (a b : ℕ) → min (a * a) (b * b) ≡ min a b * min a b
+sq_min a b =
+    let cases : (a < b) ⊎ (b ≤ a) = omega in
+    elim cases [
+      inl lt ↦ grind only (lt, sq_mono_lt a b lt)
+    | inr ge ↦ grind only (ge, sq_mono_le b a ge)
+    ]
+
+pub abs_diff_eq_sub_max_min : (a b : ℕ) → abs_diff_nat a b ≡ max a b - min a b
+abs_diff_eq_sub_max_min a b = grind
+
+pub abs_diff_eq_u8_wrap_sub : (a b : ℕ) → a < 256 → b < 256 → (max a b + 256 - min a b) % 256 ≡ abs_diff_nat a b
+abs_diff_eq_u8_wrap_sub a b ha hb = grind only (ha, hb)
+
+pub abs_diff_bound : (a b : ℕ) → a < 256 → b < 256 → abs_diff_nat a b < 256
+abs_diff_bound a b ha hb = grind only (ha, hb)
+
+pub sq_diff_u8_bound : (a b : ℕ) → a < 256 → b < 256 → sq_diff_nat a b ≤ 65025
+sq_diff_u8_bound a b ha hb =
+    let d : ℕ = abs_diff_nat a b in
+    let hd : d ≤ 255 = grind only (ha, hb) in
+    sq_mono_le d 255 hd
+
+pub sq_diff_eq_z_sq : (a b : ℕ) → pos (sq_diff_nat a b) ≡ (pos a -ℤ pos b) *ℤ (pos a -ℤ pos b)
+sq_diff_eq_z_sq a b =
+    let cases : (a < b) ⊎ (b ≤ a) = omega in
+    elim cases [
+      inl lt ↦ grind (lt, integers)
+    | inr ge ↦ grind (ge, integers)
+    ]
+
+-- ============================================================================
+-- Exact non-overflowing wrapping-u32 SIMD `reduce_sum` (`foldl`) equivalence
+-- ============================================================================
+
+pub foldl_u32_add_shift :
+    (xs : List ℕ) (acc : ℕ)
+    → acc + list_sum_nat xs < 2 ^ 32
+    → foldl (λ a b. (a + b) % 2 ^ 32) acc xs ≡ acc + list_sum_nat xs
+foldl_u32_add_shift [] acc bound = omega only (bound)
+foldl_u32_add_shift (x ∷ xs) acc bound =
+    let step : (acc + x) % 2 ^ 32 ≡ acc + x = grind only (bound) in
+    let ih = foldl_u32_add_shift xs (acc + x) (omega only (bound)) in
+    grind only (step, ih)
+
+pub foldl_u32_add_eq_sum :
+    (xs : List ℕ)
+    → list_sum_nat xs < 2 ^ 32
+    → foldl (λ a b. (a + b) % 2 ^ 32) 0 xs ≡ list_sum_nat xs
+foldl_u32_add_eq_sum xs bound =
+    foldl_u32_add_shift xs 0 (omega only (bound)) ∙ omega
+
+pub sum_upto_shift : (f : ℕ → ℕ) (n : ℕ) → sum_upto f (suc n) ≡ f 0 + sum_upto (λ i. f (suc i)) n
+sum_upto_shift _ zero = omega
+sum_upto_shift f (suc n) =
+    let ih = sum_upto_shift f n in
+    omega only (ih)
+
+pub list_sum_eq_upto :
+    (xs : List ℕ) (n : ℕ) (f : ℕ → ℕ)
+    → length xs ≡ n
+    → ((i : ℕ) → i < n → get_or xs i 0 ≡ f i)
+    → list_sum_nat xs ≡ sum_upto f n
+list_sum_eq_upto [] zero _ _ _ = refl
+list_sum_eq_upto [] (suc _) _ len _ = absurd (omega only (len))
+list_sum_eq_upto (_ ∷ _) zero _ len _ = absurd (omega only (len))
+list_sum_eq_upto (x ∷ xs) (suc n) f len eq =
+    let h0 : x ≡ f 0 = eq 0 omega in
+    let ih : list_sum_nat xs ≡ sum_upto (λ i. f (suc i)) n =
+        list_sum_eq_upto xs n (λ i. f (suc i)) (omega only (len)) (λ i lt. eq (suc i) (omega only (lt))) in
+    let sh = sum_upto_shift f n in
+    omega only (h0, ih, sh)
+
+pub sum_upto_bound :
+    (f : ℕ → ℕ) (n cap : ℕ)
+    → ((i : ℕ) → i < n → f i ≤ cap)
+    → sum_upto f n ≤ n * cap
+sum_upto_bound _ zero _ _ = omega
+sum_upto_bound f (suc n) cap hb =
+    let ih = sum_upto_bound f n cap (λ i lt. hb i (omega only (lt))) in
+    let hn = hb n omega in
+    omega only (ih, hn)
