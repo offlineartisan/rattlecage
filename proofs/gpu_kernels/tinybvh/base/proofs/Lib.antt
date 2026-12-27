@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lemmas.Canon use canon, canon_cond
+from native.List use elements
+
+-- All scalar reference and batch loop goals in `tinybvh_base` close automatically
+-- under `default_tactic` (0 axioms).
+-- Reusable Regime C geometric/SAH theorems (`aabb_half_area_q_nonneg`,
+-- `aabb_half_area_q_point_zero`, `aabb_max_encloses`, `aabb_half_area_fma_near`,
+-- `sah_plane_cost_*`) live in `Rattle.dsp_core.specs.Lemmas.GeometryBounds`.
+pub ruleset default_tactic = (with_elements, auto, canon, elements, canon_cond)

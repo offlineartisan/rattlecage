@@ -1,9 +1,11 @@
--- Cleanroom IEEE-754 robust min/max & 3D bounding-box/cross-product geometry specs.
--- Promoted from madmann91/bvh (`MIT`).
+-- Cleanroom IEEE-754 robust min/max & 3D bounding-box/cross-product/SAH geometry specs.
+-- Promoted from madmann91/bvh (`MIT`) and jbikker/tinybvh (`MIT`).
 
-from RattleIeee.Arithmetic use add, mul, sub
-from RattleIeee.Compare use lt
-from RattleIeee.Float use Float, binary32
+from Rattle.dsp_core.specs.Dot use dot3_fma64
+from Rattle.dsp_core.specs.Lanes use zero64
+from RattleIeee.Arithmetic use add, mul, mul_add, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary32, binary64, canonicalize
 from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
 from std.Bool use cond
 
@@ -13,6 +15,10 @@ robust_min_spec a b = cond (lt a b) a b
 
 abbrev pub robust_max_spec : Float → Float → Float
 robust_max_spec a b = cond (lt b a) a b
+
+-- Elementwise max for packed (negMin, bmax) AABB union: a < b ? b : a.
+abbrev pub aabb_max_spec : Float → Float → Float
+aabb_max_spec a b = cond (lt a b) b a
 
 -- 3D BBox half surface area `(dx + dy) * dz + dx * dy` (binary32 & exact ℚ)
 abbrev pub bbox_half_area32 : Float → Float → Float → Float → Float → Float → Float
@@ -28,6 +34,31 @@ bbox_half_area_q min_x min_y min_z max_x max_y max_z =
     let dy = max_y -ℚ min_y in
     let dz = max_z -ℚ min_z in
     (dx +ℚ dy) *ℚ dz +ℚ dx *ℚ dy
+
+-- Packed (negMin, bmax) 3D AABB half surface area (binary64 FMA & exact ℚ):
+--   ex = bmax_x + negMin_x, ey = bmax_y + negMin_y, ez = bmax_z + negMin_z
+--   area = fma(ex, ey, fma(ey, ez, ez * ex)) = dot3_fma64(ez, ey, ex, ex, ez, ey)
+abbrev pub aabb_half_area_f64 : Float → Float → Float → Float → Float → Float → Float
+aabb_half_area_f64 nx ny nz bx by bz =
+    let ex = add binary64 bx nx in
+    let ey = add binary64 by ny in
+    let ez = add binary64 bz nz in
+    dot3_fma64 ez ey ex ex ez ey
+
+abbrev pub aabb_half_area_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+aabb_half_area_q nx ny nz bx by bz =
+    let ex = bx +ℚ nx in
+    let ey = by +ℚ ny in
+    let ez = bz +ℚ nz in
+    (ex *ℚ ey +ℚ ey *ℚ ez) +ℚ ez *ℚ ex
+
+-- Empty-guarded FMA SAH split-plane cost (binary64):
+-- `far_val` when either side is empty (`nl <= 0` or `nr <= 0`), otherwise `fma(al, nl, ar * nr)`,
+-- canonicalized for IEEE-754 NaN payload independence.
+abbrev pub sah_plane_cost_f64 : Float → Float → Float → Float → Float → Float
+sah_plane_cost_f64 al ar nl nr far_val =
+    let raw = mul_add binary64 al nl (mul binary64 ar nr) in
+    canonicalize (cond (le nl zero64) far_val (cond (le nr zero64) far_val raw))
 
 -- Exact ℚ 3D cross product components
 abbrev pub cross_q_x : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ

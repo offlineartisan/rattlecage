@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.tinybvh_base.crate.given use
+    aabb_half_area_batch_base-given,
+    aabb_union_batch_base-given,
+    bvh_bin_assign_batch_base-given,
+    sah_plane_cost_batch_base-given
+from Rattle.tinybvh_base.specs use
+    aabb_half_area_f64, aabb_max_spec, bvh_bin_spec, clane_f64, lane_f64, sah_plane_cost_f64
+from native.List use get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub aabb_half_area_batch_base {𝓁} : aabb_half_area_batch_base-given {𝓁, _}
+aabb_half_area_batch_base = record {
+  ha_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          clane_f64 now.out.old k ≡ aabb_half_area_f64
+              (lane_f64 now.nx.now k) (lane_f64 now.ny.now k) (lane_f64 now.nz.now k)
+              (lane_f64 now.bx.now k) (lane_f64 now.by.now k) (lane_f64 now.bz.now k));
+  ha_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub sah_plane_cost_batch_base {𝓁} : sah_plane_cost_batch_base-given {𝓁, _}
+sah_plane_cost_batch_base = record {
+  sah_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          clane_f64 now.out.old k ≡ sah_plane_cost_f64
+              (lane_f64 now.al.now k) (lane_f64 now.ar.now k)
+              (lane_f64 now.nl.now k) (lane_f64 now.nr.now k)
+              now.far_val);
+  sah_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub aabb_union_batch_base {𝓁} : aabb_union_batch_base-given {𝓁, _}
+aabb_union_batch_base = record {
+  un_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          lane_f64 now.out.old k ≡ aabb_max_spec (lane_f64 now.a.now k) (lane_f64 now.b.now k));
+  un_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub bvh_bin_assign_batch_base {𝓁} : bvh_bin_assign_batch_base-given {𝓁, _}
+bvh_bin_assign_batch_base = record {
+  bin_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.bins_out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          get_or now.bins_out.old k 0 ≡ bvh_bin_spec
+              (lane_f64 now.nmin.now k) (lane_f64 now.bmax.now k) now.node_min2 now.rpd);
+  bin_base-measure = λ now. now.n - now.i;
+}

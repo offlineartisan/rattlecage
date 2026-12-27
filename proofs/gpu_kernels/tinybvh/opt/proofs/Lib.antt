@@ -1,0 +1,330 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lemmas.Canon use
+    add-canon-l, canon, canon_cond, fma-canon-a, fma-canon-b, fma-canon-c,
+    le_canon_l, le_canon_r, mul-canon-l, mul-canon-r, to_whole-canon
+from Rattle.dsp_core.specs.Lemmas.CellHash use add_clamped07_magic52_finite
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, finite_of_canon
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use get_elem_to_get_or
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
+    elem_lane_f64, simd_add64_cr, simd_floor64, simd_fma64, simd_le64, simd_lt64, simd_mul64,
+    simd_mul64_cr, simd_op64, simd_select64, simd_sub64_cr
+use Rattle.tinybvh_opt.crate.needs
+from Rattle.tinybvh_opt.specs use
+    bvh_bin_spec, clane_f64, lane_f64, magic52_64, zero64
+from RattleIeee.Arithmetic use add, mul, mul_add, sub, to_whole, toward_negative
+from RattleIeee.Compare use le, lt as flt
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use binary64, canonicalize
+from RattleIntegers.Integer use pos
+from native.List use elements, get_or, length, length-zip_with
+from std.Bool use cond, false
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, auto, canon, elements, canon_cond)
+
+-- ============================================================================
+-- 1. `aabb_half_area_f64x4` and `aabb_half_area_batch_opt`
+-- ============================================================================
+
+pub aabb_half_area_f64x4-returns {𝓁} : needs.aabb_half_area_f64x4-returns-goal {𝓁}
+aabb_half_area_f64x4-returns known l lt =
+    let hex = simd_op64 (add binary64) known.args.bx known.args.nx known.add-ex.result l known.add-ex.ensures.value omega omega in
+    let hey = simd_op64 (add binary64) known.args.by known.args.ny known.add-ey.result l known.add-ey.ensures.value omega omega in
+    let hez = simd_op64 (add binary64) known.args.bz known.args.nz known.add-ez.result l known.add-ez.ensures.value omega omega in
+    let hd = known.dot3_fma_f64x4.ensures.value l lt in
+    let ex = add binary64 (lane_f64 known.args.bx l) (lane_f64 known.args.nx l) in
+    let ey = add binary64 (lane_f64 known.args.by l) (lane_f64 known.args.ny l) in
+    let ez = add binary64 (lane_f64 known.args.bz l) (lane_f64 known.args.nz l) in
+    let lx = lane_f64 known.add-ex.result l in
+    let ly = lane_f64 known.add-ey.result l in
+    let lz = lane_f64 known.add-ez.result l in
+    hd
+    ∙ sym (fma-canon-a binary64 lx ly (mul_add binary64 ly lz (mul binary64 lz lx)))
+    ∙ ap (λ a. mul_add binary64 a ly (mul_add binary64 ly lz (mul binary64 lz lx))) hex
+    ∙ sym (fma-canon-b binary64 ex ly (mul_add binary64 ly lz (mul binary64 lz lx)))
+    ∙ ap (λ b. mul_add binary64 ex b (mul_add binary64 ly lz (mul binary64 lz lx))) hey
+    ∙ ap (λ c. mul_add binary64 ex ey c) (
+        sym (fma-canon-a binary64 ly lz (mul binary64 lz lx))
+        ∙ ap (λ a. mul_add binary64 a lz (mul binary64 lz lx)) hey
+        ∙ sym (fma-canon-b binary64 ey lz (mul binary64 lz lx))
+        ∙ ap (λ b. mul_add binary64 ey b (mul binary64 lz lx)) hez
+        ∙ ap (λ c. mul_add binary64 ey ez c) (
+            sym (mul-canon-l binary64 lz lx)
+            ∙ ap (λ a. mul binary64 a lx) hez
+            ∙ sym (mul-canon-r binary64 ez lx)
+            ∙ ap (λ b. mul binary64 ez b) hex
+        )
+    )
+
+pub aabb_half_area_batch_opt-ha_opt_main-preserved {𝓁} : needs.aabb_half_area_batch_opt-ha_opt_main-preserved-goal {𝓁}
+aabb_half_area_batch_opt-ha_opt_main-preserved known =
+    let i = known.ha_opt_main.i in
+    let prev = known.ha_opt_main.invariant.2 in
+    (omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦ ap canonicalize (known.store_f64x4.ensures.before k lt_i) ∙ prev k lt_i
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 4 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst = ap (λ idx. clane_f64 known.borrow-store_f64x4.new idx) (sym hk)
+                  ∙ ap canonicalize (known.store_f64x4.ensures.inside l hl) in
+              let hnx = known.load_f64x4.ensures.value l hl ∙ ap (lane_f64 known.args.nx.now) hk in
+              let hny = known.load_f64x4-2.ensures.value l hl ∙ ap (lane_f64 known.args.ny.now) hk in
+              let hnz = known.load_f64x4-3.ensures.value l hl ∙ ap (lane_f64 known.args.nz.now) hk in
+              let hbx = known.load_f64x4-4.ensures.value l hl ∙ ap (lane_f64 known.args.bx.now) hk in
+              let hby = known.load_f64x4-5.ensures.value l hl ∙ ap (lane_f64 known.args.by.now) hk in
+              let hbz = known.load_f64x4-6.ensures.value l hl ∙ ap (lane_f64 known.args.bz.now) hk in
+              hst ∙ grind_qf only (known.aabb_half_area_f64x4-res.ensures.value l hl, hnx, hny, hnz, hbx, hby, hbz)
+        ])
+
+-- ============================================================================
+-- 2. `sah_plane_cost_f64x4` and `sah_plane_cost_batch_opt`
+-- ============================================================================
+
+pub sah_plane_cost_f64x4-returns {𝓁} : needs.sah_plane_cost_f64x4-returns-goal {𝓁}
+sah_plane_cost_f64x4-returns known l lt =
+    let hz = known.requires.0 l lt in
+    let hf = known.requires.1 l lt in
+    let hpr = simd_mul64 known.args.ar known.args.nr known.mul-pr.result l known.mul-pr.ensures.value omega omega in
+    let hraw : clane_f64 known.mul_add-raw.result l ≡ mul_add binary64 (lane_f64 known.args.al l) (lane_f64 known.args.nl l) (mul binary64 (lane_f64 known.args.ar l) (lane_f64 known.args.nr l)) =
+        simd_fma64 known.args.al known.args.nl known.mul-pr.result known.mul_add-raw.result l known.mul_add-raw.ensures.value omega omega omega
+        ∙ sym (fma-canon-c binary64 (lane_f64 known.args.al l) (lane_f64 known.args.nl l) (lane_f64 known.mul-pr.result l))
+        ∙ ap (λ c. mul_add binary64 (lane_f64 known.args.al l) (lane_f64 known.args.nl l) c) hpr in
+    let hm1 = simd_le64 known.args.nr known.args.zero known.simd_le.result l known.simd_le.ensures.value omega omega
+        ∙ ap (le (lane_f64 known.args.nr l)) hz in
+    let hl1 = ap length known.simd_le.ensures.value ∙ length-zip_with le known.args.nr known.args.zero in
+    let hc1 = simd_select64 known.simd_le.result known.args.far_v known.mul_add-raw.result known.select-c1.result l known.select-c1.ensures.value (omega hl1) omega omega in
+    let hm2 = simd_le64 known.args.nl known.args.zero known.simd_le-2.result l known.simd_le-2.ensures.value omega omega
+        ∙ ap (le (lane_f64 known.args.nl l)) hz in
+    let hl2 = ap length known.simd_le-2.ensures.value ∙ length-zip_with le known.args.nl known.args.zero in
+    let hr = simd_select64 known.simd_le-2.result known.args.far_v known.select-c1.result known.select.result l known.select.ensures.value (omega hl2) omega omega in
+    let raw_spec = mul_add binary64 (lane_f64 known.args.al l) (lane_f64 known.args.nl l) (mul binary64 (lane_f64 known.args.ar l) (lane_f64 known.args.nr l)) in
+    let hc1_c : clane_f64 known.select-c1.result l ≡ canonicalize (cond (le (lane_f64 known.args.nr l) zero64) known.args.far_val raw_spec) =
+        ap canonicalize hc1
+        ∙ canon_cond (get_or (Rattle.core.specs.Numbers.Simd.bools known.simd_le.result) l false) (lane_f64 known.args.far_v l) (lane_f64 known.mul_add-raw.result l)
+        ∙ grind_qf only (hm1, hf, hraw, canon_cond (le (lane_f64 known.args.nr l) zero64) known.args.far_val raw_spec) in
+    ap canonicalize hr
+    ∙ canon_cond (get_or (Rattle.core.specs.Numbers.Simd.bools known.simd_le-2.result) l false) (lane_f64 known.args.far_v l) (lane_f64 known.select-c1.result l)
+    ∙ grind_qf only (hm2, hf, hc1_c, canon_cond (le (lane_f64 known.args.nl l) zero64) known.args.far_val (cond (le (lane_f64 known.args.nr l) zero64) known.args.far_val raw_spec))
+
+pub sah_plane_cost_batch_opt-sah_opt_main-preserved {𝓁} : needs.sah_plane_cost_batch_opt-sah_opt_main-preserved-goal {𝓁}
+sah_plane_cost_batch_opt-sah_opt_main-preserved known =
+    let i = known.sah_opt_main.i in
+    let prev = known.sah_opt_main.invariant.2 in
+    (omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦ ap canonicalize (known.store_f64x4.ensures.before k lt_i) ∙ prev k lt_i
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 4 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst = ap (λ idx. clane_f64 known.borrow-store_f64x4.new idx) (sym hk)
+                  ∙ ap canonicalize (known.store_f64x4.ensures.inside l hl) in
+              let hal = known.load_f64x4.ensures.value l hl ∙ ap (lane_f64 known.args.al.now) hk in
+              let har = known.load_f64x4-2.ensures.value l hl ∙ ap (lane_f64 known.args.ar.now) hk in
+              let hnl = known.load_f64x4-3.ensures.value l hl ∙ ap (lane_f64 known.args.nl.now) hk in
+              let hnr = known.load_f64x4-4.ensures.value l hl ∙ ap (lane_f64 known.args.nr.now) hk in
+              hst ∙ grind_qf only (known.sah_plane_cost_f64x4-res.ensures.value l hl, hal, har, hnl, hnr)
+        ])
+
+-- ============================================================================
+-- 3. `aabb_max_f64x4` and `aabb_union_batch_opt`
+-- ============================================================================
+
+pub aabb_max_f64x4-returns {𝓁} : needs.aabb_max_f64x4-returns-goal {𝓁}
+aabb_max_f64x4-returns known l lt =
+    let hm = simd_lt64 known.args.a known.args.b known.simd_lt.result l known.simd_lt.ensures.value omega omega in
+    let hl = ap length known.simd_lt.ensures.value ∙ length-zip_with flt known.args.a known.args.b in
+    let hr = simd_select64 known.simd_lt.result known.args.b known.args.a known.select.result l known.select.ensures.value (omega hl) omega omega in
+    hr ∙ ap (λ c. cond c (lane_f64 known.args.b l) (lane_f64 known.args.a l)) hm
+
+pub aabb_union_batch_opt-un_opt_main-preserved {𝓁} : needs.aabb_union_batch_opt-un_opt_main-preserved-goal {𝓁}
+aabb_union_batch_opt-un_opt_main-preserved known =
+    let i = known.un_opt_main.i in
+    let prev = known.un_opt_main.invariant.2 in
+    (omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦ known.store_f64x4.ensures.before k lt_i ∙ prev k lt_i
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 4 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst = ap (λ idx. lane_f64 known.borrow-store_f64x4.new idx) (sym hk)
+                  ∙ known.store_f64x4.ensures.inside l hl in
+              let ha = known.load_f64x4.ensures.value l hl ∙ ap (lane_f64 known.args.a.now) hk in
+              let hb = known.load_f64x4-2.ensures.value l hl ∙ ap (lane_f64 known.args.b.now) hk in
+              hst ∙ grind_qf only (known.aabb_max_f64x4-res.ensures.value l hl, ha, hb)
+        ])
+
+-- ============================================================================
+-- 4. `bvh_bin_assign_f64x4` and `bvh_bin_assign_batch_opt`
+-- ============================================================================
+
+pub bvh_bin_assign_f64x4-returns {𝓁} : needs.bvh_bin_assign_f64x4-returns-goal {𝓁}
+bvh_bin_assign_f64x4-returns known l lt =
+    let hmin2 = known.requires.0 l lt in
+    let hrpd = known.requires.1 l lt in
+    let hzero = known.requires.2 l lt in
+    let hseven = known.requires.3 l lt in
+    let hmagic = known.requires.4 l lt in
+    let c2_s = sub binary64 (lane_f64 known.args.bmax l) (lane_f64 known.args.nmin l) in
+    let diff_s = sub binary64 c2_s known.args.node_min2 in
+    let scaled_s = mul binary64 diff_s known.args.rpd in
+    let fl_s = to_whole toward_negative binary64 scaled_s in
+    let seven_s = of_int binary64 (pos 7) in
+    let a_s = cond (le zero64 fl_s) fl_s zero64 in
+    let b_s = cond (le a_s seven_s) a_s seven_s in
+    let sum_s = add binary64 b_s magic52_64 in
+    let hc2 = simd_op64 (sub binary64) known.args.bmax known.args.nmin known.sub-c2.result l known.sub-c2.ensures.value omega omega in
+    let hdiff : clane_f64 known.sub.result l ≡ diff_s =
+        simd_sub64_cr known.sub-c2.result known.args.v_min2 known.sub.result l known.sub.ensures.value omega omega
+        ∙ ap (λ a. sub binary64 a (lane_f64 known.args.v_min2 l)) hc2
+        ∙ ap (sub binary64 c2_s) hmin2 in
+    let hscaled : clane_f64 known.mul-scaled.result l ≡ scaled_s =
+        simd_mul64_cr known.sub.result known.args.v_rpd known.mul-scaled.result l known.mul-scaled.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a (lane_f64 known.args.v_rpd l)) hdiff
+        ∙ ap (mul binary64 diff_s) hrpd in
+    let hfl : clane_f64 known.floor-fl.result l ≡ fl_s =
+        simd_floor64 known.mul-scaled.result known.floor-fl.result l known.floor-fl.ensures.value omega
+        ∙ sym (to_whole-canon toward_negative binary64 (lane_f64 known.mul-scaled.result l))
+        ∙ ap (to_whole toward_negative binary64) hscaled in
+    let hm1 : get_or (Rattle.core.specs.Numbers.Simd.bools known.simd_le.result) l false ≡ le zero64 fl_s =
+        simd_le64 known.args.v_zero known.floor-fl.result known.simd_le.result l known.simd_le.ensures.value omega omega
+        ∙ sym (le_canon_r (lane_f64 known.args.v_zero l) (lane_f64 known.floor-fl.result l))
+        ∙ ap (λ z. le z (clane_f64 known.floor-fl.result l)) hzero
+        ∙ ap (le zero64) hfl in
+    let hl1 = ap length known.simd_le.ensures.value ∙ length-zip_with le known.args.v_zero known.floor-fl.result in
+    let ha_c : clane_f64 known.select-a.result l ≡ canonicalize a_s =
+        ap canonicalize (simd_select64 known.simd_le.result known.floor-fl.result known.args.v_zero known.select-a.result l known.select-a.ensures.value (omega hl1) omega omega)
+        ∙ canon_cond (get_or (Rattle.core.specs.Numbers.Simd.bools known.simd_le.result) l false) (lane_f64 known.floor-fl.result l) (lane_f64 known.args.v_zero l)
+        ∙ grind_qf only (hm1, hfl, hzero, canon_cond (le zero64 fl_s) fl_s zero64) in
+    let hm2 : get_or (Rattle.core.specs.Numbers.Simd.bools known.simd_le-2.result) l false ≡ le a_s seven_s =
+        simd_le64 known.select-a.result known.args.v_seven known.simd_le-2.result l known.simd_le-2.ensures.value omega omega
+        ∙ sym (le_canon_l (lane_f64 known.select-a.result l) (lane_f64 known.args.v_seven l))
+        ∙ ap (λ a. le a (lane_f64 known.args.v_seven l)) ha_c
+        ∙ le_canon_l a_s (lane_f64 known.args.v_seven l)
+        ∙ ap (le a_s) hseven in
+    let hl2 = ap length known.simd_le-2.ensures.value ∙ length-zip_with le known.select-a.result known.args.v_seven in
+    let hb_c : clane_f64 known.select-b.result l ≡ canonicalize b_s =
+        ap canonicalize (simd_select64 known.simd_le-2.result known.select-a.result known.args.v_seven known.select-b.result l known.select-b.ensures.value (omega hl2) omega omega)
+        ∙ canon_cond (get_or (Rattle.core.specs.Numbers.Simd.bools known.simd_le-2.result) l false) (lane_f64 known.select-a.result l) (lane_f64 known.args.v_seven l)
+        ∙ grind_qf only (hm2, ha_c, hseven, canon_cond (le a_s seven_s) a_s seven_s) in
+    let hsum_c : clane_f64 known.add-sum.result l ≡ sum_s =
+        simd_add64_cr known.select-b.result known.args.v_magic known.add-sum.result l known.add-sum.ensures.value omega omega
+        ∙ ap (λ b. add binary64 b (lane_f64 known.args.v_magic l)) hb_c
+        ∙ add-canon-l binary64 b_s (lane_f64 known.args.v_magic l)
+        ∙ ap (add binary64 b_s) hmagic in
+    let fsum_s = add_clamped07_magic52_finite fl_s in
+    let hsum_raw : lane_f64 known.add-sum.result l ≡ sum_s =
+        sym (finite_of_canon (lane_f64 known.add-sum.result l) (subst⁻¹ IsFinite hsum_c fsum_s)) ∙ hsum_c in
+    let c01 : (l ≡ 0) ⊎ ((l ≡ 1) ⊎ ((l ≡ 2) ⊎ (l ≡ 3))) = omega in
+    elim c01 [
+      | inl e0 ↦
+          let hv = elem_lane_f64 known.to_array-arr.result 0 l known.element-arr.value e0 known.element-arr.is
+              ∙ ap (λ xs. lane_f64 xs l) known.to_array-arr.ensures.value ∙ hsum_raw in
+          grind only (e0, hv, known.to_bits.ensures.value)
+      | inr r1 ↦ elim r1 [
+          | inl e1 ↦
+              let hv = elem_lane_f64 known.to_array-arr.result 1 l known.element-arr-2.value e1 known.element-arr-2.is
+                  ∙ ap (λ xs. lane_f64 xs l) known.to_array-arr.ensures.value ∙ hsum_raw in
+              grind only (e1, hv, known.to_bits-2.ensures.value)
+          | inr r2 ↦ elim r2 [
+              | inl e2 ↦
+                  let hv = elem_lane_f64 known.to_array-arr.result 2 l known.element-arr-3.value e2 known.element-arr-3.is
+                      ∙ ap (λ xs. lane_f64 xs l) known.to_array-arr.ensures.value ∙ hsum_raw in
+                  grind only (e2, hv, known.to_bits-3.ensures.value)
+              | inr e3 ↦
+                  let hv = elem_lane_f64 known.to_array-arr.result 3 l known.element-arr-4.value e3 known.element-arr-4.is
+                      ∙ ap (λ xs. lane_f64 xs l) known.to_array-arr.ensures.value ∙ hsum_raw in
+                  grind only (e3, hv, known.to_bits-4.ensures.value)
+          ]
+      ]
+    ]
+
+pub bvh_bin_assign_batch_opt-bin_opt_main-preserved {𝓁} : needs.bvh_bin_assign_batch_opt-bin_opt_main-preserved-goal {𝓁}
+bvh_bin_assign_batch_opt-bin_opt_main-preserved known =
+    let i = known.bin_opt_main.i in
+    let prev = known.bin_opt_main.invariant.2 in
+    (omega, known.store_u32x8.ensures.len ∙ known.bin_opt_main.invariant.1, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦ known.store_u32x8.ensures.before k lt_i ∙ prev k lt_i
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 8 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hst : get_or known.borrow-store_u32x8.new k 0 ≡ get_or known.from_array-v8.result l 0 =
+                  ap (λ idx. get_or known.borrow-store_u32x8.new idx 0) (sym hk)
+                  ∙ known.store_u32x8.ensures.inside l hl in
+              let hv8 : get_or known.from_array-v8.result l 0 ≡ get_or [
+                  known.element-out0.value, known.element-out0-2.value, known.element-out0-3.value, known.element-out0-4.value,
+                  known.element-out1.value, known.element-out1-2.value, known.element-out1-3.value, known.element-out1-4.value
+              ] l 0 = ap (λ xs. get_or xs l 0) known.from_array-v8.ensures.value in
+              let h00 = get_elem_to_get_or known.bvh_bin_assign_f64x4-out0.result 0 known.element-out0.value known.element-out0.is in
+              let h01 = get_elem_to_get_or known.bvh_bin_assign_f64x4-out0.result 1 known.element-out0-2.value known.element-out0-2.is in
+              let h02 = get_elem_to_get_or known.bvh_bin_assign_f64x4-out0.result 2 known.element-out0-3.value known.element-out0-3.is in
+              let h03 = get_elem_to_get_or known.bvh_bin_assign_f64x4-out0.result 3 known.element-out0-4.value known.element-out0-4.is in
+              let h10 = get_elem_to_get_or known.bvh_bin_assign_f64x4-out1.result 0 known.element-out1.value known.element-out1.is in
+              let h11 = get_elem_to_get_or known.bvh_bin_assign_f64x4-out1.result 1 known.element-out1-2.value known.element-out1-2.is in
+              let h12 = get_elem_to_get_or known.bvh_bin_assign_f64x4-out1.result 2 known.element-out1-3.value known.element-out1-3.is in
+              let h13 = get_elem_to_get_or known.bvh_bin_assign_f64x4-out1.result 3 known.element-out1-4.value known.element-out1-4.is in
+              let half : (l < 4) ⊎ (4 ≤ l) = omega in
+              elim half [
+                | inl lo ↦
+                    let hn = known.load_f64x4.ensures.value l lo ∙ ap (lane_f64 known.args.nmin.now) hk in
+                    let hb = known.load_f64x4-2.ensures.value l lo ∙ ap (lane_f64 known.args.bmax.now) hk in
+                    let hspec = known.bvh_bin_assign_f64x4-out0.ensures.value l lo
+                        ∙ ap (λ x. bvh_bin_spec x (lane_f64 known.load_f64x4-2.result l) known.args.node_min2 known.args.rpd) hn
+                        ∙ ap (λ y. bvh_bin_spec (lane_f64 known.args.nmin.now k) y known.args.node_min2 known.args.rpd) hb in
+                    let c01 : (l ≡ 0) ⊎ ((l ≡ 1) ⊎ ((l ≡ 2) ⊎ (l ≡ 3))) = omega in
+                    elim c01 [
+                      | inl e0 ↦ hst ∙ hv8 ∙ grind only (e0, h00) ∙ hspec
+                      | inr r1 ↦ elim r1 [
+                          | inl e1 ↦ hst ∙ hv8 ∙ grind only (e1, h01) ∙ hspec
+                          | inr r2 ↦ elim r2 [
+                              | inl e2 ↦ hst ∙ hv8 ∙ grind only (e2, h02) ∙ hspec
+                              | inr e3 ↦ hst ∙ hv8 ∙ grind only (e3, h03) ∙ hspec
+                          ]
+                      ]
+                    ]
+                | inr hi ↦
+                    let l2 = l - 4 in
+                    let hl2 : l2 < 4 = omega in
+                    let hk2 : (i + 4) + l2 ≡ k = omega only (ge_i, hi) in
+                    let hn = known.load_f64x4-3.ensures.value l2 hl2 ∙ ap (lane_f64 known.args.nmin.now) hk2 in
+                    let hb = known.load_f64x4-4.ensures.value l2 hl2 ∙ ap (lane_f64 known.args.bmax.now) hk2 in
+                    let hspec = known.bvh_bin_assign_f64x4-out1.ensures.value l2 hl2
+                        ∙ ap (λ x. bvh_bin_spec x (lane_f64 known.load_f64x4-4.result l2) known.args.node_min2 known.args.rpd) hn
+                        ∙ ap (λ y. bvh_bin_spec (lane_f64 known.args.nmin.now k) y known.args.node_min2 known.args.rpd) hb in
+                    let c45 : (l ≡ 4) ⊎ ((l ≡ 5) ⊎ ((l ≡ 6) ⊎ (l ≡ 7))) = omega in
+                    elim c45 [
+                      | inl e4 ↦
+                          let eq : 0 ≡ l2 = omega only e4 in
+                          hst ∙ hv8 ∙ grind only (e4, h10) ∙ ap (λ idx. get_or known.bvh_bin_assign_f64x4-out1.result idx 0) eq ∙ hspec
+                      | inr r5 ↦ elim r5 [
+                          | inl e5 ↦
+                              let eq : 1 ≡ l2 = omega only e5 in
+                              hst ∙ hv8 ∙ grind only (e5, h11) ∙ ap (λ idx. get_or known.bvh_bin_assign_f64x4-out1.result idx 0) eq ∙ hspec
+                          | inr r6 ↦ elim r6 [
+                              | inl e6 ↦
+                                  let eq : 2 ≡ l2 = omega only e6 in
+                                  hst ∙ hv8 ∙ grind only (e6, h12) ∙ ap (λ idx. get_or known.bvh_bin_assign_f64x4-out1.result idx 0) eq ∙ hspec
+                              | inr e7 ↦
+                                  let eq : 3 ≡ l2 = omega only e7 in
+                                  hst ∙ hv8 ∙ grind only (e7, h13) ∙ ap (λ idx. get_or known.bvh_bin_assign_f64x4-out1.result idx 0) eq ∙ hspec
+                          ]
+                      ]
+                    ]
+              ]
+        ])

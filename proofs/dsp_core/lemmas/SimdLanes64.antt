@@ -7,7 +7,7 @@ from Rattle.dsp_core.specs.Lemmas.Canon use
     add-canon-l, add-canon-r, div-canon-l, div-canon-r, mul-canon-l, mul-canon-r, sub-canon-l, sub-canon-r
 from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64
 from Rattle.dsp_core.specs.Lemmas.SimdLanes use get_or-map-lt
-from RattleIeee.Arithmetic use add, div, mul, mul_add, sqrt, sub
+from RattleIeee.Arithmetic use Rounding, add, div, mul, mul_add, sqrt, sub, to_whole, toward_negative
 from RattleIeee.Compare use le, lt
 from RattleIeee.Convert use rounded
 from RattleIeee.Float use Float, Format, binary64, canonical_nan, canonicalize, neg, with_sign
@@ -38,6 +38,23 @@ simd_sqrt64 a r l eq ia =
     sym (get_or-map r canonical_nan l canonicalize)
     ∙ ap (λ xs. get_or xs l canonical_nan) eq
     ∙ get_or-map-lt (sqrt binary64) a l canonical_nan canonical_nan ia
+
+pub simd_to_whole64 :
+    (mode : Rounding) (a r : List Float) (l : ℕ)
+    → map canonicalize r ≡ map (to_whole mode binary64) a
+    → l < length a
+    → clane_f64 r l ≡ to_whole mode binary64 (lane_f64 a l)
+simd_to_whole64 mode a r l eq ia =
+    sym (get_or-map r canonical_nan l canonicalize)
+    ∙ ap (λ xs. get_or xs l canonical_nan) eq
+    ∙ get_or-map-lt (to_whole mode binary64) a l canonical_nan canonical_nan ia
+
+pub simd_floor64 :
+    (a r : List Float) (l : ℕ)
+    → map canonicalize r ≡ map (to_whole toward_negative binary64) a
+    → l < length a
+    → clane_f64 r l ≡ to_whole toward_negative binary64 (lane_f64 a l)
+simd_floor64 a r l eq ia = simd_to_whole64 toward_negative a r l eq ia
 
 pub simd_mul64 :
     (a b r : List Float) (l : ℕ)

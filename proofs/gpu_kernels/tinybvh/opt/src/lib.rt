@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved AVX2 `f64x4` SIMD kernels (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`)
+//! matching `tinybvh_base` bit-for-bit (0 ULP, Regime B):
+//! - `aabb_half_area_batch_opt`: 4-wide `f64x4` FMA half surface area (reuses `dsp_core::dot3_fma_f64x4`)
+//! - `sah_plane_cost_batch_opt`: 4-wide `f64x4` FMA SAH plane cost with empty-side guard
+//! - `aabb_union_batch_opt`: 4-wide `f64x4` packed `(negMin, bmax)` AABB union
+//! - `bvh_bin_assign_batch_opt`: 4-wide `f64x4` clamped 8-bin centroid projection (`axis_bin`)
+
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use dsp_core::{dot3_fma_f64x4, load_f64x4, store_f64x4, store_u32x8};
+use tinybvh_base::{
+    aabb_half_area_scalar, aabb_max_scalar, bvh_bin_assign_scalar, sah_plane_cost_scalar,
+};
+
+ghost { from native.List use get_or };
+
+// ============================================================================
+// 1. 4-wide AVX2 FMA AABB half surface area (reuses dsp_core::dot3_fma_f64x4)
+// ============================================================================
+
+#[inline(always)]
+fn aabb_half_area_f64x4(
+    nx: f64x4, ny: f64x4, nz: f64x4,
+    bx: f64x4, by: f64x4, bz: f64x4,
+) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l ≡ specs.aabb_half_area_f64
+                (specs.lane_f64 nx l) (specs.lane_f64 ny l) (specs.lane_f64 nz l)
+                (specs.lane_f64 bx l) (specs.lane_f64 by l) (specs.lane_f64 bz l)
+    }
+{
+    let ex = bx + nx;
+    let ey = by + ny;
+    let ez = bz + nz;
+    dot3_fma_f64x4(ez, ey, ex, ex, ez, ey)
+}
+
+#[inline(never)]
+pub fn aabb_half_area_batch_opt(
+    nx: &[f64], ny: &[f64], nz: &[f64],
+    bx: &[f64], by: &[f64], bz: &[f64],
+    out: &mut [f64],
+)
+    requires {
+        (length ny.now ≡ length nx.now)
+        × (length nz.now ≡ length nx.now)
+        × (length bx.now ≡ length nx.now)
+        × (length by.now ≡ length nx.now)
+        × (length bz.now ≡ length nx.now)
+        × (length out.old ≡ length nx.now)
+    }
+    ensures len { length out.new ≡ length nx.now }
+    ensures elems {
+        (k : ℕ) → k < length nx.now →
+            specs.clane_f64 out.new k ≡ specs.aabb_half_area_f64
+                (specs.lane_f64 nx.now k) (specs.lane_f64 ny.now k) (specs.lane_f64 nz.now k)
+                (specs.lane_f64 bx.now k) (specs.lane_f64 by.now k) (specs.lane_f64 bz.now k)
+    }
+{
+    let n = nx.len();
+    let mut i: usize = 0;
+    'ha_opt_main: while i + 4 <= n {
+        let res = aabb_half_area_f64x4(
+            load_f64x4(nx, i), load_f64x4(ny, i), load_f64x4(nz, i),
+            load_f64x4(bx, i), load_f64x4(by, i), load_f64x4(bz, i),
+        );
+        store_f64x4(out, i, res);
+        i += 4;
+    }
+    'ha_opt_tail: while i < n {
+        out[i] = aabb_half_area_scalar(nx[i], ny[i], nz[i], bx[i], by[i], bz[i]);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 2. 4-wide AVX2 FMA SAH split-plane cost evaluator
+// ============================================================================
+
+#[inline(always)]
+fn sah_plane_cost_f64x4(
+    al: f64x4, ar: f64x4, nl: f64x4, nr: f64x4,
+    zero: f64x4, far_v: f64x4,
+    far_val: f64,
+) -> f64x4
+    requires {
+        ((l : ℕ) → l < 4 → specs.lane_f64 zero l ≡ specs.zero64)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 far_v l ≡ far_val)
+    }
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l ≡ specs.sah_plane_cost_f64
+                (specs.lane_f64 al l) (specs.lane_f64 ar l)
+                (specs.lane_f64 nl l) (specs.lane_f64 nr l)
+                far_val
+    }
+{
+    let pr = ar * nr;
+    let raw = al.mul_add(nl, pr);
+    let c1 = nr.simd_le(zero).select(far_v, raw);
+    nl.simd_le(zero).select(far_v, c1)
+}
+
+#[inline(never)]
+pub fn sah_plane_cost_batch_opt(
+    al: &[f64], ar: &[f64], nl: &[f64], nr: &[f64],
+    far_val: f64,
+    out: &mut [f64],
+)
+    requires {
+        (length ar.now ≡ length al.now)
+        × (length nl.now ≡ length al.now)
+        × (length nr.now ≡ length al.now)
+        × (length out.old ≡ length al.now)
+    }
+    ensures len { length out.new ≡ length al.now }
+    ensures elems {
+        (k : ℕ) → k < length al.now →
+            specs.clane_f64 out.new k ≡ specs.sah_plane_cost_f64
+                (specs.lane_f64 al.now k) (specs.lane_f64 ar.now k)
+                (specs.lane_f64 nl.now k) (specs.lane_f64 nr.now k)
+                far_val
+    }
+{
+    let n = al.len();
+    let zero = f64x4::splat(0.0_f64);
+    let far_v = f64x4::splat(far_val);
+    let mut i: usize = 0;
+    'sah_opt_main: while i + 4 <= n {
+        let res = sah_plane_cost_f64x4(
+            load_f64x4(al, i), load_f64x4(ar, i),
+            load_f64x4(nl, i), load_f64x4(nr, i),
+            zero, far_v, far_val,
+        );
+        store_f64x4(out, i, res);
+        i += 4;
+    }
+    'sah_opt_tail: while i < n {
+        out[i] = sah_plane_cost_scalar(al[i], ar[i], nl[i], nr[i], far_val);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 3. 4-wide AVX2 packed (negMin, bmax) AABB union
+// ============================================================================
+
+#[inline(always)]
+fn aabb_max_f64x4(a: f64x4, b: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.lane_f64 result l ≡ specs.aabb_max_spec (specs.lane_f64 a l) (specs.lane_f64 b l)
+    }
+{
+    a.simd_lt(b).select(b, a)
+}
+
+#[inline(never)]
+pub fn aabb_union_batch_opt(a: &[f64], b: &[f64], out: &mut [f64])
+    requires { (length b.now ≡ length a.now) × (length out.old ≡ length a.now) }
+    ensures len { length out.new ≡ length a.now }
+    ensures elems {
+        (k : ℕ) → k < length a.now →
+            specs.lane_f64 out.new k ≡ specs.aabb_max_spec (specs.lane_f64 a.now k) (specs.lane_f64 b.now k)
+    }
+{
+    let n = a.len();
+    let mut i: usize = 0;
+    'un_opt_main: while i + 4 <= n {
+        let res = aabb_max_f64x4(load_f64x4(a, i), load_f64x4(b, i));
+        store_f64x4(out, i, res);
+        i += 4;
+    }
+    'un_opt_tail: while i < n {
+        out[i] = aabb_max_scalar(a[i], b[i]);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 4. 4-wide AVX2 clamped 8-bin centroid projection (bit-exact to dsp_core::axis_bin)
+// ============================================================================
+
+#[inline(always)]
+fn bvh_bin_assign_f64x4(
+    nmin: f64x4, bmax: f64x4,
+    v_min2: f64x4, v_rpd: f64x4,
+    v_zero: f64x4, v_seven: f64x4, v_magic: f64x4,
+    node_min2: f64, rpd: f64,
+) -> [u32; 4]
+    requires {
+        ((l : ℕ) → l < 4 → specs.lane_f64 v_min2 l ≡ node_min2)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_rpd l ≡ rpd)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_zero l ≡ specs.zero64)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_seven l ≡ specs.seven64)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_magic l ≡ specs.magic52_64)
+    }
+    ensures {
+        (l : ℕ) → l < 4 →
+            get_or result l 0 ≡ specs.bvh_bin_spec (specs.lane_f64 nmin l) (specs.lane_f64 bmax l) node_min2 rpd
+    }
+{
+    let c2 = bmax - nmin;
+    let scaled = (c2 - v_min2) * v_rpd;
+    let fl = scaled.floor();
+    let a = v_zero.simd_le(fl).select(fl, v_zero);
+    let b = a.simd_le(v_seven).select(a, v_seven);
+    let sum = b + v_magic;
+    let arr = sum.to_array();
+    [
+        (arr[0].to_bits() & 0xffff_ffff_u64) as u32,
+        (arr[1].to_bits() & 0xffff_ffff_u64) as u32,
+        (arr[2].to_bits() & 0xffff_ffff_u64) as u32,
+        (arr[3].to_bits() & 0xffff_ffff_u64) as u32,
+    ]
+}
+
+#[inline(never)]
+pub fn bvh_bin_assign_batch_opt(
+    nmin: &[f64], bmax: &[f64],
+    node_min2: f64, rpd: f64,
+    bins_out: &mut [u32],
+)
+    requires { (length bmax.now ≡ length nmin.now) × (length bins_out.old ≡ length nmin.now) }
+    ensures len { length bins_out.new ≡ length nmin.now }
+    ensures elems {
+        (k : ℕ) → k < length nmin.now →
+            get_or bins_out.new k 0 ≡ specs.bvh_bin_spec
+                (specs.lane_f64 nmin.now k) (specs.lane_f64 bmax.now k) node_min2 rpd
+    }
+{
+    let n = nmin.len();
+    let v_min2 = f64x4::splat(node_min2);
+    let v_rpd = f64x4::splat(rpd);
+    let v_zero = f64x4::splat(0.0_f64);
+    let v_seven = f64x4::splat(7.0_f64);
+    let v_magic = f64x4::splat(4503599627370496.0_f64);
+    let mut i: usize = 0;
+    'bin_opt_main: while i + 8 <= n {
+        let out0 = bvh_bin_assign_f64x4(
+            load_f64x4(nmin, i), load_f64x4(bmax, i),
+            v_min2, v_rpd, v_zero, v_seven, v_magic,
+            node_min2, rpd,
+        );
+        let out1 = bvh_bin_assign_f64x4(
+            load_f64x4(nmin, i + 4), load_f64x4(bmax, i + 4),
+            v_min2, v_rpd, v_zero, v_seven, v_magic,
+            node_min2, rpd,
+        );
+        let v8 = u32x8::from_array([
+            out0[0], out0[1], out0[2], out0[3],
+            out1[0], out1[1], out1[2], out1[3],
+        ]);
+        store_u32x8(bins_out, i, v8);
+        i += 8;
+    }
+    'bin_opt_tail: while i < n {
+        bins_out[i] = bvh_bin_assign_scalar(nmin[i], bmax[i], node_min2, rpd);
+        i += 1;
+    }
+}
+
+#[test]
+fn test_tinybvh_opt_matches_base() {
+    let nx = [-1.0_f64, 0.0, -2.0, -0.5, -1.0, -3.0, -0.25, -4.0, -1.5];
+    let ny = [-2.0_f64, 0.0, -2.0, -0.5, -1.0, -1.0, -0.75, -2.0, -0.5];
+    let nz = [-3.0_f64, 0.0, -2.0, -0.5, -1.0, -2.0, -1.25, -1.0, -2.5];
+    let bx = [4.0_f64, 1.0, 2.0, 1.5, 1.0, 5.0, 1.75, 4.0, 3.5];
+    let by = [6.0_f64, 1.0, 2.0, 1.5, 1.0, 3.0, 2.25, 6.0, 2.5];
+    let bz = [8.0_f64, 1.0, 2.0, 1.5, 1.0, 4.0, 2.75, 3.0, 1.5];
+
+    let mut ha_b = [0.0_f64; 9];
+    let mut ha_o = [0.0_f64; 9];
+    tinybvh_base::aabb_half_area_batch_base(&nx, &ny, &nz, &bx, &by, &bz, &mut ha_b);
+    aabb_half_area_batch_opt(&nx, &ny, &nz, &bx, &by, &bz, &mut ha_o);
+    assert_eq!(ha_o[0], 47.0_f64);
+    assert_eq!(ha_o[1], 3.0_f64);
+
+    let nl = [0.0_f64, 3.0, 2.0, 4.0, 1.0, 0.0, 7.0, 5.0, 2.0];
+    let nr = [5.0_f64, 0.0, 3.0, 1.0, 2.0, 0.0, 1.0, 3.0, 0.0];
+    let mut sc_b = [0.0_f64; 9];
+    let mut sc_o = [0.0_f64; 9];
+    tinybvh_base::sah_plane_cost_batch_base(&ha_b, &ha_o, &nl, &nr, 1e300_f64, &mut sc_b);
+    sah_plane_cost_batch_opt(&ha_b, &ha_o, &nl, &nr, 1e300_f64, &mut sc_o);
+    assert_eq!(sc_o[0], 1e300_f64);
+    assert_eq!(sc_o[1], 1e300_f64);
+
+    let mut un_b = [0.0_f64; 9];
+    let mut un_o = [0.0_f64; 9];
+    tinybvh_base::aabb_union_batch_base(&nx, &bx, &mut un_b);
+    aabb_union_batch_opt(&nx, &bx, &mut un_o);
+    assert_eq!(un_o[0], 4.0_f64);
+    assert_eq!(un_o[8], 3.5_f64);
+
+    let mut bn_b = [0u32; 9];
+    let mut bn_o = [0u32; 9];
+    tinybvh_base::bvh_bin_assign_batch_base(&nx, &bx, -2.0_f64, 0.7_f64, &mut bn_b);
+    bvh_bin_assign_batch_opt(&nx, &bx, -2.0_f64, 0.7_f64, &mut bn_o);
+    assert_eq!(bn_b[0], bn_o[0]);
+    assert_eq!(bn_b[8], bn_o[8]);
+}

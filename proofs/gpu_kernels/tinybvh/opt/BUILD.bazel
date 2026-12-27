@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "tinybvh_opt",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//dsp_core",
+        "//gpu_kernels/tinybvh/base:tinybvh_base",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "tinybvh_opt_test",
+    size = "small",
+    crate = ":tinybvh_opt",
+    proved = True,
+)

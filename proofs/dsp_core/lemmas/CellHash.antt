@@ -1,0 +1,110 @@
+-- Cleanroom 0-axiom IEEE-754 binary64 finite-canonicalization lemmas for clamped
+-- 8-bin magic-2^52 floor-to-u32 centroid projection (companion to `dsp_core.specs.CellHash`
+-- and `dsp_core::clamp_axis_u32`).
+-- Promoted from jbikker/tinybvh (`MIT`).
+
+pub from Rattle.dsp_core.specs.CellHash use axis_bin, magic52_64, seven64
+
+from Rattle.dsp_core.specs.Lanes use zero64
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use
+    IsFinite, add_rounds, le_true, real, rounding_error
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
+    atom, follows as rfollows, linear, of_≡, ◌&◌ as ◌&r◌, ◌≤±◌
+from RattleFloats.Value use val
+from RattleIeee.Arithmetic use add
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, binary64
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, whole, 𝟘
+from reals.Rational.Rat use 𝟘 as 𝟘ℚ, ◌//◌
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+pub real_zero64 : real zero64 ≡ 𝟘
+unfolding ◌//◌ val
+real_zero64 =
+    let hv : val zero64 ≡ 𝟘ℚ = grind in
+    ap rat hv
+
+pub real_seven64 : real seven64 ≡ whole 7
+unfolding ◌//◌ val
+real_seven64 =
+    let hv : val seven64 ≡ (7 // 1) = grind in
+    ap rat hv
+
+pub real_magic52_64 : real magic52_64 ≡ whole 4503599627370496
+unfolding ◌//◌ val
+real_magic52_64 =
+    let hv : val magic52_64 ≡ (4503599627370496 // 1) = grind in
+    ap rat hv
+
+-- Any float clamped to [0, 7] via `cond (le zero64 x) ...` then `cond (le a 7.0) ...`
+-- is finite and bounded in magnitude by 7.
+pub clamped07_finite_bound :
+    (fl : Float)
+    → let a = cond (le zero64 fl) fl zero64 in
+      let b = cond (le a seven64) a seven64 in
+      IsFinite b × (real b ≤± whole 7)
+clamped07_finite_bound fl = go_lo (le zero64 fl) refl
+  where
+    f0 : IsFinite zero64
+    f0 = grind
+
+    f7 : IsFinite seven64
+    f7 = grind
+
+    r0 : real zero64 ≤± whole 7
+    r0 = unfold rfollows in linear (of_≡ real_zero64) (reify atom)
+
+    r7 : real seven64 ≤± whole 7
+    r7 = unfold rfollows in linear (of_≡ real_seven64) (reify atom)
+
+    go_hi :
+        (h_pos : le zero64 fl ≡ true)
+        → (ea : cond (le zero64 fl) fl zero64 ≡ fl)
+        → (c : Bool) → le fl seven64 ≡ c
+        → let a = cond (le zero64 fl) fl zero64 in
+          let b = cond (le a seven64) a seven64 in
+          IsFinite b × (real b ≤± whole 7)
+    go_hi _ ea false h_gt =
+        let eb : cond (le (cond (le zero64 fl) fl zero64) seven64) (cond (le zero64 fl) fl zero64) seven64 ≡ seven64 =
+            ap (λ a. cond (le a seven64) a seven64) ea ∙ ap (λ c. cond c fl seven64) h_gt in
+        (subst⁻¹ IsFinite eb f7, subst⁻¹ (λ x. real x ≤± whole 7) eb r7)
+    go_hi h_pos ea true h_le7 =
+        let eb : cond (le (cond (le zero64 fl) fl zero64) seven64) (cond (le zero64 fl) fl zero64) seven64 ≡ fl =
+            ap (λ a. cond (le a seven64) a seven64) ea ∙ ap (λ c. cond c fl seven64) h_le7 in
+        let ffl : IsFinite fl = grind only (h_pos, h_le7) in
+        let lo = le_true zero64 fl f0 ffl h_pos in
+        let hi = le_true fl seven64 ffl f7 h_le7 in
+        let rb : real fl ≤± whole 7 =
+            unfold rfollows in linear (lo &r hi &r of_≡ real_zero64 &r of_≡ real_seven64) (reify atom) in
+        (subst⁻¹ IsFinite eb ffl, subst⁻¹ (λ x. real x ≤± whole 7) eb rb)
+
+    go_lo :
+        (c : Bool) → le zero64 fl ≡ c
+        → let a = cond (le zero64 fl) fl zero64 in
+          let b = cond (le a seven64) a seven64 in
+          IsFinite b × (real b ≤± whole 7)
+    go_lo false h_neg =
+        let ea : cond (le zero64 fl) fl zero64 ≡ zero64 = ap (λ c. cond c fl zero64) h_neg in
+        let eb : cond (le (cond (le zero64 fl) fl zero64) seven64) (cond (le zero64 fl) fl zero64) seven64 ≡ zero64 =
+            ap (λ a. cond (le a seven64) a seven64) ea ∙ grind in
+        (subst⁻¹ IsFinite eb f0, subst⁻¹ (λ x. real x ≤± whole 7) eb r0)
+    go_lo true h_pos =
+        let ea : cond (le zero64 fl) fl zero64 ≡ fl = ap (λ c. cond c fl zero64) h_pos in
+        go_hi h_pos ea (le fl seven64) refl
+
+-- Adding `magic52_64` (= 2^52) to any float clamped to [0, 7] is guaranteed finite,
+-- so `canonicalize` is the identity on the sum (via `ErrorFloats.finite_of_canon`).
+pub add_clamped07_magic52_finite :
+    (fl : Float)
+    → let a = cond (le zero64 fl) fl zero64 in
+      let b = cond (le a seven64) a seven64 in
+      IsFinite (add binary64 b magic52_64)
+add_clamped07_magic52_finite fl =
+    let (fb, rb) = clamped07_finite_bound fl in
+    let fm : IsFinite magic52_64 = grind in
+    let step = add_rounds binary64 _ magic52_64 fb fm in
+    let (fsum, _) = rounding_error step (whole 4503599627370503)
+        (unfold rfollows in linear (rb &r of_≡ real_magic52_64) (reify atom)) in
+    fsum

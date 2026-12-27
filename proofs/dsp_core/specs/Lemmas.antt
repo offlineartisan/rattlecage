@@ -39,3 +39,4 @@ pub mod ExactSmallDiv
 pub mod BitPackAlgebra
 pub mod Fixed24
 pub mod WignerSh
+pub mod CellHash

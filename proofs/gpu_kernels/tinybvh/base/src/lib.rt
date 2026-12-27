@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved scalar reference kernels (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`)
+//! for `jbikker/tinybvh` double-precision BVH construction:
+//! - `aabb_half_area_batch_base`: packed `(negMin, bmax)` AABB half surface area (Regime B + C)
+//! - `sah_plane_cost_batch_base`: SAH split-plane cost evaluation with empty-side guard (Regime B + C)
+//! - `aabb_union_batch_base`: packed `(negMin, bmax)` AABB union (Regime B + C)
+//! - `bvh_bin_assign_batch_base`: clamped 8-bin centroid-to-bin assignment (Regime A/B)
+
+use dsp_core::{add64, clamp_axis_u32, dot3_fma64, mul64, sub64};
+
+ghost { from native.List use get_or };
+
+// ============================================================================
+// 1. Packed (negMin, bmax) AABB half surface area (Regime B)
+// ============================================================================
+
+#[inline(always)]
+pub fn aabb_half_area_scalar(
+    nx: f64, ny: f64, nz: f64,
+    bx: f64, by: f64, bz: f64,
+) -> f64
+    ensures { specs.canonicalize result ≡ specs.aabb_half_area_f64 nx ny nz bx by bz }
+{
+    let ex = add64(bx, nx);
+    let ey = add64(by, ny);
+    let ez = add64(bz, nz);
+    dot3_fma64(ez, ey, ex, ex, ez, ey)
+}
+
+#[inline(never)]
+pub fn aabb_half_area_batch_base(
+    nx: &[f64], ny: &[f64], nz: &[f64],
+    bx: &[f64], by: &[f64], bz: &[f64],
+    out: &mut [f64],
+)
+    requires {
+        (length ny.now ≡ length nx.now)
+        × (length nz.now ≡ length nx.now)
+        × (length bx.now ≡ length nx.now)
+        × (length by.now ≡ length nx.now)
+        × (length bz.now ≡ length nx.now)
+        × (length out.old ≡ length nx.now)
+    }
+    ensures len { length out.new ≡ length nx.now }
+    ensures elems {
+        (k : ℕ) → k < length nx.now →
+            specs.clane_f64 out.new k ≡ specs.aabb_half_area_f64
+                (specs.lane_f64 nx.now k) (specs.lane_f64 ny.now k) (specs.lane_f64 nz.now k)
+                (specs.lane_f64 bx.now k) (specs.lane_f64 by.now k) (specs.lane_f64 bz.now k)
+    }
+{
+    let n = nx.len();
+    let mut i: usize = 0;
+    'ha_base: while i < n {
+        out[i] = aabb_half_area_scalar(nx[i], ny[i], nz[i], bx[i], by[i], bz[i]);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 2. SAH split-plane cost with empty-side guard (Regime B)
+// ============================================================================
+
+#[inline(always)]
+pub fn sah_plane_cost_scalar(al: f64, ar: f64, nl: f64, nr: f64, far_val: f64) -> f64
+    ensures { specs.canonicalize result ≡ specs.sah_plane_cost_f64 al ar nl nr far_val }
+{
+    let pr = mul64(ar, nr);
+    let raw = al.mul_add(nl, pr);
+    let c1 = if nr <= 0.0_f64 { far_val } else { raw };
+    if nl <= 0.0_f64 { far_val } else { c1 }
+}
+
+#[inline(never)]
+pub fn sah_plane_cost_batch_base(
+    al: &[f64], ar: &[f64], nl: &[f64], nr: &[f64],
+    far_val: f64,
+    out: &mut [f64],
+)
+    requires {
+        (length ar.now ≡ length al.now)
+        × (length nl.now ≡ length al.now)
+        × (length nr.now ≡ length al.now)
+        × (length out.old ≡ length al.now)
+    }
+    ensures len { length out.new ≡ length al.now }
+    ensures elems {
+        (k : ℕ) → k < length al.now →
+            specs.clane_f64 out.new k ≡ specs.sah_plane_cost_f64
+                (specs.lane_f64 al.now k) (specs.lane_f64 ar.now k)
+                (specs.lane_f64 nl.now k) (specs.lane_f64 nr.now k)
+                far_val
+    }
+{
+    let n = al.len();
+    let mut i: usize = 0;
+    'sah_base: while i < n {
+        out[i] = sah_plane_cost_scalar(al[i], ar[i], nl[i], nr[i], far_val);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 3. Packed (negMin, bmax) AABB union (Regime B)
+// ============================================================================
+
+#[inline(always)]
+pub fn aabb_max_scalar(a: f64, b: f64) -> f64
+    ensures { result ≡ specs.aabb_max_spec a b }
+{
+    if a < b { b } else { a }
+}
+
+#[inline(never)]
+pub fn aabb_union_batch_base(a: &[f64], b: &[f64], out: &mut [f64])
+    requires { (length b.now ≡ length a.now) × (length out.old ≡ length a.now) }
+    ensures len { length out.new ≡ length a.now }
+    ensures elems {
+        (k : ℕ) → k < length a.now →
+            specs.lane_f64 out.new k ≡ specs.aabb_max_spec (specs.lane_f64 a.now k) (specs.lane_f64 b.now k)
+    }
+{
+    let n = a.len();
+    let mut i: usize = 0;
+    'un_base: while i < n {
+        out[i] = aabb_max_scalar(a[i], b[i]);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 4. Clamped 8-bin centroid projection (Regime A/B, reuses dsp_core::clamp_axis_u32)
+// ============================================================================
+
+#[inline(always)]
+pub fn bvh_bin_assign_scalar(nmin: f64, bmax: f64, node_min2: f64, rpd: f64) -> u32
+    ensures { result ≡ specs.bvh_bin_spec nmin bmax node_min2 rpd }
+{
+    let c2 = sub64(bmax, nmin);
+    clamp_axis_u32(c2, node_min2, rpd, 8u32)
+}
+
+#[inline(never)]
+pub fn bvh_bin_assign_batch_base(
+    nmin: &[f64], bmax: &[f64],
+    node_min2: f64, rpd: f64,
+    bins_out: &mut [u32],
+)
+    requires { (length bmax.now ≡ length nmin.now) × (length bins_out.old ≡ length nmin.now) }
+    ensures len { length bins_out.new ≡ length nmin.now }
+    ensures elems {
+        (k : ℕ) → k < length nmin.now →
+            get_or bins_out.new k 0 ≡ specs.bvh_bin_spec
+                (specs.lane_f64 nmin.now k) (specs.lane_f64 bmax.now k) node_min2 rpd
+    }
+{
+    let n = nmin.len();
+    let mut i: usize = 0;
+    'bin_base: while i < n {
+        bins_out[i] = bvh_bin_assign_scalar(nmin[i], bmax[i], node_min2, rpd);
+        i += 1;
+    }
+}
+
+#[test]
+fn test_tinybvh_base_smoke() {
+    // Box [1, 2, 3]..[4, 6, 8] => negMin = [-1, -2, -3], extents = (3, 4, 5), halfArea = 12 + 20 + 15 = 47
+    let nx = [-1.0_f64, 0.0, -2.0, -0.5, -1.0];
+    let ny = [-2.0_f64, 0.0, -2.0, -0.5, -1.0];
+    let nz = [-3.0_f64, 0.0, -2.0, -0.5, -1.0];
+    let bx = [4.0_f64, 1.0, 2.0, 1.5, 1.0];
+    let by = [6.0_f64, 1.0, 2.0, 1.5, 1.0];
+    let bz = [8.0_f64, 1.0, 2.0, 1.5, 1.0];
+    let mut ha = [0.0_f64; 5];
+    aabb_half_area_batch_base(&nx, &ny, &nz, &bx, &by, &bz, &mut ha);
+    assert_eq!(ha[0], 47.0_f64);
+    assert_eq!(ha[1], 3.0_f64);
+
+    let al = [10.0_f64, 10.0, 5.0, 2.0, 4.0];
+    let ar = [20.0_f64, 20.0, 6.0, 3.0, 8.0];
+    let nl = [0.0_f64, 3.0, 2.0, 4.0, 1.0];
+    let nr = [5.0_f64, 0.0, 3.0, 1.0, 2.0];
+    let mut sc = [0.0_f64; 5];
+    sah_plane_cost_batch_base(&al, &ar, &nl, &nr, 1e300_f64, &mut sc);
+    assert_eq!(sc[0], 1e300_f64);
+    assert_eq!(sc[1], 1e300_f64);
+    assert_eq!(sc[2], 28.0_f64);
+
+    let mut un = [0.0_f64; 5];
+    aabb_union_batch_base(&nx, &bx, &mut un);
+    assert_eq!(un[0], 4.0_f64);
+
+    let mut bins = [0u32; 5];
+    bvh_bin_assign_batch_base(&nx, &bx, 0.0_f64, 0.5_f64, &mut bins);
+    // c2[0] = 4 - (-1) = 5, scaled = 2.5 => bin 2
+    assert_eq!(bins[0], 2u32);
+    // c2[1] = 1 - 0 = 1, scaled = 0.5 => bin 0
+    assert_eq!(bins[1], 0u32);
+}

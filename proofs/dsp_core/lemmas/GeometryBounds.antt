@@ -1,21 +1,29 @@
--- Cleanroom 0-axiom ℚ geometric identities and ℝ forward-error bounds for 3D BVH/geometry kernels.
--- Promoted from madmann91/bvh (`MIT`).
+-- Cleanroom 0-axiom ℚ geometric identities, enclosure soundness, SAH properties,
+-- and ℝ forward-error bounds for 3D BVH/geometry kernels.
+-- Promoted from madmann91/bvh (`MIT`) and jbikker/tinybvh (`MIT`).
 
 from Rattle.dsp_core.specs.Dot use dot3_q
-from Rattle.dsp_core.specs.Geom use bbox_half_area_q, cross_q_x, cross_q_y, cross_q_z
-from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Geom use
+    aabb_half_area_q, aabb_max_spec, bbox_half_area_q, cross_q_x, cross_q_y, cross_q_z,
+    sah_plane_cost_f64
+from Rattle.dsp_core.specs.Lanes use zero64
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, lt_false, lt_true, real, tiny
 from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
     atom, follows as rfollows, linear, ◌&◌ as ◌&r◌, ◌≤±◌
-from Rattle.dsp_core.specs.Lemmas.Estimate use add as eadd, check, given, mul as emul
+from Rattle.dsp_core.specs.Lemmas.Estimate use
+    add as eadd, check, given, mul as emul, mul_add as efma
 from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-self, ulp
-from RattleFloats.Solve.Rat use alike, atom as qatom, ring
-from RattleIeee.Arithmetic use add, mul
-from RattleIeee.Float use Float, binary32
+from RattleFloats.Solve.Rat use alike, atom as qatom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleIeee.Arithmetic use add, mul, mul_add
+from RattleIeee.Compare use le, lt as flt
+from RattleIeee.Float use Float, binary32, binary64, canonicalize
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_field
 from reals.Field.CompleteField use whole, ◌*◌ as ◌*r◌, ◌+◌ as ◌+r◌, ◌≤◌ as ◌≤r◌
-from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
-from std.Path use ◌≡◌
+from reals.Field.Size use ≤_of_≡
+from reals.Rational.Rat use ℚ, neg as negℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- Axis-permutation symmetry of 3D BBox half surface area: `(dx + dy)*dz + dx*dy = dx*dy + dy*dz + dz*dx`
 pub bbox_half_area_sym_q :
@@ -62,3 +70,106 @@ bbox_half_area_diag_near dx dy dz s fdx fdy fdz bounds range =
     let edz = given (Near-self s dz fdz bounds.2) in
     let est = eadd binary32 (emul binary32 (eadd binary32 edx edy) edz) (emul binary32 edx edy) in
     unfold rfollows in check est (linear (bounds.0 &r bounds.1 &r bounds.2 &r range.0 &r range.1 &r range.2 &r range.3) (reify atom))
+
+-- ============================================================================
+-- Packed (negMin, bmax) AABB half surface area, union enclosure, and SAH cost
+-- Promoted from jbikker/tinybvh (`MIT`).
+-- ============================================================================
+
+-- Non-negativity of exact rational packed AABB half surface area whenever extents are non-negative.
+pub aabb_half_area_q_nonneg :
+    (nx ny nz bx by bz : ℚ)
+    → 𝟘 ≤ℚ (bx +ℚ nx) → 𝟘 ≤ℚ (by +ℚ ny) → 𝟘 ≤ℚ (bz +ℚ nz)
+    → 𝟘 ≤ℚ aabb_half_area_q nx ny nz bx by bz
+aabb_half_area_q_nonneg nx ny nz bx by bz hx hy hz =
+    lin (hx ✕ hy & hy ✕ hz & hz ✕ hx) (reify qatom) unfold follows in tt
+
+-- A degenerate point box (min = max = p, so negMin = -p) has zero half surface area.
+pub aabb_half_area_q_point_zero :
+    (px py pz : ℚ) → aabb_half_area_q (negℚ px) (negℚ py) (negℚ pz) px py pz ≡ 𝟘
+aabb_half_area_q_point_zero px py pz = ring (reify qatom) unfold alike in tt
+
+-- Enclosure soundness of packed AABB union: max(a, b) >= a and max(a, b) >= b for all finite floats.
+pub aabb_max_encloses :
+    (a b : Float) → IsFinite a → IsFinite b
+    → (real a ≤r real (aabb_max_spec a b)) × (real b ≤r real (aabb_max_spec a b))
+aabb_max_encloses a b fa fb = go (flt a b) refl
+  where
+    go : (c : Bool) → flt a b ≡ c
+         → (real a ≤r real (aabb_max_spec a b)) × (real b ≤r real (aabb_max_spec a b))
+    go true hlt =
+        let ord = lt_true a b fa fb hlt in
+        let eq : aabb_max_spec a b ≡ b = ap (λ x. cond x b a) hlt in
+        (unfold rfollows in linear (ord &r (≤_of_≡ _ _ (ap real (sym eq)))) (reify atom),
+         ≤_of_≡ _ _ (ap real (sym eq)))
+    go false hge =
+        let ord = lt_false a b fa fb hge in
+        let eq : aabb_max_spec a b ≡ a = ap (λ x. cond x b a) hge in
+        (≤_of_≡ _ _ (ap real (sym eq)),
+         unfold rfollows in linear (ord &r (≤_of_≡ _ _ (ap real (sym eq)))) (reify atom))
+
+-- Regime C ℝ forward error bound: given finite extents `|ex|, |ey|, |ez| ≤ s`,
+-- `fma(ex, ey, fma(ey, ez, ez * ex))` (= `dot3_fma64 ez ey ex ex ez ey`)
+-- is finite and within `6 * ulp binary64 * s²` of `ex*ey + ey*ez + ez*ex`.
+pub aabb_half_area_fma_near :
+    (ex ey ez : Float) (s : ℝ)
+    → IsFinite ex → IsFinite ey → IsFinite ez
+    → (real ex ≤± s) × (real ey ≤± s) × (real ez ≤± s)
+    → (tiny ≤r s *r s) × (whole 3 *r (s *r s) ≤r huge)
+    → Near (whole 3 *r (s *r s)) (whole 6 *r ulp binary64 *r (s *r s))
+        (mul_add binary64 ex ey (mul_add binary64 ey ez (mul binary64 ez ex)))
+        (real ex *r real ey +r (real ey *r real ez +r real ez *r real ex))
+aabb_half_area_fma_near ex ey ez s fx fy fz bounds range =
+    let e_x = given (Near-self s ex fx bounds.0) in
+    let e_y = given (Near-self s ey fy bounds.1) in
+    let e_z = given (Near-self s ez fz bounds.2) in
+    let est = efma binary64 e_x e_y (efma binary64 e_y e_z (emul binary64 e_z e_x)) in
+    unfold rfollows in check est (linear (bounds &r range) (reify atom))
+
+-- Empty-guarded FMA SAH split-plane cost lemmas (binary64):
+pub sah_plane_cost_empty_left :
+    (al ar nl nr far_val : Float) → le nl zero64 ≡ true
+    → sah_plane_cost_f64 al ar nl nr far_val ≡ canonicalize far_val
+sah_plane_cost_empty_left al ar nl nr far_val hl =
+    let raw = mul_add binary64 al nl (mul binary64 ar nr) in
+    ap (λ c. canonicalize (cond c far_val (cond (le nr zero64) far_val raw))) hl
+
+pub sah_plane_cost_empty_right :
+    (al ar nl nr far_val : Float) → le nr zero64 ≡ true
+    → sah_plane_cost_f64 al ar nl nr far_val ≡ canonicalize far_val
+sah_plane_cost_empty_right al ar nl nr far_val hr =
+    let raw = mul_add binary64 al nl (mul binary64 ar nr) in
+    let hinner : cond (le nr zero64) far_val raw ≡ far_val = ap (λ c. cond c far_val raw) hr in
+    ap (λ x. canonicalize (cond (le nl zero64) far_val x)) hinner ∙ go (le nl zero64)
+  where
+    go : (c : Bool) → canonicalize (cond c far_val far_val) ≡ canonicalize far_val
+    go true = refl
+    go false = refl
+
+pub sah_plane_cost_nonempty :
+    (al ar nl nr far_val : Float) → le nl zero64 ≡ false → le nr zero64 ≡ false
+    → sah_plane_cost_f64 al ar nl nr far_val ≡ mul_add binary64 al nl (mul binary64 ar nr)
+sah_plane_cost_nonempty al ar nl nr far_val hl hr =
+    let raw = mul_add binary64 al nl (mul binary64 ar nr) in
+    ap (λ c. canonicalize (cond c far_val (cond (le nr zero64) far_val raw))) hl
+    ∙ ap (λ c. canonicalize (cond c far_val raw)) hr
+    ∙ grind
+
+-- Regime C ℝ forward error bound for the non-empty FMA SAH split-plane cost
+-- `fma(al, nl, ar * nr)`: within `3 * ulp binary64 * (sa * sn)` of `al*nl + ar*nr`.
+pub sah_plane_cost_fma_near :
+    (al ar nl nr : Float) (sa sn : ℝ)
+    → IsFinite al → IsFinite ar → IsFinite nl → IsFinite nr
+    → (real al ≤± sa) × (real ar ≤± sa)
+    → (real nl ≤± sn) × (real nr ≤± sn)
+    → (tiny ≤r sa *r sn) × (whole 2 *r (sa *r sn) ≤r huge)
+    → Near (whole 2 *r (sa *r sn)) (whole 3 *r ulp binary64 *r (sa *r sn))
+        (mul_add binary64 al nl (mul binary64 ar nr))
+        (real al *r real nl +r real ar *r real nr)
+sah_plane_cost_fma_near al ar nl nr sa sn fal far fnl fnr ba bn range =
+    let e_al = given (Near-self sa al fal ba.0) in
+    let e_ar = given (Near-self sa ar far ba.1) in
+    let e_nl = given (Near-self sn nl fnl bn.0) in
+    let e_nr = given (Near-self sn nr fnr bn.1) in
+    let est = efma binary64 e_al e_nl (emul binary64 e_ar e_nr) in
+    unfold rfollows in check est (linear (ba &r bn &r range) (reify atom))

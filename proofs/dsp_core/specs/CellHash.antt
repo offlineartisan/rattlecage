@@ -1,5 +1,5 @@
 -- IEEE-754 binary64 magic-2^52 floor-to-u32 clamped Cartesian axis bin specification.
--- Promoted from Cabana (`BSD-3-Clause`).
+-- Promoted from Cabana (`BSD-3-Clause`) and jbikker/tinybvh (`MIT`).
 
 from Prim.Native.Nat use bit_and, ℕ, ◌-◌
 from Rattle.dsp_core.specs.Lanes use zero64
@@ -13,6 +13,9 @@ from std.Bool use cond
 
 abbrev pub magic52_64 : Float
 magic52_64 = of_bits binary64 0x4330000000000000
+
+abbrev pub seven64 : Float
+seven64 = of_int binary64 (pos 7)
 
 abbrev pub axis_bin : Float → Float → Float → ℕ → ℕ
 axis_bin val origin inv_dx n_axis =

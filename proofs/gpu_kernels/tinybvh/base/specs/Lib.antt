@@ -1,0 +1,19 @@
+-- SPDX-License-Identifier: MIT
+-- Shared IEEE-754 binary64 & exact rational specifications for jbikker/tinybvh
+-- double-precision BVH builder kernels.
+-- Re-exports shared primitives from `@rattle_dsp_proofs//dsp_core` without duplication.
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.dsp_core.specs.CellHash use axis_bin, magic52_64, seven64
+pub from Rattle.dsp_core.specs.Dot use dot3_fma64
+pub from Rattle.dsp_core.specs.Geom use
+    aabb_half_area_f64, aabb_half_area_q, aabb_max_spec, sah_plane_cost_f64
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
+from RattleIeee.Arithmetic use sub
+pub from RattleIeee.Float use Float, binary64, canonicalize
+
+-- 8-bin centroid projection for packed (negMin, bmax) fragments:
+-- c2 = bmax - negMin (= bmax + bmin), projected into [0, 7] via dsp_core `axis_bin`.
+abbrev pub bvh_bin_spec : Float → Float → Float → Float → ℕ
+bvh_bin_spec nmin bmax node_min2 rpd =
+    axis_bin (sub binary64 bmax nmin) node_min2 rpd 8

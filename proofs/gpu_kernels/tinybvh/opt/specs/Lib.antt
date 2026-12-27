@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: MIT
+-- Re-export exact shared specifications from `tinybvh_base` (which re-exports `dsp_core`)
+-- so `base` and `opt` prove identical postconditions (Regime B 0-ULP scalar == f64x4 SIMD).
+
+pub from Rattle.tinybvh_base.specs use
+    Float, aabb_half_area_f64, aabb_max_spec, axis_bin, binary64, bvh_bin_spec,
+    canonicalize, clane_f64, dot3_fma64, lane_f64, magic52_64, sah_plane_cost_f64, seven64, zero64
