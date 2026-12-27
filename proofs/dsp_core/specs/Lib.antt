@@ -26,10 +26,20 @@ pub mod BitPack
 pub mod GridIndex
 pub mod Geom
 pub mod Fixed24
+pub mod FloatFormats
+pub mod ExactDiv
+pub mod BitOps
+pub mod SwarCodec
+pub mod MatrixAlgebra
+pub mod InterpAlgebra
+pub mod RasterGeom
+pub mod SortSearch
+pub mod QuadrangleDp
 pub mod Lemmas
 
 pub from Rattle.dsp_core.specs.Lanes use
-    U32_MOD, U64_MOD, clane_f32, clane_f64, lane_f32, lane_f64, lane_z, zero32, zero64
+    U32_MOD, U64_MOD, clane_f32, clane_f64, half32, lane_f32, lane_f64, lane_z, neg_one32,
+    one32, one64, two64, zero32, zero64
 pub from Rattle.dsp_core.specs.Complex use
     cmac_fma32, cmac_fma64, cmac_q_im, cmac_q_re, cmul32, cmul64, cmul_dot_fma32, cmul_fma32,
     cmul_fma64, cmul_fnmadd32, cmul_fnmadd64, cmul_q_im, cmul_q_re, conj_cmul32, conj_cmul64,
@@ -97,3 +107,75 @@ pub from Rattle.dsp_core.specs.Geom use
 pub from Rattle.dsp_core.specs.Fixed24 use
     bucket_snap_div_spec, bucket_snap_mask_spec, clamp_u8_z, sign_extend_24_cond,
     sign_extend_24_shift, u32_le4
+pub from Rattle.dsp_core.specs.FloatFormats use
+    BF16_CANON_NAN, BF16_INF_BITS, F32_ABS_MASK, F32_INF_BITS, F32_SIGN_DIV, FP16_CANON_NAN,
+    FP16_EXP_BIAS_DIFF, FP16_INF_BITS, FP16_NORM_MIN_BITS, FP16_NORM_SPAN, FP16_OVERFLOW_BITS,
+    FP16_UNDERFLOW_BITS, HI_F10, HI_F11, LO_BIAS_F11, MAX_F10, MAX_F11, bf16_branchless_16,
+    bf16_rne_law, bf16_to_f32_bits_spec, bf16_to_f64_spec, clamp_f32_bits_f11, f32_abs_bits,
+    f32_exp_raw, f32_is_nan_bits, f32_mant_bits, f32_sign16, f32_sign_fp8, f32_to_bf16_spec,
+    f32_to_e4m3_branchless, f32_to_e4m3_ref, f32_to_e5m2_branchless, f32_to_e5m2_ref,
+    f32_to_fp16_spec, fp16_abs, fp16_eq_ieee, fp16_eq_int, fp16_ge_ieee, fp16_gt_ieee,
+    fp16_has_nan_upto, fp16_is_nan, fp16_le_ieee, fp16_le_int, fp16_lt_ieee, fp16_lt_int,
+    fp16_ne_ieee, fp16_ne_int, fp16_normal_rne_law, fp16_ordered_key, fp16_radix_key, fp16_sign,
+    fp16_subnormal_mag, fp16_subnormal_rne_law, fp16_to_f32, fp16_to_f32_bits,
+    fp4_to_f64_bits_spec, fp4_to_f64_spec, pack_f10_spec, pack_f11_spec, pack_r11g11b10f_spec,
+    rne_inc, unpack_b_spec, unpack_f10_spec, unpack_f11_spec, unpack_g_spec, unpack_r_spec
+pub from Rattle.dsp_core.specs.ExactDiv use
+    U128_MOD, align_up_div_spec, bin_exact, bin_wide_nat, mersenne_mod31_spec, mul_hi_nat,
+    pow2_prefix, pow2_quot, pow2_rem, rot31_guarded, rot31_masked, rot31_spec, rshift_masked
+pub from Rattle.dsp_core.specs.BitOps use
+    AllGe, StrictlyAscending, bit_at, bit_image_get, bit_image_stride, bool_eq, bswap16_spec,
+    bswap32_spec, bswap64_spec, byte_bits_packed, check_flip_comp, check_flip_lt64, check_mask,
+    dilate3x3_bit, flip_idx, last_word_mask, pack_bytes8, prefix_pop, row_bit_or3, set_bits64,
+    set_bits_from, swar_step, vert_bit_or3, vert_word_or3
+pub from Rattle.dsp_core.specs.SwarCodec use
+    all_digits_slice, b64_all_valid, b64_needed_chars, b64_out_byte_spec, b64_rem_bits,
+    b64_rem_val, b64_val_spec, combined_mantissa, dec_cleared_q, dec_parse_nat, digit_val,
+    is_4_digits_spec, is_ascii_digit, parse_4_digits_spec, pow10, scale_mant_f32_spec,
+    scale_split_f32_spec
+pub from Rattle.dsp_core.specs.MatrixAlgebra use
+    adj_cof00_q, adj_cof01_q, adj_cof02_q, adj_cof03_q, adj_cof10_q, adj_cof11_q, adj_cof12_q,
+    adj_cof13_q, adj_cof20_q, adj_cof21_q, adj_cof22_q, adj_cof23_q, adj_cof30_q, adj_cof31_q,
+    adj_cof32_q, adj_cof33_q, adj_split00_q, adj_split01_q, adj_split02_q, adj_split03_q,
+    adj_split10_q, adj_split11_q, adj_split12_q, adj_split13_q, adj_split20_q, adj_split21_q,
+    adj_split22_q, adj_split23_q, adj_split30_q, adj_split31_q, adj_split32_q, adj_split33_q,
+    cramer_num0_q, cramer_num1_q, cramer_num2_q, cramer_sym3_f64_x, cramer_sym3_f64_y,
+    cramer_sym3_f64_z, det2_f, det2_q, det3_sym_f64, det3_sym_q, det_laplace_2x2_q, det_mat4_q,
+    det_split_q, dot4_f, lin3_pmm_f, lin3_pmp_f, neg_one64, neg_q, quadric_cost_full_q,
+    quadric_cost_sym_f64, quadric_cost_sym_q, sym3_cof00_f64, sym3_cof00_q, sym3_cof01_f64,
+    sym3_cof01_q, sym3_cof02_f64, sym3_cof02_q, sym3_cof11_f64, sym3_cof11_q, sym3_cof12_f64,
+    sym3_cof12_q, sym3_cof22_f64, sym3_cof22_q
+pub from Rattle.dsp_core.specs.InterpAlgebra use
+    catmull_rom_f64_spec, clamp_round_u8_spec, cmax3_spec, cmin3_spec, conv2d_q, conv2d_row_q,
+    cubic_inner_q, cubic_outer_q, five_halves64, four64, four_f, half_f, half_neg64, lerp64,
+    lut3d_idx, lut3d_linear_idx, max_u8_f64, one_f, pick_edge_q, pick_face_q, poly6_d1_opt_q,
+    poly6_d2_opt_q, poly6_w_opt_q, q_five, q_five_halves, q_four, q_six, q_three_halves, q_two,
+    rgb_to_hsl_l_spec, rgb_to_hsl_s_spec, rgb_to_hsv_s_spec, rgb_to_hue32_spec, rgb_to_hue64_spec,
+    rgb_to_hue_base_spec, rgb_to_hue_factored_spec, sep_conv_q, sixth32_f, sixth64_f, sph_five64,
+    spiky3_d1_core64, spiky3_d2_core64, spiky3_value_core64, spiky_d1_opt_q, spiky_d2_opt_q,
+    spiky_w_opt_q, std3_d1_core64, std3_d2_core64, std3_value_core64, sum_w_fn_q, tet_branch6_f64,
+    tet_eval_cube_q, tet_eval_f64, tet_eval_q, tet_select_branch6, tet_select_sort,
+    three_halves64, trilinear_eval_f64, trilinear_eval_q, two_f, wrap_hue_spec, wsum2d_q,
+    wsum2d_row_q, zero_f
+pub from Rattle.dsp_core.specs.RasterGeom use
+    CLASS_FULL, CLASS_PARTIAL, CLASS_REJECT, bary2d_hoisted_f32, bary2d_upstream_f32,
+    classify_block_bools_spec, classify_block_mask_spec, col_max_rows, col_min_rows, dist2_3d_q,
+    dist2_3d_spec, dist3_spec, edge_ev_q, edge_eval_z, edge_ew_q, edge_inside_flag,
+    edge_step32_spec, edge_test_z, max16_fn, min16_fn, orient32_spec, orient_q, pack4_mask,
+    persp_bc_hoisted_f32, persp_bc_upstream_f32, pos_inf32, rect_max, rect_min, rect_row_max,
+    rect_row_min, row16_max, row16_min, row_max_upto, row_min_upto, sqrt32_spec, tile16x16_max,
+    tile16x16_min, tile_max_rows, tile_min_rows, torus_fwd, torus_inv, tri_det2d_f32,
+    tri_inside_z, z_interp32_spec
+pub from Rattle.dsp_core.specs.SortSearch use
+    AlmostSorted, HashMatchesF64Freq, HashMatchesFreq, HashNoHoles, HashSlotUnique, IsFirstMatch,
+    IsFirstPairMatch, IsMaxHeap, KdFrameUnchanged, KdPartitioned, KdRangeSubset, Partitioned,
+    PartitionedLeft, PrefixLeSuffix, SiftInv, SortedFreqsMatch, SortedKeys, SortedNat, SortedRange,
+    SortedU32, TableLookupSpec, active_count4, active_count8, bool_to_nat, canonical_bits_spec,
+    count_digit, count_occ, count_occ_upto, f64_count_occ_upto, f64_freq_before, first_match_from,
+    first_match_idx, first_pair_match_from, first_pair_match_idx, freq_before, kd_key_u64,
+    needs_copy4, needs_copy8, occ_count_upto, prefix_sum_buckets, probe_slot, radix_digit,
+    splitmix64_spec, u64_mul_wrap
+pub from Rattle.dsp_core.specs.QuadrangleDp use
+    CostsBounded, GlobalOptIn, IsMinSplit_q, IsSmallestMinU64, QI_q, QI_table, block_cost_q,
+    cand_cost_u64, cost_at, prefix_w_at, prefix_wx_at, prefix_wxx_at, range_cost64, range_cost_at,
+    sum_sq_dev_q, sum_w_list_q, sum_wx_q, sum_wxx_q

@@ -1,0 +1,239 @@
+-- SPDX-License-Identifier: MIT
+-- Portable Regime A specifications for sorting, heaps, partitioning, ordered-table search,
+-- 8-bit radix digit histograms, and open-addressed linear-probing hash frequency tables.
+-- Promoted from permissive GPU-stream proofs (`RAJA` BSD-3-Clause, `vksplat` Apache-2.0,
+-- `rspirv` Apache-2.0, `embree` Apache-2.0, `nvbench` Apache-2.0 WITH LLVM-exception).
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.dsp_core.specs.BlockQuant use sum_upto
+from Rattle.dsp_core.specs.Lanes use zero64
+from RattleGenerated.Prelude use None, Option, Some, [], length, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌
+from RattleIeee.Bits use to_bits
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, binary64, is_nan
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List
+from std.Logic use ◌⊎◌
+
+-- ============================================================================
+-- 1. Sorting, partitioning & max-heap predicates (`RAJA`)
+-- ============================================================================
+
+abbrev pub SortedRange : List ℕ → ℕ → ℕ → Type 0
+SortedRange xs lo hi =
+    (p q x y : ℕ) → lo ≤ p → p < q → q < hi → get_elem? xs p ≡ Some x → get_elem? xs q ≡ Some y → x ≤ y
+
+abbrev pub SortedNat : List ℕ → Type 0
+SortedNat xs = (p q x y : ℕ) → p < q → get_elem? xs p ≡ Some x → get_elem? xs q ≡ Some y → x ≤ y
+
+abbrev pub AlmostSorted : List ℕ → ℕ → ℕ → Type 0
+AlmostSorted xs end hole =
+    (p q x y : ℕ) → p < q → q < end → q ≢ hole → get_elem? xs p ≡ Some x → get_elem? xs q ≡ Some y → x ≤ y
+
+abbrev pub Partitioned : List ℕ → ℕ → Type 0
+Partitioned xs p =
+    (i x pv : ℕ) → get_elem? xs p ≡ Some pv → get_elem? xs i ≡ Some x
+    → (i < p → x ≤ pv) × (p < i → pv ≤ x)
+
+abbrev pub PartitionedLeft : List ℕ → ℕ → Type 0
+PartitionedLeft xs p =
+    (i x pv : ℕ) → get_elem? xs p ≡ Some pv → get_elem? xs i ≡ Some x
+    → (i ≤ p → x ≤ pv) × (p < i → pv < x)
+
+abbrev pub IsMaxHeap : List ℕ → ℕ → ℕ → Type 0
+IsMaxHeap xs lo hi =
+    (child x y : ℕ) → 0 < child → child < hi → lo ≤ (child - 1) / 2
+    → get_elem? xs child ≡ Some x → get_elem? xs ((child - 1) / 2) ≡ Some y → x ≤ y
+
+abbrev pub SiftInv : List ℕ → ℕ → ℕ → ℕ → Type 0
+SiftInv xs lo hi hole =
+    ((child x y : ℕ) → 0 < child → child < hi → lo ≤ (child - 1) / 2 → (child - 1) / 2 ≢ hole
+      → get_elem? xs child ≡ Some x → get_elem? xs ((child - 1) / 2) ≡ Some y → x ≤ y)
+    × ((child x y : ℕ) → 0 < child → child < hi → (child - 1) / 2 ≡ hole → lo < hole
+      → get_elem? xs child ≡ Some x → get_elem? xs ((hole - 1) / 2) ≡ Some y → x ≤ y)
+
+abbrev pub PrefixLeSuffix : List ℕ → ℕ → Type 0
+PrefixLeSuffix xs end =
+    (i j x y : ℕ) → i < end → end ≤ j → get_elem? xs i ≡ Some x → get_elem? xs j ≡ Some y → x ≤ y
+
+-- ============================================================================
+-- 2. In-place range-frame & KD-tree packed `(key << 32) | index` partitioning (`vksplat`)
+-- ============================================================================
+
+abbrev pub kd_key_u64 : ℕ → ℕ
+kd_key_u64 x = x / 4294967296
+
+abbrev pub KdFrameUnchanged : List ℕ → List ℕ → ℕ → ℕ → Type 0
+KdFrameUnchanged old new lo hi =
+    (k : ℕ) → (k < lo) ⊎ (hi ≤ k) → get_or new k 0 ≡ get_or old k 0
+
+abbrev pub KdRangeSubset : List ℕ → List ℕ → ℕ → ℕ → Type 0
+KdRangeSubset old new lo hi =
+    (k : ℕ) → lo ≤ k → k < hi →
+        (j : ℕ) × (lo ≤ j) × (j < hi) × (get_or new k 0 ≡ get_or old j 0)
+
+abbrev pub KdPartitioned : List ℕ → ℕ → ℕ → ℕ → Type 0
+KdPartitioned xs lo hi mid =
+    ((k : ℕ) → lo ≤ k → k < mid → kd_key_u64 (get_or xs k 0) ≤ kd_key_u64 (get_or xs mid 0))
+    × ((k : ℕ) → mid < k → k < hi → kd_key_u64 (get_or xs mid 0) ≤ kd_key_u64 (get_or xs k 0))
+
+-- ============================================================================
+-- 3. Ordered-array first-match & pair-match lookup specs (`rspirv`)
+-- ============================================================================
+
+abbrev pub SortedU32 : List ℕ → Type 0
+SortedU32 xs = (i j : ℕ) → i < j → j < length xs → get_or xs i 0 ≤ get_or xs j 0
+
+abbrev pub first_match_from : List ℕ → ℕ → ℕ → ℕ
+first_match_from [] _ idx = idx
+first_match_from (x ∷ rest) key idx = cond (eqb x key) idx (first_match_from rest key (suc idx))
+
+abbrev pub first_match_idx : List ℕ → ℕ → ℕ
+first_match_idx xs key = first_match_from xs key 0
+
+abbrev pub IsFirstMatch : List ℕ → ℕ → ℕ → Type 0
+IsFirstMatch xs key r =
+    (r ≤ length xs)
+    × (r < length xs → get_or xs r 0 ≡ key)
+    × ((j : ℕ) → j < r → get_or xs j 0 ≢ key)
+
+abbrev pub first_pair_match_from : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ
+first_pair_match_from [] _ _ _ idx = idx
+first_pair_match_from (_ ∷ _) [] _ _ idx = idx
+first_pair_match_from (op ∷ ops) (tg ∷ tgs) key tag idx =
+    cond (eqb op key && eqb tg tag) idx (first_pair_match_from ops tgs key tag (suc idx))
+
+abbrev pub first_pair_match_idx : List ℕ → List ℕ → ℕ → ℕ → ℕ
+first_pair_match_idx ops tgs key tag = first_pair_match_from ops tgs key tag 0
+
+abbrev pub IsFirstPairMatch : List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+IsFirstPairMatch ops tgs key tag r =
+    (r ≤ length ops)
+    × (r < length ops → (get_or ops r 0 ≡ key) × (get_or tgs r 0 ≡ tag))
+    × ((j : ℕ) → j < r → get_or ops j 0 ≡ key → get_or tgs j 0 ≢ tag)
+
+-- ============================================================================
+-- 4. 8-bit radix digit histograms & active-pass parity (`embree`)
+-- ============================================================================
+
+abbrev pub radix_digit : ℕ → ℕ → ℕ
+radix_digit p x = (x / 2 ^ (p * 8)) % 256
+
+abbrev pub count_digit : ℕ → ℕ → List ℕ → ℕ
+count_digit _ _ [] = 0
+count_digit p b (x ∷ rest) = cond (eqb (radix_digit p x) b) 1 0 + count_digit p b rest
+
+abbrev pub prefix_sum_buckets : List ℕ → ℕ → ℕ
+prefix_sum_buckets counts b = sum_upto (λ j. get_or counts j 0) b
+
+abbrev pub bool_to_nat : Bool → ℕ
+bool_to_nat false = 0
+bool_to_nat true = 1
+
+abbrev pub active_count4 : Bool → Bool → Bool → Bool → ℕ
+active_count4 s0 s1 s2 s3 =
+    bool_to_nat (not s0) + bool_to_nat (not s1) + bool_to_nat (not s2) + bool_to_nat (not s3)
+
+abbrev pub needs_copy4 : Bool → Bool → Bool → Bool → Bool
+needs_copy4 s0 s1 s2 s3 = eqb (active_count4 s0 s1 s2 s3 % 2) 1
+
+abbrev pub active_count8 : Bool → Bool → Bool → Bool → Bool → Bool → Bool → Bool → ℕ
+active_count8 s0 s1 s2 s3 s4 s5 s6 s7 =
+    active_count4 s0 s1 s2 s3 + active_count4 s4 s5 s6 s7
+
+abbrev pub needs_copy8 : Bool → Bool → Bool → Bool → Bool → Bool → Bool → Bool → Bool
+needs_copy8 s0 s1 s2 s3 s4 s5 s6 s7 = eqb (active_count8 s0 s1 s2 s3 s4 s5 s6 s7 % 2) 1
+
+-- ============================================================================
+-- 5. Open-addressed linear-probing hash & canonical f64 frequency tracking (`nvbench`)
+-- ============================================================================
+
+abbrev pub canonical_bits_spec : Float → ℕ
+canonical_bits_spec x = cond (eq x zero64) 0 (to_bits binary64 x)
+
+abbrev pub u64_mul_wrap : ℕ → ℕ → ℕ
+u64_mul_wrap a b = (a * b) % 2 ^ 64
+
+abbrev pub splitmix64_spec : ℕ → ℕ
+splitmix64_spec x =
+    let h1 = bit_xor x (x / 2 ^ 30) in
+    let h2 = u64_mul_wrap h1 0xbf58476d1ce4e5b9 in
+    let h3 = bit_xor h2 (h2 / 2 ^ 27) in
+    let h4 = u64_mul_wrap h3 0x94d049bb133111eb in
+    bit_xor h4 (h4 / 2 ^ 31)
+
+abbrev pub count_occ : List ℕ → ℕ → ℕ
+count_occ [] _ = 0
+count_occ (x ∷ xs) k = cond (eqb x k) 1 0 + count_occ xs k
+
+abbrev pub count_occ_upto : List ℕ → ℕ → ℕ → ℕ
+count_occ_upto _ zero _ = 0
+count_occ_upto xs (suc n) k = count_occ_upto xs n k + cond (eqb (get_or xs n 0) k) 1 0
+
+abbrev pub freq_before : List ℕ → ℕ → ℕ
+freq_before keys i = count_occ_upto keys i (get_or keys i 0)
+
+abbrev pub f64_count_occ_upto : List Float → ℕ → ℕ → ℕ
+f64_count_occ_upto _ zero _ = 0
+f64_count_occ_upto xs (suc n) k =
+    let x = get_or xs n zero64 in
+    f64_count_occ_upto xs n k +
+    cond (is_nan x) 0 (cond (eqb (canonical_bits_spec x) k) 1 0)
+
+abbrev pub f64_freq_before : List Float → ℕ → ℕ
+f64_freq_before xs i =
+    let x = get_or xs i zero64 in
+    cond (is_nan x) 0 (f64_count_occ_upto xs i (canonical_bits_spec x))
+
+abbrev pub SortedKeys : List ℕ → ℕ → Type 0
+SortedKeys ks len =
+    (a : ℕ) → (b : ℕ) → a < b → b < len → get_or ks a 0 < get_or ks b 0
+
+abbrev pub SortedFreqsMatch : List ℕ → List ℕ → ℕ → List ℕ → ℕ → Type 0
+SortedFreqsMatch ks cs uniq keys n =
+    SortedKeys ks uniq
+    × ((j : ℕ) → j < uniq → 0 < get_or cs j 0)
+    × ((j : ℕ) → j < uniq → get_or cs j 0 ≡ count_occ_upto keys n (get_or ks j 0))
+    × ((k : ℕ) → 0 < count_occ_upto keys n k → (j : ℕ) × (j < uniq) × (get_or ks j 0 ≡ k))
+
+abbrev pub probe_slot : ℕ → ℕ → ℕ → ℕ
+probe_slot cap start d = (start + d) % cap
+
+abbrev pub occ_count_upto : List ℕ → ℕ → ℕ
+occ_count_upto _ zero = 0
+occ_count_upto tc (suc m) = occ_count_upto tc m + cond (ltb 0 (get_or tc m 0)) 1 0
+
+abbrev pub HashSlotUnique : ℕ → List ℕ → List ℕ → Type 0
+HashSlotUnique cap tk tc =
+    (s1 : ℕ) → (s2 : ℕ) → s1 < cap → s2 < cap
+    → 0 < get_or tc s1 0 → 0 < get_or tc s2 0
+    → get_or tk s1 0 ≡ get_or tk s2 0
+    → s1 ≡ s2
+
+abbrev pub HashNoHoles : ℕ → List ℕ → List ℕ → Type 0
+HashNoHoles cap tk tc =
+    (s : ℕ) → s < cap → 0 < get_or tc s 0
+    → (d : ℕ) × (d < cap)
+      × (probe_slot cap (splitmix64_spec (get_or tk s 0) % cap) d ≡ s)
+      × ((p : ℕ) → p < d → 0 < get_or tc (probe_slot cap (splitmix64_spec (get_or tk s 0) % cap) p) 0)
+
+abbrev pub TableLookupSpec : ℕ → List ℕ → List ℕ → ℕ → ℕ → Type 0
+TableLookupSpec cap tk tc k old_count =
+    (old_count ≡ 0 → (s : ℕ) → s < cap → 0 < get_or tc s 0 → get_or tk s 0 ≢ k)
+    × (0 < old_count → (s : ℕ) × (s < cap) × (get_or tk s 0 ≡ k) × (get_or tc s 0 ≡ old_count))
+
+abbrev pub HashMatchesFreq : ℕ → List ℕ → ℕ → List ℕ → List ℕ → Type 0
+HashMatchesFreq cap keys n tk tc =
+    HashSlotUnique cap tk tc
+    × HashNoHoles cap tk tc
+    × ((s : ℕ) → s < cap → 0 < get_or tc s 0 → get_or tc s 0 ≡ count_occ_upto keys n (get_or tk s 0))
+    × ((k : ℕ) → 0 < count_occ_upto keys n k → (s : ℕ) × (s < cap) × (0 < get_or tc s 0) × (get_or tk s 0 ≡ k))
+
+abbrev pub HashMatchesF64Freq : ℕ → List Float → ℕ → List ℕ → List ℕ → Type 0
+HashMatchesF64Freq cap samples n tk tc =
+    HashSlotUnique cap tk tc
+    × HashNoHoles cap tk tc
+    × ((s : ℕ) → s < cap → 0 < get_or tc s 0 → get_or tc s 0 ≡ f64_count_occ_upto samples n (get_or tk s 0))
+    × ((k : ℕ) → 0 < f64_count_occ_upto samples n k → (s : ℕ) × (s < cap) × (0 < get_or tc s 0) × (get_or tk s 0 ≡ k))

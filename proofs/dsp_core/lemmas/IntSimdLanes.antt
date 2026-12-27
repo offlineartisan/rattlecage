@@ -4,22 +4,23 @@
 -- Remade-With-Rust/rusty_dds (`MIT`), wolfpld/etcpak (`BSD-3-Clause`),
 -- and nianticlabs/spz (`MIT`).
 
-from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use bit_and, bit_or, max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-select_lanes, get_or-zip_with
 from Rattle.core.specs.Numbers.Simd use Picks, bools, i32, select_lanes, u16, u32, u8
 from Rattle.dsp_core.specs.BlockQuant use abs_diff_nat, list_sum_nat, sum_upto
-from Rattle.dsp_core.specs.Lanes use lane_z
+from Rattle.dsp_core.specs.Lanes use U64_MOD, lane_z
 from Rattle.dsp_core.specs.Lemmas.BlockQuant use
     abs_diff_eq_u8_wrap_sub, foldl_u32_add_eq_sum, list_sum_eq_upto, sum_upto_bound
 from Rattle.dsp_core.specs.Lemmas.SimdLanes use
     get_or-map-lt, get_or_replicate, simd_z_op, u_bin_lane, u_splat_lane
+from Rattle.dsp_core.specs.Morton use shl64
 from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌≤ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from native.Bool use eqb
 from native.List use
     elements, get_elem?, get_elem?-eq-get_or, get_or, get_or-append, get_or-append_right, length,
     length-append, lengths, replicate, set, take
-from native.Nat use mod-eq_of_lt
+from native.Nat use mod-eq_of_lt, pow-suc
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], foldl, map, zip_with, ◌++◌, ◌∷◌
 from std.Option use some
@@ -556,3 +557,95 @@ max16_congr a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15
     λ j. max (max (max (max (max (max (max (max (max (max (max (max (max (max (max
         (h0 j) (h1 j)) (h2 j)) (h3 j)) (h4 j)) (h5 j)) (h6 j)) (h7 j))
         (h8 j)) (h9 j)) (h10 j)) (h11 j)) (h12 j)) (h13 j)) (h14 j)) (h15 j)
+
+-- Additional unsigned SIMD cast, shift, bitwise lane, and 16-way finite-index helpers.
+-- Promoted from CNugteren/CLBlast (`Apache-2.0`), NVIDIA/MatX (`BSD-3-Clause`),
+-- bkaradzic/bimg (`BSD-2-Clause`), AcademySoftwareFoundation/openvdb (`Apache-2.0`),
+-- vllm-project/vllm (`Apache-2.0`), and sparkjsdev/spark (`MIT`).
+pub cast_u32_to_u16_lane :
+    (a r : List ℕ) (l : ℕ)
+    → r ≡ map (λ x. u16.from_number (u32.to_number x)) a
+    → l < length a → get_or a l 0 < 65536
+    → get_or r l 0 ≡ get_or a l 0
+cast_u32_to_u16_lane a r l hr hl ha =
+    let h1 : get_or r l 0 ≡ u16.from_number (u32.to_number (get_or a l 0)) =
+        ap (λ xs. get_or xs l 0) hr ∙ get_or-map-lt (λ x. u16.from_number (u32.to_number x)) a l 0 0 hl in
+    grind (h1, ha, integers)
+
+pub u16_shr2_lane :
+    (a b r : List ℕ) (l : ℕ)
+    → r ≡ zip_with u16.shr a b
+    → l < length a → l < length b
+    → get_or b l 0 ≡ 2
+    → get_or r l 0 ≡ get_or a l 0 / 4
+u16_shr2_lane a b r l eq ia ib hb =
+    u_bin_lane u16.shr a b r l eq ia ib
+    ∙ ap (λ sh. get_or a l 0 / 2 ^ (sh % 16)) hb
+
+pub fin16_cases :
+    {P : ℕ → Type 0}
+    → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7
+    → P 8 → P 9 → P 10 → P 11 → P 12 → P 13 → P 14 → P 15
+    → (i : ℕ) → i < 16 → P i
+fin16_cases p0 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = p0
+fin16_cases _ p1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ (suc zero) _ = p1
+fin16_cases _ _ p2 _ _ _ _ _ _ _ _ _ _ _ _ _ (suc (suc zero)) _ = p2
+fin16_cases _ _ _ p3 _ _ _ _ _ _ _ _ _ _ _ _ (suc (suc (suc zero))) _ = p3
+fin16_cases _ _ _ _ p4 _ _ _ _ _ _ _ _ _ _ _ (suc (suc (suc (suc zero)))) _ = p4
+fin16_cases _ _ _ _ _ p5 _ _ _ _ _ _ _ _ _ _ (suc (suc (suc (suc (suc zero))))) _ = p5
+fin16_cases _ _ _ _ _ _ p6 _ _ _ _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc zero)))))) _ = p6
+fin16_cases _ _ _ _ _ _ _ p7 _ _ _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = p7
+fin16_cases _ _ _ _ _ _ _ _ p8 _ _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = p8
+fin16_cases _ _ _ _ _ _ _ _ _ p9 _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = p9
+fin16_cases _ _ _ _ _ _ _ _ _ _ p10 _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = p10
+fin16_cases _ _ _ _ _ _ _ _ _ _ _ p11 _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = p11
+fin16_cases _ _ _ _ _ _ _ _ _ _ _ _ p12 _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = p12
+fin16_cases _ _ _ _ _ _ _ _ _ _ _ _ _ p13 _ _ (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = p13
+fin16_cases _ _ _ _ _ _ _ _ _ _ _ _ _ _ p14 _ (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = p14
+fin16_cases _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ p15 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = p15
+fin16_cases _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))))))) h = absurd omega
+
+pub shift_step : (x k : ℕ) → x * 2 ^ k * 2 ≡ x * 2 ^ suc k
+shift_step x k = omega (pow-suc 2 k)
+
+pub u_and_lane :
+    (a b r : List ℕ) (l va vb : ℕ)
+    → r ≡ zip_with bit_and a b → l < length a → l < length b
+    → get_or a l 0 ≡ va → get_or b l 0 ≡ vb
+    → get_or r l 0 ≡ bit_and va vb
+u_and_lane a b r l va vb hr ha hb hva hvb =
+    u_bin_lane bit_and a b r l hr ha hb
+    ∙ ap (λ x. bit_and x (get_or b l 0)) hva
+    ∙ ap (bit_and va) hvb
+
+pub u_or_lane :
+    (a b r : List ℕ) (l va vb : ℕ)
+    → r ≡ zip_with bit_or a b → l < length a → l < length b
+    → get_or a l 0 ≡ va → get_or b l 0 ≡ vb
+    → get_or r l 0 ≡ bit_or va vb
+u_or_lane a b r l va vb hr ha hb hva hvb =
+    u_bin_lane bit_or a b r l hr ha hb
+    ∙ ap (λ x. bit_or x (get_or b l 0)) hva
+    ∙ ap (bit_or va) hvb
+
+pub u64_shl_lane :
+    (a b r : List ℕ) (l va k : ℕ)
+    → r ≡ zip_with (λ x y. (x * (2 ^ (y % 64))) % U64_MOD) a b → l < length a → l < length b
+    → get_or a l 0 ≡ va → get_or b l 0 ≡ k → k < 64
+    → get_or r l 0 ≡ shl64 va k
+u64_shl_lane a b r l va k hr ha hb hva hvb hk =
+    u_bin_lane (λ x y. (x * (2 ^ (y % 64))) % U64_MOD) a b r l hr ha hb
+    ∙ ap (λ x. (x * (2 ^ (get_or b l 0 % 64))) % U64_MOD) hva
+    ∙ ap (λ y. (va * (2 ^ (y % 64))) % U64_MOD) hvb
+    ∙ ap (λ e. (va * (2 ^ e)) % U64_MOD) (omega hk)
+
+pub u64_shr_lane :
+    (a b r : List ℕ) (l va k : ℕ)
+    → r ≡ zip_with (λ x y. x / (2 ^ (y % 64))) a b → l < length a → l < length b
+    → get_or a l 0 ≡ va → get_or b l 0 ≡ k → k < 64
+    → get_or r l 0 ≡ va / 2 ^ k
+u64_shr_lane a b r l va k hr ha hb hva hvb hk =
+    u_bin_lane (λ x y. x / (2 ^ (y % 64))) a b r l hr ha hb
+    ∙ ap (λ x. x / (2 ^ (get_or b l 0 % 64))) hva
+    ∙ ap (λ y. va / (2 ^ (y % 64))) hvb
+    ∙ ap (λ e. va / (2 ^ e)) (omega hk)

@@ -1,0 +1,279 @@
+-- SPDX-License-Identifier: MIT
+-- Portable rasterization, 2D triangle edge/barycentric/perspective, block classification,
+-- 3D binary32/ℚ squared distance, toroidal wrap, and 16x16 Hi-Z tile reduction specs.
+-- Promoted from permissive GPU-stream proofs (`rust-sloth` ISC, `software-rasterizer` MIT,
+-- `SoftwareRenderer` MIT, `vksplat` Apache-2.0, `three-gpu-pathtracer` MIT, `EmberGL` MIT).
+
+from Prim.Native.Nat use bit_and, max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from Rattle.dsp_core.specs.Lanes use one32, zero32
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, binary32
+from RattleIntegers.Integer use eqb_ℤ, ltb_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌
+from native.Bool use eqb
+from native.List use get_or
+from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List
+
+-- ============================================================================
+-- 1. 2D triangle edge function, barycentric & perspective-correct specs
+-- ============================================================================
+
+abbrev pub orient_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+orient_q ax ay bx by cx cy =
+    (bx -ℚ ax) *ℚ (cy -ℚ ay) -ℚ (by -ℚ ay) *ℚ (cx -ℚ ax)
+
+abbrev pub orient32_spec : Float → Float → Float → Float → Float → Float → Float
+orient32_spec ax ay bx by cx cy =
+    sub binary32
+        (mul binary32 (sub binary32 bx ax) (sub binary32 cy ay))
+        (mul binary32 (sub binary32 by ay) (sub binary32 cx ax))
+
+abbrev pub edge_step32_spec : Float → Float → Float → Float
+edge_step32_spec w_row dx dw_dx =
+    add binary32 w_row (mul binary32 dx dw_dx)
+
+abbrev pub edge_inside_flag : Float → Float → Float → ℕ
+edge_inside_flag w0 w1 w2 =
+    let ok = (le zero32 w0 && le zero32 w1) && le zero32 w2 in
+    cond ok 1 0
+
+abbrev pub z_interp32_spec : Float → Float → Float → Float → Float → Float → Float
+z_interp32_spec v1z inv_a w1 w2 dz21 dz31 =
+    add binary32 v1z
+        (mul binary32 inv_a
+            (add binary32 (mul binary32 w1 dz21) (mul binary32 w2 dz31)))
+
+abbrev pub tri_det2d_f32 : Float → Float → Float → Float → Float → Float → Float
+tri_det2d_f32 ax ay bx by cx cy =
+    let e0x = sub binary32 bx ax in
+    let e0y = sub binary32 by ay in
+    let e1x = sub binary32 cx ax in
+    let e1y = sub binary32 cy ay in
+    sub binary32 (mul binary32 e0x e1y) (mul binary32 e1x e0y)
+
+abbrev pub bary2d_upstream_f32 :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float × Float × Float
+bary2d_upstream_f32 ax ay bx by cx cy px py =
+    let e0x = sub binary32 bx ax in
+    let e0y = sub binary32 by ay in
+    let e1x = sub binary32 cx ax in
+    let e1y = sub binary32 cy ay in
+    let v2x = sub binary32 px ax in
+    let v2y = sub binary32 py ay in
+    let det = sub binary32 (mul binary32 e0x e1y) (mul binary32 e1x e0y) in
+    let v = div binary32 (sub binary32 (mul binary32 v2x e1y) (mul binary32 e1x v2y)) det in
+    let w = div binary32 (sub binary32 (mul binary32 e0x v2y) (mul binary32 v2x e0y)) det in
+    let u = sub binary32 (sub binary32 one32 v) w in
+    (u, v, w)
+
+abbrev pub bary2d_hoisted_f32 :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float × Float × Float
+bary2d_hoisted_f32 ax ay e0x e0y e1x e1y inv_det px py =
+    let v2x = sub binary32 px ax in
+    let v2y = sub binary32 py ay in
+    let ev = sub binary32 (mul binary32 v2x e1y) (mul binary32 e1x v2y) in
+    let ew = sub binary32 (mul binary32 e0x v2y) (mul binary32 v2x e0y) in
+    let v = mul binary32 ev inv_det in
+    let w = mul binary32 ew inv_det in
+    let u = sub binary32 (sub binary32 one32 v) w in
+    (u, v, w)
+
+abbrev pub persp_bc_upstream_f32 :
+    Float → Float → Float → Float → Float → Float → Float × Float × Float
+persp_bc_upstream_f32 bx by bz w0 w1 w2 =
+    let w = add binary32 (add binary32 (mul binary32 bx w0) (mul binary32 by w1)) (mul binary32 bz w2) in
+    let px = mul binary32 (mul binary32 (div binary32 one32 w) bx) w0 in
+    let py = mul binary32 (mul binary32 (div binary32 one32 w) by) w1 in
+    let pz = mul binary32 (mul binary32 (div binary32 one32 w) bz) w2 in
+    (px, py, pz)
+
+abbrev pub persp_bc_hoisted_f32 :
+    Float → Float → Float → Float → Float → Float → Float × Float × Float
+persp_bc_hoisted_f32 bx by bz w0 w1 w2 =
+    let pw0 = mul binary32 bx w0 in
+    let pw1 = mul binary32 by w1 in
+    let pw2 = mul binary32 bz w2 in
+    let w = add binary32 (add binary32 pw0 pw1) pw2 in
+    let inv_w = div binary32 one32 w in
+    (mul binary32 pw0 inv_w, mul binary32 pw1 inv_w, mul binary32 pw2 inv_w)
+
+abbrev pub edge_ev_q : ℚ → ℚ → ℚ → ℚ → ℚ
+edge_ev_q e1x e1y v2x v2y = v2x *ℚ e1y -ℚ e1x *ℚ v2y
+
+abbrev pub edge_ew_q : ℚ → ℚ → ℚ → ℚ → ℚ
+edge_ew_q e0x e0y v2x v2y = e0x *ℚ v2y -ℚ v2x *ℚ e0y
+
+-- ============================================================================
+-- 2. Integer affine edge-equation & 4-corner block rasterizer classification
+-- ============================================================================
+
+abbrev pub CLASS_REJECT : ℕ
+CLASS_REJECT = 0
+
+abbrev pub CLASS_PARTIAL : ℕ
+CLASS_PARTIAL = 1
+
+abbrev pub CLASS_FULL : ℕ
+CLASS_FULL = 2
+
+abbrev pub edge_test_z : ℤ → Bool → Bool
+edge_test_z v tie = ltb_ℤ (pos 0) v || (eqb_ℤ v (pos 0) && tie)
+
+abbrev pub edge_eval_z : ℤ → ℤ → ℤ → ℤ → ℤ → ℤ
+edge_eval_z a b c x y = (a *ℤ x) +ℤ (b *ℤ y) +ℤ c
+
+abbrev pub tri_inside_z :
+    ℤ → ℤ → ℤ → Bool →
+    ℤ → ℤ → ℤ → Bool →
+    ℤ → ℤ → ℤ → Bool →
+    ℤ → ℤ → Bool
+tri_inside_z a0 b0 c0 t0 a1 b1 c1 t1 a2 b2 c2 t2 x y =
+    edge_test_z (edge_eval_z a0 b0 c0 x y) t0
+        && edge_test_z (edge_eval_z a1 b1 c1 x y) t1
+        && edge_test_z (edge_eval_z a2 b2 c2 x y) t2
+
+abbrev pub classify_block_bools_spec :
+    Bool → Bool → Bool →
+    Bool → Bool → Bool →
+    Bool → Bool → Bool →
+    Bool → Bool → Bool → ℕ
+classify_block_bools_spec e00_0 e00_1 e00_2 e01_0 e01_1 e01_2 e10_0 e10_1 e10_2 e11_0 e11_1 e11_2 =
+    let out0 = not e00_0 && not e01_0 && not e10_0 && not e11_0 in
+    let out1 = not e00_1 && not e01_1 && not e10_1 && not e11_1 in
+    let out2 = not e00_2 && not e01_2 && not e10_2 && not e11_2 in
+    let all0 = e00_0 && e01_0 && e10_0 && e11_0 in
+    let all1 = e00_1 && e01_1 && e10_1 && e11_1 in
+    let all2 = e00_2 && e01_2 && e10_2 && e11_2 in
+    cond (out0 || out1 || out2) CLASS_REJECT
+        (cond (all0 && all1 && all2) CLASS_FULL CLASS_PARTIAL)
+
+abbrev pub pack4_mask : Bool → Bool → Bool → Bool → ℕ
+pack4_mask b00 b01 b10 b11 =
+    cond b00 1 0 + cond b01 2 0 + cond b10 4 0 + cond b11 8 0
+
+abbrev pub classify_block_mask_spec : ℕ → ℕ → ℕ → ℕ
+classify_block_mask_spec m0 m1 m2 =
+    let k0 = bit_and m0 15 in
+    let k1 = bit_and m1 15 in
+    let k2 = bit_and m2 15 in
+    let any_out = eqb k0 0 || eqb k1 0 || eqb k2 0 in
+    let full = eqb (bit_and (bit_and k0 k1) k2) 15 in
+    cond any_out CLASS_REJECT
+        (cond full CLASS_FULL CLASS_PARTIAL)
+
+-- ============================================================================
+-- 3. 3D Euclidean squared distance (binary32 & ℚ) for KD-tree pruning
+-- ============================================================================
+
+abbrev pub dist2_3d_spec : Float → Float → Float → Float → Float → Float → Float
+dist2_3d_spec px py pz qx qy qz =
+    let dx = sub binary32 qx px in
+    let dy = sub binary32 qy py in
+    let dz = sub binary32 qz pz in
+    add binary32 (add binary32 (mul binary32 dx dx) (mul binary32 dy dy)) (mul binary32 dz dz)
+
+abbrev pub sqrt32_spec : Float → Float
+sqrt32_spec x = sqrt binary32 x
+
+abbrev pub dist3_spec : Float → Float → Float → Float → Float → Float → Float
+dist3_spec px py pz qx qy qz =
+    sqrt32_spec (dist2_3d_spec px py pz qx qy qz)
+
+abbrev pub dist2_3d_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+dist2_3d_q px py pz qx qy qz =
+    let dx = qx -ℚ px in
+    let dy = qy -ℚ py in
+    let dz = qz -ℚ pz in
+    (dx *ℚ dx +ℚ dy *ℚ dy) +ℚ dz *ℚ dz
+
+-- ============================================================================
+-- 4. 2D toroidal coordinate wrap & +Infinity binary32 constant
+-- ============================================================================
+
+abbrev pub pos_inf32 : Float
+pos_inf32 = of_bits binary32 2139095040
+
+abbrev pub torus_fwd : (size radius c p : ℕ) → ℕ
+torus_fwd size radius c p = (c + size + p - radius) % size
+
+abbrev pub torus_inv : (size radius c s : ℕ) → ℕ
+torus_inv size radius c s = (s + size + radius - c) % size
+
+-- ============================================================================
+-- 5. 16x16 2D Hi-Z tile row-wise & column-wise min/max reductions
+-- ============================================================================
+
+abbrev pub row_min_upto : List ℕ → ℕ → ℕ → ℕ
+row_min_upto zbuf row_off zero = get_or zbuf row_off 0
+row_min_upto zbuf row_off (suc k) =
+    min (row_min_upto zbuf row_off k) (get_or zbuf (row_off + suc k) 0)
+
+abbrev pub row_max_upto : List ℕ → ℕ → ℕ → ℕ
+row_max_upto zbuf row_off zero = get_or zbuf row_off 0
+row_max_upto zbuf row_off (suc k) =
+    max (row_max_upto zbuf row_off k) (get_or zbuf (row_off + suc k) 0)
+
+abbrev pub row16_min : List ℕ → ℕ → ℕ
+row16_min zbuf row_off = row_min_upto zbuf row_off 15
+
+abbrev pub row16_max : List ℕ → ℕ → ℕ
+row16_max zbuf row_off = row_max_upto zbuf row_off 15
+
+abbrev pub tile_min_rows : List ℕ → ℕ → ℕ → ℕ → ℕ
+tile_min_rows zbuf base_off pitch zero = row16_min zbuf base_off
+tile_min_rows zbuf base_off pitch (suc r) =
+    min (tile_min_rows zbuf base_off pitch r) (row16_min zbuf (base_off + suc r * pitch))
+
+abbrev pub tile_max_rows : List ℕ → ℕ → ℕ → ℕ → ℕ
+tile_max_rows zbuf base_off pitch zero = row16_max zbuf base_off
+tile_max_rows zbuf base_off pitch (suc r) =
+    max (tile_max_rows zbuf base_off pitch r) (row16_max zbuf (base_off + suc r * pitch))
+
+abbrev pub tile16x16_min : List ℕ → ℕ → ℕ → ℕ
+tile16x16_min zbuf base_off pitch = tile_min_rows zbuf base_off pitch 15
+
+abbrev pub tile16x16_max : List ℕ → ℕ → ℕ → ℕ
+tile16x16_max zbuf base_off pitch = tile_max_rows zbuf base_off pitch 15
+
+abbrev pub rect_row_min : List ℕ → ℕ → ℕ → ℕ
+rect_row_min _ _ zero = 65535
+rect_row_min hiz row_off (suc w) = min (rect_row_min hiz row_off w) (get_or hiz (row_off + w) 0)
+
+abbrev pub rect_min : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+rect_min _ _ _ _ zero = 65535
+rect_min hiz base_off pitch w (suc h) =
+    min (rect_min hiz base_off pitch w h) (rect_row_min hiz (base_off + h * pitch) w)
+
+abbrev pub rect_row_max : List ℕ → ℕ → ℕ → ℕ
+rect_row_max _ _ zero = 0
+rect_row_max hiz row_off (suc w) = max (rect_row_max hiz row_off w) (get_or hiz (row_off + w) 0)
+
+abbrev pub rect_max : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+rect_max _ _ _ _ zero = 0
+rect_max hiz base_off pitch w (suc h) =
+    max (rect_max hiz base_off pitch w h) (rect_row_max hiz (base_off + h * pitch) w)
+
+abbrev pub col_min_rows : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+col_min_rows zbuf base_off _ c zero = get_or zbuf (base_off + c) 0
+col_min_rows zbuf base_off pitch c (suc r) =
+    min (col_min_rows zbuf base_off pitch c r) (get_or zbuf (base_off + suc r * pitch + c) 0)
+
+abbrev pub col_max_rows : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+col_max_rows zbuf base_off _ c zero = get_or zbuf (base_off + c) 0
+col_max_rows zbuf base_off pitch c (suc r) =
+    max (col_max_rows zbuf base_off pitch c r) (get_or zbuf (base_off + suc r * pitch + c) 0)
+
+abbrev pub min16_fn : (ℕ → ℕ) → ℕ
+min16_fn f =
+    min (min (min (min (min (min (min (min (min (min (min (min (min (min (min
+        (f 0) (f 1)) (f 2)) (f 3)) (f 4)) (f 5)) (f 6)) (f 7))
+        (f 8)) (f 9)) (f 10)) (f 11)) (f 12)) (f 13)) (f 14)) (f 15)
+
+abbrev pub max16_fn : (ℕ → ℕ) → ℕ
+max16_fn f =
+    max (max (max (max (max (max (max (max (max (max (max (max (max (max (max
+        (f 0) (f 1)) (f 2)) (f 3)) (f 4)) (f 5)) (f 6)) (f 7))
+        (f 8)) (f 9)) (f 10)) (f 11)) (f 12)) (f 13)) (f 14)) (f 15)

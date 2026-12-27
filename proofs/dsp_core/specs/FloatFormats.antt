@@ -1,0 +1,428 @@
+-- Low-precision floating-point format bit-level specifications (BF16, FP16, FP8 E4M3/E5M2,
+-- MXFP4 E2M1, and R11G11B10F), IEEE-754 RNE carry bit, and binary16 order/radix keys.
+-- Promoted from OpenMathLib/OpenBLAS (`BSD-3-Clause`), NVIDIA/MatX (`BSD-3-Clause`),
+-- apache/tvm (`Apache-2.0`), NVIDIA/cutlass (`BSD-3-Clause`),
+-- tracel-ai/cubecl (`Apache-2.0 OR MIT`), and dubiousconst282/GLimpSW (`MIT`).
+
+from Prim.Native.Nat use bit_and, bit_or, log2, max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use to_f32
+from Rattle.core.specs.Numbers.F64 use from_bits
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use eq, le, lt, ne
+from RattleIeee.Convert use rounded
+from RattleIeee.Float use Float, binary32, binary64
+from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, ltb_ℤ, neg_ℤ, pos, ℤ
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Path use ◌≡◌
+
+-- ============================================================================
+-- 1. IEEE-754 Round-to-Nearest-Even (RNE) carry & binary32 bit-field helpers
+-- ============================================================================
+
+abbrev pub rne_inc : ℕ → ℕ → ℕ → ℕ
+rne_inc hi rem half = cond (ltb half rem || (eqb rem half && eqb (hi % 2) 1)) 1 0
+
+abbrev pub F32_ABS_MASK : ℕ
+F32_ABS_MASK = 2147483647
+
+abbrev pub F32_SIGN_DIV : ℕ
+F32_SIGN_DIV = 2147483648
+
+abbrev pub F32_INF_BITS : ℕ
+F32_INF_BITS = 2139095040
+
+abbrev pub f32_abs_bits : ℕ → ℕ
+f32_abs_bits b = bit_and b F32_ABS_MASK
+
+abbrev pub f32_exp_raw : ℕ → ℕ
+f32_exp_raw s = bit_and (s / 8388608) 255
+
+abbrev pub f32_mant_bits : ℕ → ℕ
+f32_mant_bits s = bit_and s 8388607
+
+abbrev pub f32_sign16 : ℕ → ℕ
+f32_sign16 b = bit_and (b / 65536) 32768
+
+abbrev pub f32_sign_fp8 : ℕ → ℕ
+f32_sign_fp8 s = bit_and (s / 16777216) 128
+
+abbrev pub f32_is_nan_bits : ℕ → Bool
+f32_is_nan_bits b = ltb F32_INF_BITS (f32_abs_bits b)
+
+-- ============================================================================
+-- 2. BFloat16 (BF16) <-> binary32 / binary64
+-- ============================================================================
+
+abbrev pub BF16_CANON_NAN : ℕ
+BF16_CANON_NAN = 32767
+
+abbrev pub BF16_INF_BITS : ℕ
+BF16_INF_BITS = 32640
+
+-- 5-case BF16 -> binary32 bit widening (FTZ denormals, quiet NaN payload preserved).
+abbrev pub bf16_to_f32_bits_spec : ℕ → ℕ
+bf16_to_f32_bits_spec b =
+    let top = bit_and b 65408 in
+    cond (eqb top 0)
+        0
+        (cond (eqb top 32768)
+            2147483648
+            (cond (eqb top 32640 || eqb top 65408)
+                (cond (eqb (bit_and b 127) 0)
+                    (b * 65536)
+                    ((bit_or b 64) * 65536))
+                (b * 65536)))
+
+abbrev pub bf16_to_f64_spec : ℕ → Float
+bf16_to_f64_spec b = rounded binary64 (to_f32 (bf16_to_f32_bits_spec b))
+
+-- Branchless 16-bit BF16 canonicalization before << 16 widening.
+abbrev pub bf16_branchless_16 : ℕ → ℕ
+bf16_branchless_16 b =
+    let a = bit_and b 32767 in
+    let flushed = cond (ltb a 128) (bit_and b 32768) b in
+    cond (ltb 32640 a) (bit_or flushed 64) flushed
+
+-- binary32 -> BF16 round-to-nearest-even (RNE).
+abbrev pub f32_to_bf16_spec : ℕ → ℕ
+f32_to_bf16_spec b =
+    cond (f32_is_nan_bits b)
+        BF16_CANON_NAN
+        ((b + 32767 + bit_and (b / 65536) 1) / 65536)
+
+abbrev pub bf16_rne_law : ℕ → ℕ → Type 0
+bf16_rne_law b r =
+    let mag = b % F32_SIGN_DIV in
+    let hi = mag / 65536 in
+    let lo = mag % 65536 in
+    r % 32768 ≡ hi + rne_inc hi lo 32768
+
+-- ============================================================================
+-- 3. IEEE-754 binary16 (FP16) <-> binary32 & total-order integer/radix keys
+-- ============================================================================
+
+abbrev pub FP16_OVERFLOW_BITS : ℕ
+FP16_OVERFLOW_BITS = 1199566848
+
+abbrev pub FP16_NORM_MIN_BITS : ℕ
+FP16_NORM_MIN_BITS = 947912704
+
+abbrev pub FP16_EXP_BIAS_DIFF : ℕ
+FP16_EXP_BIAS_DIFF = 939524096
+
+abbrev pub FP16_NORM_SPAN : ℕ
+FP16_NORM_SPAN = 251654144
+
+abbrev pub FP16_UNDERFLOW_BITS : ℕ
+FP16_UNDERFLOW_BITS = 855638016
+
+abbrev pub FP16_CANON_NAN : ℕ
+FP16_CANON_NAN = 32767
+
+abbrev pub FP16_INF_BITS : ℕ
+FP16_INF_BITS = 31744
+
+abbrev pub fp16_subnormal_mag : ℕ → ℕ
+fp16_subnormal_mag abs_bits =
+    let exp = abs_bits / 8388608 in
+    let shift = 126 - exp in
+    let sig = bit_or (bit_and abs_bits 8388607) 8388608 in
+    let half = 2 ^ (shift - 1) in
+    let round_bias = (half - 1) + bit_and (sig / 2 ^ shift) 1 in
+    (sig + round_bias) / 2 ^ shift
+
+abbrev pub f32_to_fp16_spec : ℕ → ℕ
+f32_to_fp16_spec b =
+    let sign = f32_sign16 b in
+    let abs_bits = f32_abs_bits b in
+    cond (ltb F32_INF_BITS abs_bits)
+        FP16_CANON_NAN
+        (cond (leb FP16_OVERFLOW_BITS abs_bits)
+            (bit_or sign FP16_INF_BITS)
+            (cond (leb FP16_NORM_MIN_BITS abs_bits)
+                (let u = abs_bits - FP16_EXP_BIAS_DIFF in
+                 let round_bias = 4095 + bit_and (u / 8192) 1 in
+                 bit_or sign ((u + round_bias) / 8192))
+                (cond (leb abs_bits FP16_UNDERFLOW_BITS)
+                    sign
+                    (bit_or sign (fp16_subnormal_mag abs_bits)))))
+
+abbrev pub fp16_normal_rne_law : ℕ → ℕ → Type 0
+fp16_normal_rne_law b r =
+    let u = (b % F32_SIGN_DIV) - FP16_EXP_BIAS_DIFF in
+    let hi = u / 8192 in
+    let lo = u % 8192 in
+    r % 32768 ≡ hi + rne_inc hi lo 4096
+
+abbrev pub fp16_subnormal_rne_law : ℕ → ℕ → Type 0
+fp16_subnormal_rne_law b r =
+    let abs_bits = b % F32_SIGN_DIV in
+    let shift = 126 - abs_bits / 8388608 in
+    let sig = (abs_bits % 8388608) + 8388608 in
+    let hi = sig / 2 ^ shift in
+    let lo = sig % 2 ^ shift in
+    let half = 2 ^ (shift - 1) in
+    r % 32768 ≡ hi + rne_inc hi lo half
+
+abbrev pub fp16_abs : ℕ → ℕ
+fp16_abs b = b % 32768
+
+abbrev pub fp16_sign : ℕ → Bool
+fp16_sign b = leb 32768 b
+
+abbrev pub fp16_is_nan : ℕ → Bool
+fp16_is_nan b = ltb 31744 (fp16_abs b)
+
+abbrev pub fp16_to_f32_bits : ℕ → ℕ
+fp16_to_f32_bits b =
+    let a = fp16_abs b in
+    let sign32 = cond (fp16_sign b) 2147483648 0 in
+    cond (leb 1024 a && ltb a 31744)
+      (sign32 + (a * 8192 + 939524096))
+      (cond (leb 31744 a)
+        (sign32 + (2139095040 + a % 1024 * 8192))
+        (cond (ltb 0 a)
+          (let scale = 10 - log2 a in
+           let exp = 113 - scale in
+           let mant = a * 2 ^ (13 + scale) - 8388608 in
+           sign32 + (exp * 8388608 + mant))
+          sign32))
+
+abbrev pub fp16_to_f32 : ℕ → Float
+fp16_to_f32 b = of_bits binary32 (fp16_to_f32_bits b)
+
+abbrev pub fp16_eq_ieee : ℕ → ℕ → Bool
+fp16_eq_ieee a b = eq (fp16_to_f32 a) (fp16_to_f32 b)
+
+abbrev pub fp16_ne_ieee : ℕ → ℕ → Bool
+fp16_ne_ieee a b = ne (fp16_to_f32 a) (fp16_to_f32 b)
+
+abbrev pub fp16_lt_ieee : ℕ → ℕ → Bool
+fp16_lt_ieee a b = lt (fp16_to_f32 a) (fp16_to_f32 b)
+
+abbrev pub fp16_gt_ieee : ℕ → ℕ → Bool
+fp16_gt_ieee a b = lt (fp16_to_f32 b) (fp16_to_f32 a)
+
+abbrev pub fp16_le_ieee : ℕ → ℕ → Bool
+fp16_le_ieee a b = le (fp16_to_f32 a) (fp16_to_f32 b)
+
+abbrev pub fp16_ge_ieee : ℕ → ℕ → Bool
+fp16_ge_ieee a b = le (fp16_to_f32 b) (fp16_to_f32 a)
+
+abbrev pub fp16_ordered_key : ℕ → ℤ
+fp16_ordered_key b = cond (fp16_sign b) (neg_ℤ (pos (fp16_abs b))) (pos (fp16_abs b))
+
+abbrev pub fp16_radix_key : ℕ → Bool → ℕ
+fp16_radix_key b is_ascend =
+    let u = cond (fp16_sign b) (32768 - fp16_abs b) (32768 + fp16_abs b) in
+    cond is_ascend u (65535 - u)
+
+abbrev pub fp16_lt_int : ℕ → ℕ → Bool
+fp16_lt_int a b =
+    not (fp16_is_nan a) && not (fp16_is_nan b) && ltb_ℤ (fp16_ordered_key a) (fp16_ordered_key b)
+
+abbrev pub fp16_eq_int : ℕ → ℕ → Bool
+fp16_eq_int a b =
+    not (fp16_is_nan a) && not (fp16_is_nan b) && eqb_ℤ (fp16_ordered_key a) (fp16_ordered_key b)
+
+abbrev pub fp16_le_int : ℕ → ℕ → Bool
+fp16_le_int a b =
+    not (fp16_is_nan a) && not (fp16_is_nan b) && leb_ℤ (fp16_ordered_key a) (fp16_ordered_key b)
+
+abbrev pub fp16_ne_int : ℕ → ℕ → Bool
+fp16_ne_int a b = not (fp16_eq_int a b)
+
+abbrev pub fp16_has_nan_upto : List ℕ → ℕ → Bool
+fp16_has_nan_upto _ zero = false
+fp16_has_nan_upto xs (suc n) = fp16_has_nan_upto xs n || fp16_is_nan (get_or xs n 0)
+
+-- ============================================================================
+-- 4. FP8 (E4M3 & E5M2, RNE with satfinite clamping)
+-- ============================================================================
+
+abbrev pub f32_to_e4m3_ref : ℕ → ℕ
+f32_to_e4m3_ref s =
+    let sign = f32_sign_fp8 s in
+    let abs_s = f32_abs_bits s in
+    let exp_raw = f32_exp_raw s in
+    let mant0 = f32_mant_bits s in
+    cond (ltb 2139095040 abs_s) 127 (
+    cond (eqb abs_s 2139095040) (bit_or sign 126) (
+    cond (leb 121 exp_raw && leb exp_raw 134) (
+        let u0 = bit_or ((exp_raw - 120) * 8) (mant0 / 1048576) in
+        let rbit = bit_and (mant0 / 524288) 1 in
+        let sticky = not (eqb (bit_and mant0 524287) 0) in
+        let inc = (eqb rbit 1 && sticky) || (eqb rbit 1 && eqb (bit_and u0 1) 1) in
+        let u1 = cond inc (u0 + 1) u0 in
+        let u2 = cond (ltb 126 u1) (bit_or sign 126) u1 in
+        bit_or u2 sign
+    ) (
+    cond (ltb exp_raw 121) (
+        let rshift = 121 - exp_raw in
+        let mant_s = cond (ltb rshift 32) ((bit_or mant0 8388608) / 2 ^ rshift) 0 in
+        let sticky0 = cond (ltb rshift 32) (not (eqb (bit_and (bit_or mant0 8388608) (2 ^ rshift - 1)) 0)) false in
+        let u0 = bit_and (mant_s / 1048576) 7 in
+        let rbit = bit_and (mant_s / 524288) 1 in
+        let sticky = sticky0 || not (eqb (bit_and mant_s 524287) 0) in
+        let inc = (eqb rbit 1 && sticky) || (eqb rbit 1 && eqb (bit_and u0 1) 1) in
+        let u1 = cond inc (u0 + 1) u0 in
+        let u2 = cond (ltb 126 u1) (bit_or sign 126) u1 in
+        bit_or u2 sign
+    ) (
+    cond (eqb exp_raw 135) (
+        let mtmp = mant0 / 1048576 in
+        cond (ltb mtmp 7) (
+            let u0 = bit_or 120 mtmp in
+            let rbit = bit_and (mant0 / 524288) 1 in
+            let sticky = not (eqb (bit_and mant0 524287) 0) in
+            let inc = (eqb rbit 1 && sticky) || (eqb rbit 1 && eqb (bit_and u0 1) 1) in
+            let u1 = cond inc (u0 + 1) u0 in
+            let u2 = cond (ltb 126 u1) (bit_or sign 126) u1 in
+            bit_or u2 sign
+        ) (bit_or sign 126)
+    ) (bit_or sign 126)))))
+
+abbrev pub f32_to_e5m2_ref : ℕ → ℕ
+f32_to_e5m2_ref s =
+    let sign = f32_sign_fp8 s in
+    let abs_s = f32_abs_bits s in
+    let exp_raw = f32_exp_raw s in
+    let mant0 = f32_mant_bits s in
+    cond (ltb 2139095040 abs_s) 127 (
+    cond (eqb abs_s 2139095040) (bit_or sign 123) (
+    cond (leb 113 exp_raw && leb exp_raw 142) (
+        let u0 = bit_or ((exp_raw - 112) * 4) (mant0 / 2097152) in
+        let rbit = bit_and (mant0 / 1048576) 1 in
+        let sticky = not (eqb (bit_and mant0 1048575) 0) in
+        let inc = (eqb rbit 1 && sticky) || (eqb rbit 1 && eqb (bit_and u0 1) 1) in
+        let u1 = cond inc (u0 + 1) u0 in
+        let u2 = cond (ltb 123 u1) (bit_or sign 123) u1 in
+        bit_or u2 sign
+    ) (
+    cond (ltb exp_raw 113) (
+        let rshift = 113 - exp_raw in
+        let mant_s = cond (ltb rshift 32) ((bit_or mant0 8388608) / 2 ^ rshift) 0 in
+        let sticky0 = cond (ltb rshift 32) (not (eqb (bit_and (bit_or mant0 8388608) (2 ^ rshift - 1)) 0)) false in
+        let u0 = bit_and (mant_s / 2097152) 3 in
+        let rbit = bit_and (mant_s / 1048576) 1 in
+        let sticky = sticky0 || not (eqb (bit_and mant_s 1048575) 0) in
+        let inc = (eqb rbit 1 && sticky) || (eqb rbit 1 && eqb (bit_and u0 1) 1) in
+        let u1 = cond inc (u0 + 1) u0 in
+        let u2 = cond (ltb 123 u1) (bit_or sign 123) u1 in
+        bit_or u2 sign
+    ) (
+    cond (eqb exp_raw 143) (
+        let mtmp = mant0 / 2097152 in
+        cond (ltb mtmp 3) (
+            let u0 = bit_or 124 mtmp in
+            let rbit = bit_and (mant0 / 1048576) 1 in
+            let sticky = not (eqb (bit_and mant0 1048575) 0) in
+            let inc = (eqb rbit 1 && sticky) || (eqb rbit 1 && eqb (bit_and u0 1) 1) in
+            let u1 = cond inc (u0 + 1) u0 in
+            let u2 = cond (ltb 123 u1) (bit_or sign 123) u1 in
+            bit_or u2 sign
+        ) (bit_or sign 123)
+    ) (bit_or sign 123)))))
+
+abbrev pub f32_to_e4m3_branchless : ℕ → ℕ
+f32_to_e4m3_branchless s =
+    let sign = f32_sign_fp8 s in
+    let abs_s = f32_abs_bits s in
+    let x = min abs_s 1138753536 in
+    let exp_f32 = x / 8388608 in
+    let e = min (max exp_f32 116) 121 in
+    let sh = 141 - e in
+    let base = cond (ltb x 1015021568) (bit_or (bit_and x 8388607) 8388608) (x - 1006632960) in
+    let lsb = bit_and (base / 2 ^ sh) 1 in
+    let round_bias = 2 ^ (sh - 1) - 1 in
+    let u = (base + round_bias + lsb) / 2 ^ sh in
+    cond (ltb 2139095040 abs_s) 127 (bit_or sign u)
+
+abbrev pub f32_to_e5m2_branchless : ℕ → ℕ
+f32_to_e5m2_branchless s =
+    let sign = f32_sign_fp8 s in
+    let abs_s = f32_abs_bits s in
+    let x = min abs_s 1197473792 in
+    let exp_f32 = x / 8388608 in
+    let e = min (max exp_f32 109) 113 in
+    let sh = 134 - e in
+    let base = cond (ltb x 947912704) (bit_or (bit_and x 8388607) 8388608) (x - 939524096) in
+    let lsb = bit_and (base / 2 ^ sh) 1 in
+    let round_bias = 2 ^ (sh - 1) - 1 in
+    let u = (base + round_bias + lsb) / 2 ^ sh in
+    cond (ltb 2139095040 abs_s) 127 (bit_or sign u)
+
+-- ============================================================================
+-- 5. MXFP4 (E2M1) -> binary64
+-- ============================================================================
+
+abbrev pub fp4_to_f64_bits_spec : ℕ → ℕ
+fp4_to_f64_bits_spec x =
+    cond (eqb (x % 16) 0)  0x0000000000000000
+    (cond (eqb (x % 16) 1) 0x3FE0000000000000
+    (cond (eqb (x % 16) 2) 0x3FF0000000000000
+    (cond (eqb (x % 16) 3) 0x3FF8000000000000
+    (cond (eqb (x % 16) 4) 0x4000000000000000
+    (cond (eqb (x % 16) 5) 0x4008000000000000
+    (cond (eqb (x % 16) 6) 0x4010000000000000
+    (cond (eqb (x % 16) 7) 0x4018000000000000
+    (cond (eqb (x % 16) 8) 0x8000000000000000
+    (cond (eqb (x % 16) 9) 0xBFE0000000000000
+    (cond (eqb (x % 16) 10) 0xBFF0000000000000
+    (cond (eqb (x % 16) 11) 0xBFF8000000000000
+    (cond (eqb (x % 16) 12) 0xC000000000000000
+    (cond (eqb (x % 16) 13) 0xC008000000000000
+    (cond (eqb (x % 16) 14) 0xC010000000000000
+    0xC018000000000000))))))))))))))
+
+abbrev pub fp4_to_f64_spec : ℕ → Float
+fp4_to_f64_spec x = from_bits (fp4_to_f64_bits_spec x)
+
+-- ============================================================================
+-- 6. R11G11B10F packed unsigned float
+-- ============================================================================
+
+abbrev pub LO_BIAS_F11 : ℕ
+LO_BIAS_F11 = 939524096
+
+abbrev pub HI_F11 : ℕ
+HI_F11 = 1199439872
+
+abbrev pub HI_F10 : ℕ
+HI_F10 = 1199308800
+
+abbrev pub MAX_F11 : ℕ
+MAX_F11 = 1983
+
+abbrev pub MAX_F10 : ℕ
+MAX_F10 = 991
+
+abbrev pub clamp_f32_bits_f11 : ℕ → ℕ → ℕ
+clamp_f32_bits_f11 x hi = cond (leb F32_SIGN_DIV x) LO_BIAS_F11 (min (max x LO_BIAS_F11) hi)
+
+abbrev pub pack_f11_spec : ℕ → ℕ
+pack_f11_spec x = (clamp_f32_bits_f11 x HI_F11 - LO_BIAS_F11) / 131072
+
+abbrev pub pack_f10_spec : ℕ → ℕ
+pack_f10_spec x = (clamp_f32_bits_f11 x HI_F10 - LO_BIAS_F11) / 262144
+
+abbrev pub pack_r11g11b10f_spec : ℕ → ℕ → ℕ → ℕ
+pack_r11g11b10f_spec r g b = pack_f11_spec r * 2097152 + pack_f11_spec g * 1024 + pack_f10_spec b
+
+abbrev pub unpack_f11_spec : ℕ → ℕ
+unpack_f11_spec c = bit_and ((c * 131072) % 4294967296) 268304384 + LO_BIAS_F11
+
+abbrev pub unpack_f10_spec : ℕ → ℕ
+unpack_f10_spec c = bit_and ((c * 262144) % 4294967296) 268173312 + LO_BIAS_F11
+
+abbrev pub unpack_r_spec : ℕ → ℕ
+unpack_r_spec p = unpack_f11_spec (p / 2097152)
+
+abbrev pub unpack_g_spec : ℕ → ℕ
+unpack_g_spec p = unpack_f11_spec (p / 1024)
+
+abbrev pub unpack_b_spec : ℕ → ℕ
+unpack_b_spec p = unpack_f10_spec p

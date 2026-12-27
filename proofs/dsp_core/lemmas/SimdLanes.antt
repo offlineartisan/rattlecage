@@ -3,18 +3,24 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-select_lanes, get_or-zip_with, get_or-zip_with3
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+from Rattle.core.specs.Numbers.Int use wrapped
 from Rattle.core.specs.Numbers.Simd use bools, select_lanes, zip_with3
 from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32, lane_z
 from Rattle.dsp_core.specs.Lemmas.Canon use
     add-canon-l, add-canon-r, div-canon-l, div-canon-r, mul-canon-l, mul-canon-r, sub-canon-l, sub-canon-r
-from RattleIeee.Arithmetic use add, div, mul, mul_add, sqrt, sub
+from RattleIeee.Arithmetic use Rounding, add, div, mul, mul_add, sqrt, sub, to_whole, toward_zero
 from RattleIeee.Compare use le, lt
 from RattleIeee.Convert use rounded
 from RattleIeee.Float use Float, Format, binary32, canonical_nan, canonicalize, neg, with_sign
 from RattleIntegers.Integer use pos, ℤ
-from native.List use get_elem?, get_or, get_or-map, length, replicate
+from RattleIntegers.Proofs.Integer use integers
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use IntTy
+from native.List use get_elem?, get_or, get_or-map, get_or-set-ne, get_or-set_same, length, replicate, set
 from std.Bool use Bool, cond, false
 from std.List use List, [], map, zip_with, ◌∷◌
+from std.Logic use ◌≢◌
 from std.Option use some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
@@ -292,3 +298,78 @@ pub simd_f32_to_u :
     → get_or r l 0 ≡ f (lane_f32 a l)
 simd_f32_to_u f a r l eq ia =
     ap (λ xs. get_or xs l 0) eq ∙ get_or-map-lt f a l canonical_nan 0 ia
+
+-- Generic `get_elem? -> get_or`, slice-update lane preservation, exact min/max/trunc SIMD lanes,
+-- and signed-lane splat / i32 wrapping helpers.
+-- Promoted from alibaba/MNN (`Apache-2.0`), sekrit-twc/zimg (`WTFPL`), ArthurBrussee/brush (`Apache-2.0`),
+-- microsoft/DirectXTex (`MIT`), knightcrawler25/GLSL-PathTracer (`MIT`), and playcanvas/supersplat (`MIT`).
+pub get_or_of_some :
+    {A : Type 0} (xs : List A) (i : ℕ) (v d : A)
+    → get_elem? xs i ≡ some v → get_or xs i d ≡ v
+get_or_of_some [] _ _ _ eq = absurd (cc only eq)
+get_or_of_some (_ ∷ _) zero _ _ eq = cc only eq
+get_or_of_some (_ ∷ xs) (suc i) v d eq = get_or_of_some xs i v d eq
+
+pub lane_f32_set_same :
+    (xs : List Float) (idx : ℕ) (v : Float) → idx < length xs
+    → lane_f32 (set xs idx v) idx ≡ v
+lane_f32_set_same xs idx v h = get_or-set_same xs idx v canonical_nan h
+
+pub lane_f32_set_other :
+    (xs : List Float) (idx k : ℕ) (v : Float) → k ≢ idx
+    → lane_f32 (set xs idx v) k ≡ lane_f32 xs k
+lane_f32_set_other xs idx k v h = get_or-set-ne xs idx k v canonical_nan (λ p. h (sym p))
+
+pub clane_f32_set_same :
+    (xs : List Float) (idx : ℕ) (v : Float) → idx < length xs
+    → clane_f32 (set xs idx v) idx ≡ canonicalize v
+clane_f32_set_same xs idx v h = ap canonicalize (lane_f32_set_same xs idx v h)
+
+pub clane_f32_set_other :
+    (xs : List Float) (idx k : ℕ) (v : Float) → k ≢ idx
+    → clane_f32 (set xs idx v) k ≡ clane_f32 xs k
+clane_f32_set_other xs idx k v h = ap canonicalize (lane_f32_set_other xs idx k v h)
+
+pub simd_f32_exact_bin :
+    (op : Float → Float → Float) (a b r : List Float) (l : ℕ)
+    → r ≡ zip_with op a b → l < length a → l < length b
+    → lane_f32 r l ≡ op (lane_f32 a l) (lane_f32 b l)
+simd_f32_exact_bin op a b r l eq ia ib =
+    ap (λ xs. get_or xs l canonical_nan) eq
+    ∙ get_or-zip_with op a b l canonical_nan canonical_nan canonical_nan ia ib
+
+pub simd_f32_max_lane :
+    (a b r : List Float) (l : ℕ)
+    → r ≡ zip_with greatest a b → l < length a → l < length b
+    → lane_f32 r l ≡ greatest (lane_f32 a l) (lane_f32 b l)
+simd_f32_max_lane = simd_f32_exact_bin greatest
+
+pub simd_f32_min_lane :
+    (a b r : List Float) (l : ℕ)
+    → r ≡ zip_with least a b → l < length a → l < length b
+    → lane_f32 r l ≡ least (lane_f32 a l) (lane_f32 b l)
+simd_f32_min_lane = simd_f32_exact_bin least
+
+pub simd_to_whole32 :
+    (mode : Rounding) (a r : List Float) (l : ℕ)
+    → map canonicalize r ≡ map (to_whole mode binary32) a → l < length a
+    → clane_f32 r l ≡ to_whole mode binary32 (lane_f32 a l)
+simd_to_whole32 mode a r l eq ia =
+    sym (get_or-map r canonical_nan l canonicalize)
+    ∙ ap (λ xs. get_or xs l canonical_nan) eq
+    ∙ get_or-map-lt (to_whole mode binary32) a l canonical_nan canonical_nan ia
+
+pub simd_trunc32 :
+    (a r : List Float) (l : ℕ)
+    → map canonicalize r ≡ map (to_whole toward_zero binary32) a → l < length a
+    → clane_f32 r l ≡ to_whole toward_zero binary32 (lane_f32 a l)
+simd_trunc32 a r l eq ia = simd_to_whole32 toward_zero a r l eq ia
+
+pub splat_z_lane :
+    (n : ℕ) (v : ℤ) (vec : List ℤ) (l : ℕ)
+    → vec ≡ replicate n v → l < n → lane_z vec l ≡ v
+splat_z_lane n v vec l eq lt =
+    ap (λ xs. get_or xs l (pos 0)) eq ∙ get_or_replicate n v (pos 0) l lt
+
+pub wrap_i32_eq_wrapped : (z : ℤ) → wrap IntTy.i32 z ≡ wrapped 32 z
+wrap_i32_eq_wrapped _ = grind only (integers)

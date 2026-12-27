@@ -1,0 +1,148 @@
+-- Reusable bit- and byte-level specifications: byte-order reversal (bswap16/32/64),
+-- SWAR 64-bit bit-reversal steps, 64-bit set-bit iteration, prefix popcount & 8-byte
+-- bit transpose, and 64-bit-packed 2D BitImage separable 3x3 dilation.
+-- Promoted from KhronosGroup/KTX-Software (`Apache-2.0`), ginkgo-project/ginkgo (`BSD-3-Clause`),
+-- KhronosGroup/SPIRV-Cross (`Apache-2.0`), AcademySoftwareFoundation/openvdb (`Apache-2.0`),
+-- and jpcy/xatlas (`MIT`).
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+pub from Rattle.core.specs.Numbers.Bits use big_endian, little_endian, of_little_endian
+from native.Bits use test_bit
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- ============================================================================
+-- 1. Byte-order reversal specs (KTX-Software)
+-- ============================================================================
+
+abbrev pub bswap16_spec : ℕ → ℕ
+bswap16_spec x = of_little_endian (big_endian 2 x)
+
+abbrev pub bswap32_spec : ℕ → ℕ
+bswap32_spec x = of_little_endian (big_endian 4 x)
+
+abbrev pub bswap64_spec : ℕ → ℕ
+bswap64_spec x = of_little_endian (big_endian 8 x)
+
+-- ============================================================================
+-- 2. SWAR 64-bit bit-reversal & reflective mask checkers (ginkgo)
+-- ============================================================================
+
+abbrev pub bool_eq : Bool → Bool → Bool
+bool_eq true true = true
+bool_eq false false = true
+bool_eq _ _ = false
+
+abbrev pub check_mask : ℕ → ℕ → ℕ → Bool
+check_mask _ _ zero = true
+check_mask mask k (suc n) =
+    bool_eq (eqb (mask / 2 ^ n % 2) 1) (eqb (n / k % 2) 0) && check_mask mask k n
+
+abbrev pub swar_step : ℕ → ℕ → ℕ → ℕ
+swar_step k mask x =
+    bit_or ((bit_and x mask * 2 ^ k) % 2 ^ 64) (bit_and (x / 2 ^ k) mask)
+
+abbrev pub flip_idx : ℕ → ℕ → ℕ
+flip_idx k i = cond (eqb (i / k % 2) 0) (i + k) (i - k)
+
+abbrev pub check_flip_comp : ℕ → Bool
+check_flip_comp zero = true
+check_flip_comp (suc n) =
+    eqb (flip_idx 1 (flip_idx 2 (flip_idx 4 (flip_idx 8 (flip_idx 16 (flip_idx 32 n)))))) (63 - n)
+    && check_flip_comp n
+
+abbrev pub check_flip_lt64 : ℕ → ℕ → Bool
+check_flip_lt64 _ zero = true
+check_flip_lt64 k (suc n) = ltb (flip_idx k n) 64 && check_flip_lt64 k n
+
+-- ============================================================================
+-- 3. 64-bit bitset iteration & ascending-index predicates (SPIRV-Cross)
+-- ============================================================================
+
+abbrev pub set_bits_from : ℕ → ℕ → ℕ → List ℕ
+set_bits_from _ zero _ = []
+set_bits_from w (suc rem) i =
+    cond (test_bit w i) [ i ] [] ++ set_bits_from w rem (suc i)
+
+abbrev pub set_bits64 : ℕ → List ℕ
+set_bits64 w = set_bits_from w 64 0
+
+abbrev pub StrictlyAscending : List ℕ → Type 0
+StrictlyAscending [] = Unit {0}
+StrictlyAscending (_ ∷ []) = Unit {0}
+StrictlyAscending (a ∷ b ∷ rest) = (a < b) × StrictlyAscending (b ∷ rest)
+
+abbrev pub AllGe : ℕ → List ℕ → Type 0
+AllGe _ [] = Unit {0}
+AllGe lo (x ∷ xs) = (lo ≤ x) × AllGe lo xs
+
+-- ============================================================================
+-- 4. Prefix popcount & 8-byte bit transpose (openvdb)
+-- ============================================================================
+
+abbrev pub bit_at : ℕ → ℕ → ℕ
+bit_at w k = (w / 2 ^ k) % 2
+
+abbrev pub prefix_pop : ℕ → ℕ → ℕ
+prefix_pop w zero = bit_at w 0
+prefix_pop w (suc k) = prefix_pop w k + bit_at w (suc k)
+
+abbrev pub pack_bytes8 : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+pack_bytes8 c0 c1 c2 c3 c4 c5 c6 c7 =
+    c0
+    + c1 * 256
+    + c2 * 65536
+    + c3 * 16777216
+    + c4 * 4294967296
+    + c5 * 1099511627776
+    + c6 * 281474976710656
+    + c7 * 72057594037927936
+
+abbrev pub byte_bits_packed : ℕ → ℕ
+byte_bits_packed src =
+    let b = src % 256 in
+    pack_bytes8
+        (bit_at b 0) (bit_at b 1) (bit_at b 2) (bit_at b 3)
+        (bit_at b 4) (bit_at b 5) (bit_at b 6) (bit_at b 7)
+
+-- ============================================================================
+-- 5. 64-bit-packed 2D BitImage separable 3x3 dilation (xatlas)
+-- ============================================================================
+
+abbrev pub bit_image_stride : ℕ → ℕ
+bit_image_stride w = (w + 63) / 64
+
+abbrev pub bit_image_get : List ℕ → ℕ → ℕ → ℕ → Bool
+bit_image_get buf stride x y = test_bit (get_or buf (y * stride + x / 64) 0) (x % 64)
+
+abbrev pub row_bit_or3 : List ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+row_bit_or3 buf w stride x y =
+    bit_image_get buf stride x y
+    || (ltb 0 x && bit_image_get buf stride (x - 1) y)
+    || (ltb (x + 1) w && bit_image_get buf stride (x + 1) y)
+
+abbrev pub dilate3x3_bit : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+dilate3x3_bit buf w h stride x y =
+    row_bit_or3 buf w stride x y
+    || (ltb 0 y && row_bit_or3 buf w stride x (y - 1))
+    || (ltb (y + 1) h && row_bit_or3 buf w stride x (y + 1))
+
+abbrev pub last_word_mask : ℕ → ℕ
+last_word_mask w = cond (eqb (w % 64) 0) 18446744073709551615 (2 ^ (w % 64) - 1)
+
+abbrev pub vert_word_or3 : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+vert_word_or3 buf h stride y wx =
+    bit_or
+        (bit_or
+            (get_or buf ((cond (ltb 0 y) (y - 1) y) * stride + wx) 0)
+            (get_or buf (y * stride + wx) 0))
+        (get_or buf ((cond (ltb (y + 1) h) (y + 1) y) * stride + wx) 0)
+
+abbrev pub vert_bit_or3 : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+vert_bit_or3 buf w h stride x y =
+    ltb x w
+    && (bit_image_get buf stride x y
+        || (ltb 0 y && bit_image_get buf stride x (y - 1))
+        || (ltb (y + 1) h && bit_image_get buf stride x (y + 1)))

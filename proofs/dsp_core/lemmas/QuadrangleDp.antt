@@ -1,0 +1,353 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom algebraic proofs for 1D weighted SSE clustering, Yao's Quadrangle Inequality (ℚ),
+-- and Divide-and-Conquer DP optimal split-point monotonicity & uniqueness (ℚ & ℕ/u64).
+-- Promoted from permissive GPU-stream proofs (`playcanvas/splat-transform` MIT).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.QuadrangleDp use
+    IsMinSplit_q, IsSmallestMinU64, QI_q, QI_table, block_cost_q, cand_cost_u64, cost_at,
+    sum_sq_dev_q, sum_w_list_q, sum_wx_q, sum_wxx_q
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, square, ◌&◌, ◌✕◌
+from native.List use get_or
+from reals.Rational.Rat use inv, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatFacts use <_irrefl, <_of_<_of_≤, inv-pos, mul-inv_of_pos
+from reals.Rational.RatLaws use total, ℚ_algebra
+from reals.Solver.Linear use of_<, over, refute, ◌&◌ as ◌&l◌
+from reals.Solver.Poly use follows as pfollows
+from reals.Solver.RatSolve use fold-//, reify as rreify
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- ============================================================================
+-- 1. Exact weighted SSE = sum_wxx - sum_wx^2 / sum_w over ℚ
+-- ============================================================================
+
+pub weighted_sse_expand_q :
+    (xs : List (ℚ × ℚ)) (mu : ℚ)
+    → sum_sq_dev_q xs mu ≡ sum_wxx_q xs -ℚ (mu +ℚ mu) *ℚ sum_wx_q xs +ℚ (mu *ℚ mu) *ℚ sum_w_list_q xs
+weighted_sse_expand_q [] mu = ring (reify atom) unfold alike in tt
+weighted_sse_expand_q ((w, x) ∷ rest) mu =
+    let ih = weighted_sse_expand_q rest mu in
+    lin ih (reify atom) unfold follows in tt
+
+pub weighted_sse_prefix_cleared_q :
+    (xs : List (ℚ × ℚ)) (mu : ℚ)
+    → sum_w_list_q xs *ℚ mu ≡ sum_wx_q xs
+    → sum_w_list_q xs *ℚ sum_sq_dev_q xs mu ≡ sum_w_list_q xs *ℚ sum_wxx_q xs -ℚ sum_wx_q xs *ℚ sum_wx_q xs
+weighted_sse_prefix_cleared_q xs mu hmu =
+    let hexp = weighted_sse_expand_q xs mu in
+    let h1 = multiple (sum_w_list_q xs) hexp in
+    let h2 = multiple (sum_w_list_q xs *ℚ mu) hmu in
+    let h3 = multiple (sum_wx_q xs) hmu in
+    lin (h1 & h2 & h3) (reify atom) unfold follows in tt
+
+pub weighted_sse_prefix_q :
+    (xs : List (ℚ × ℚ))
+    → 𝟘 <ℚ sum_w_list_q xs
+    → sum_sq_dev_q xs (sum_wx_q xs *ℚ inv (sum_w_list_q xs))
+      ≡ block_cost_q (sum_w_list_q xs) (sum_wx_q xs) (sum_wxx_q xs)
+weighted_sse_prefix_q xs hpos =
+    let W = sum_w_list_q xs in
+    let S = sum_wx_q xs in
+    let Q = sum_wxx_q xs in
+    let iw = inv W in
+    let hwinv : W *ℚ iw ≡ 𝟙 = mul-inv_of_pos W hpos in
+    let hmu : W *ℚ (S *ℚ iw) ≡ S = lin (multiple S hwinv) (reify atom) unfold follows in tt in
+    let hclr = weighted_sse_prefix_cleared_q xs (S *ℚ iw) hmu in
+    let hmul = multiple iw hclr in
+    let h1 = multiple (sum_sq_dev_q xs (S *ℚ iw)) hwinv in
+    let h2 = multiple Q hwinv in
+    lin (hmul & h1 & h2) (reify atom) unfold follows in tt
+
+-- ============================================================================
+-- 2. Weighted SSE Quadrangle Inequality over ℚ
+-- ============================================================================
+
+pub quadrangle_numerator_q :
+    (W1 W2 W3 m1 m2 m3 : ℚ)
+    → let S1 = W1 *ℚ m1 in
+      let S2 = W2 *ℚ m2 in
+      let S3 = W3 *ℚ m3 in
+      let d1 = m2 -ℚ m1 in
+      let d2 = m3 -ℚ m2 in
+      (W2 +ℚ W3) *ℚ (W1 +ℚ W2 +ℚ W3) *ℚ ((S1 +ℚ S2) *ℚ (S1 +ℚ S2))
+      +ℚ (W1 +ℚ W2) *ℚ (W1 +ℚ W2 +ℚ W3) *ℚ ((S2 +ℚ S3) *ℚ (S2 +ℚ S3))
+      -ℚ (W1 +ℚ W2) *ℚ (W2 +ℚ W3) *ℚ ((S1 +ℚ S2 +ℚ S3) *ℚ (S1 +ℚ S2 +ℚ S3))
+      -ℚ (W1 +ℚ W2) *ℚ (W2 +ℚ W3) *ℚ (W1 +ℚ W2 +ℚ W3) *ℚ (W2 *ℚ (m2 *ℚ m2))
+      ≡ W1 *ℚ W3 *ℚ (
+            W1 *ℚ (W2 +ℚ W3) *ℚ (d1 *ℚ d1)
+            +ℚ (d1 +ℚ d1) *ℚ (W1 +ℚ W2) *ℚ (W2 +ℚ W3) *ℚ d2
+            +ℚ W3 *ℚ (W1 +ℚ W2) *ℚ (d2 *ℚ d2)
+         )
+quadrangle_numerator_q W1 W2 W3 m1 m2 m3 = ring (reify atom) unfold alike in tt
+
+pub quadrangle_numerator_nonneg_q :
+    (W1 W2 W3 m1 m2 m3 : ℚ)
+    → 𝟘 ≤ℚ W1 → 𝟘 ≤ℚ W2 → 𝟘 ≤ℚ W3
+    → m1 ≤ℚ m2 → m2 ≤ℚ m3
+    → let S1 = W1 *ℚ m1 in
+      let S2 = W2 *ℚ m2 in
+      let S3 = W3 *ℚ m3 in
+      𝟘 ≤ℚ
+      (W2 +ℚ W3) *ℚ (W1 +ℚ W2 +ℚ W3) *ℚ ((S1 +ℚ S2) *ℚ (S1 +ℚ S2))
+      +ℚ (W1 +ℚ W2) *ℚ (W1 +ℚ W2 +ℚ W3) *ℚ ((S2 +ℚ S3) *ℚ (S2 +ℚ S3))
+      -ℚ (W1 +ℚ W2) *ℚ (W2 +ℚ W3) *ℚ ((S1 +ℚ S2 +ℚ S3) *ℚ (S1 +ℚ S2 +ℚ S3))
+      -ℚ (W1 +ℚ W2) *ℚ (W2 +ℚ W3) *ℚ (W1 +ℚ W2 +ℚ W3) *ℚ (W2 *ℚ (m2 *ℚ m2))
+quadrangle_numerator_nonneg_q W1 W2 W3 m1 m2 m3 hw1 hw2 hw3 hm12 hm23 =
+    let hd1 : 𝟘 ≤ℚ m2 -ℚ m1 = lin hm12 (reify atom) unfold follows in tt in
+    let hd2 : 𝟘 ≤ℚ m3 -ℚ m2 = lin hm23 (reify atom) unfold follows in tt in
+    let hw12 : 𝟘 ≤ℚ W1 +ℚ W2 = lin (hw1 & hw2) (reify atom) unfold follows in tt in
+    let hw23 : 𝟘 ≤ℚ W2 +ℚ W3 = lin (hw2 & hw3) (reify atom) unfold follows in tt in
+    let hsq1 : 𝟘 ≤ℚ (m2 -ℚ m1) *ℚ (m2 -ℚ m1) = square (m2 -ℚ m1) in
+    let hsq2 : 𝟘 ≤ℚ (m3 -ℚ m2) *ℚ (m3 -ℚ m2) = square (m3 -ℚ m2) in
+    let hfac = quadrangle_numerator_q W1 W2 W3 m1 m2 m3 in
+    let t1 = (hw1 ✕ hw3) ✕ (hw1 ✕ (hw23 ✕ hsq1)) in
+    let t2 = (hw1 ✕ hw3) ✕ ((hd1 ✕ hd2) ✕ (hw12 ✕ hw23)) in
+    let t3 = (hw1 ✕ hw3) ✕ (hw3 ✕ (hw12 ✕ hsq2)) in
+    lin (hfac & t1 & t2 & t3) (reify atom) unfold follows in tt
+
+pos_add_q : (a b : ℚ) → 𝟘 <ℚ a → 𝟘 <ℚ b → 𝟘 <ℚ a +ℚ b
+pos_add_q =
+    over ℚ_algebra 2 _
+      λ ρ. simp (rreify, fold-// ρ) λ ha hb g. refute (of_< ha &l of_< hb &l g) unfold pfollows in tt
+
+le_of_lt_q : (a : ℚ) → 𝟘 <ℚ a → 𝟘 ≤ℚ a
+le_of_lt_q a h = total a 𝟘 h
+
+pub weighted_sse_quadrangle_q :
+    (W1 W2 W3 m1 m2 m3 Q1 Q2 Q3 : ℚ)
+    → 𝟘 <ℚ W1 → 𝟘 <ℚ W2 → 𝟘 <ℚ W3
+    → m1 ≤ℚ m2 → m2 ≤ℚ m3
+    → let S1 = W1 *ℚ m1 in
+      let S2 = W2 *ℚ m2 in
+      let S3 = W3 *ℚ m3 in
+      block_cost_q (W1 +ℚ W2) (S1 +ℚ S2) (Q1 +ℚ Q2)
+      +ℚ block_cost_q (W2 +ℚ W3) (S2 +ℚ S3) (Q2 +ℚ Q3)
+      ≤ℚ block_cost_q (W1 +ℚ W2 +ℚ W3) (S1 +ℚ S2 +ℚ S3) (Q1 +ℚ Q2 +ℚ Q3)
+      +ℚ block_cost_q W2 S2 Q2
+weighted_sse_quadrangle_q W1 W2 W3 m1 m2 m3 Q1 Q2 Q3 hp1 hp2 hp3 hm12 hm23 =
+    let S1 = W1 *ℚ m1 in
+    let S2 = W2 *ℚ m2 in
+    let S3 = W3 *ℚ m3 in
+    let W12 = W1 +ℚ W2 in
+    let W23 = W2 +ℚ W3 in
+    let W123 = W1 +ℚ W2 +ℚ W3 in
+    let hp12 = pos_add_q W1 W2 hp1 hp2 in
+    let hp23 = pos_add_q W2 W3 hp2 hp3 in
+    let hp123 = pos_add_q W12 W3 hp12 hp3 in
+    let hi12 = inv-pos W12 hp12 in
+    let hi23 = inv-pos W23 hp23 in
+    let hi123 = inv-pos W123 hp123 in
+    let hinv2 = mul-inv_of_pos W2 hp2 in
+    let hinv12 = mul-inv_of_pos W12 hp12 in
+    let hinv23 = mul-inv_of_pos W23 hp23 in
+    let hinv123 = mul-inv_of_pos W123 hp123 in
+    let hnum = quadrangle_numerator_nonneg_q W1 W2 W3 m1 m2 m3 (le_of_lt_q W1 hp1) (le_of_lt_q W2 hp2) (le_of_lt_q W3 hp3) hm12 hm23 in
+    let hscaled = ((le_of_lt_q _ hi12 ✕ le_of_lt_q _ hi23) ✕ le_of_lt_q _ hi123) ✕ hnum in
+    let e2 = multiple (W2 *ℚ (m2 *ℚ m2)) hinv2 in
+    let c12 = multiple (((S1 +ℚ S2) *ℚ (S1 +ℚ S2) *ℚ inv W12) *ℚ (W123 *ℚ inv W123)) hinv23 in
+    let c12b = multiple ((S1 +ℚ S2) *ℚ (S1 +ℚ S2) *ℚ inv W12) hinv123 in
+    let c23 = multiple (((S2 +ℚ S3) *ℚ (S2 +ℚ S3) *ℚ inv W23) *ℚ (W123 *ℚ inv W123)) hinv12 in
+    let c23b = multiple ((S2 +ℚ S3) *ℚ (S2 +ℚ S3) *ℚ inv W23) hinv123 in
+    let c123 = multiple (((S1 +ℚ S2 +ℚ S3) *ℚ (S1 +ℚ S2 +ℚ S3) *ℚ inv W123) *ℚ (W23 *ℚ inv W23)) hinv12 in
+    let c123b = multiple ((S1 +ℚ S2 +ℚ S3) *ℚ (S1 +ℚ S2 +ℚ S3) *ℚ inv W123) hinv23 in
+    let cb1 = multiple ((W2 *ℚ (m2 *ℚ m2)) *ℚ ((W23 *ℚ inv W23) *ℚ (W123 *ℚ inv W123))) hinv12 in
+    let cb2 = multiple ((W2 *ℚ (m2 *ℚ m2)) *ℚ (W123 *ℚ inv W123)) hinv23 in
+    let cb3 = multiple (W2 *ℚ (m2 *ℚ m2)) hinv123 in
+    lin (hscaled & e2 & c12 & c12b & c23 & c23b & c123 & c123b & cb1 & cb2 & cb3) (reify atom) unfold follows in tt
+
+pub weighted_sse_merge_monotone_q :
+    (W1 W3 m1 m3 Q1 Q3 : ℚ)
+    → 𝟘 <ℚ W1 → 𝟘 <ℚ W3
+    → let S1 = W1 *ℚ m1 in
+      let S3 = W3 *ℚ m3 in
+      block_cost_q W1 S1 Q1 +ℚ block_cost_q W3 S3 Q3
+      ≤ℚ block_cost_q (W1 +ℚ W3) (S1 +ℚ S3) (Q1 +ℚ Q3)
+weighted_sse_merge_monotone_q W1 W3 m1 m3 Q1 Q3 hp1 hp3 =
+    let S1 = W1 *ℚ m1 in
+    let S3 = W3 *ℚ m3 in
+    let W13 = W1 +ℚ W3 in
+    let hp13 = pos_add_q W1 W3 hp1 hp3 in
+    let hi13 = inv-pos W13 hp13 in
+    let hinv1 = mul-inv_of_pos W1 hp1 in
+    let hinv3 = mul-inv_of_pos W3 hp3 in
+    let hinv13 = mul-inv_of_pos W13 hp13 in
+    let hscaled = le_of_lt_q _ hi13 ✕ ((le_of_lt_q W1 hp1 ✕ le_of_lt_q W3 hp3) ✕ square (m3 -ℚ m1)) in
+    let e1 = multiple (W1 *ℚ (m1 *ℚ m1)) hinv1 in
+    let e3 = multiple (W3 *ℚ (m3 *ℚ m3)) hinv3 in
+    let c1 = multiple (W1 *ℚ (m1 *ℚ m1)) hinv13 in
+    let c3 = multiple (W3 *ℚ (m3 *ℚ m3)) hinv13 in
+    lin (hscaled & e1 & e3 & c1 & c3) (reify atom) unfold follows in tt
+
+-- ============================================================================
+-- 3. Optimal Split-Point Monotonicity & D&C DP Equivalence (ℚ and ℕ/u64)
+-- ============================================================================
+
+qi_contradict_q : (f11 f21 f12 f22 : ℚ) → f11 <ℚ f21 → f21 +ℚ f12 ≤ℚ f22 +ℚ f11 → f22 ≤ℚ f12 → f12 <ℚ f12
+qi_contradict_q f11 f21 f12 f22 hlt hqi hmin2 =
+    let hstep : f12 <ℚ f22 = go f11 f21 f12 f22 hlt hqi in
+    <_of_<_of_≤ f12 f22 f12 hstep hmin2
+  where
+    go : (a b c d : ℚ) → a <ℚ b → b +ℚ c ≤ℚ d +ℚ a → c <ℚ d
+    go = over ℚ_algebra 4 _
+        λ ρ. simp (rreify, fold-// ρ) λ ha hq g. refute (of_< ha &l hq &l g) unfold pfollows in tt
+
+pub opt_split_monotone_q :
+    (dp : ℕ → ℚ) (cost : ℕ → ℕ → ℚ) (lo j1 j2 s1 s2 : ℕ)
+    → QI_q cost
+    → j1 < j2
+    → IsMinSplit_q (λ s j. dp s +ℚ cost (s + 1) j) lo j1 s1
+    → IsMinSplit_q (λ s j. dp s +ℚ cost (s + 1) j) lo j2 s2
+    → s1 ≤ s2
+opt_split_monotone_q dp cost lo j1 j2 s1 s2 hqi hlt h1 h2 =
+    let cases : (s1 ≤ s2) ⊎ (s2 < s1) = omega in
+    elim cases [
+      | inl hle ↦ hle
+      | inr hgt ↦
+          let hlt1 : dp s1 +ℚ cost (s1 + 1) j1 <ℚ dp s2 +ℚ cost (s2 + 1) j1 = h1.3 s2 h2.0 hgt in
+          let hmin2 : dp s2 +ℚ cost (s2 + 1) j2 ≤ℚ dp s1 +ℚ cost (s1 + 1) j2 = h2.2 s1 h1.0 (omega only (h1.1, hlt)) in
+          let hq : cost (s2 + 1) j1 +ℚ cost (s1 + 1) j2 ≤ℚ cost (s2 + 1) j2 +ℚ cost (s1 + 1) j1 =
+              hqi (s2 + 1) (s1 + 1) j1 j2 (omega only hgt) (omega only h1.1) (omega only hlt) in
+          let hqf : (dp s2 +ℚ cost (s2 + 1) j1) +ℚ (dp s1 +ℚ cost (s1 + 1) j2)
+                    ≤ℚ (dp s2 +ℚ cost (s2 + 1) j2) +ℚ (dp s1 +ℚ cost (s1 + 1) j1) =
+              lin hq (reify atom) unfold follows in tt in
+          absurd (<_irrefl _ (qi_contradict_q _ _ _ _ hlt1 hqf hmin2))
+    ]
+
+pub smallest_min_unique_u64 :
+    (dp_prev table : List ℕ) (h lo hi j c1 s1 c2 s2 : ℕ)
+    → IsSmallestMinU64 dp_prev table h lo hi j c1 s1
+    → IsSmallestMinU64 dp_prev table h lo hi j c2 s2
+    → (c1 ≡ c2) × (s1 ≡ s2)
+smallest_min_unique_u64 dp_prev table h lo hi j c1 s1 c2 s2 h1 h2 =
+    let hc1 : c1 ≤ c2 = rw h2.2 (h1.3 s2 h2.0 h2.1) in
+    let hc2 : c2 ≤ c1 = rw h1.2 (h2.3 s1 h1.0 h1.1) in
+    let heq_c : c1 ≡ c2 = omega only (hc1, hc2) in
+    let c : (s1 < s2) ⊎ ((s2 < s1) ⊎ (s1 ≡ s2)) = omega in
+    let heq_s : s1 ≡ s2 = elim c [
+      | inl lt1 ↦
+          let hstrict : c2 < c1 = rw h1.2 (h2.4 s1 h1.0 lt1) in
+          absurd (omega only (heq_c, hstrict))
+      | inr rest ↦ elim rest [
+          | inl lt2 ↦
+              let hstrict : c1 < c2 = rw h2.2 (h1.4 s2 h2.0 lt2) in
+              absurd (omega only (heq_c, hstrict))
+          | inr eqs ↦ eqs
+        ]
+    ] in
+    (heq_c, heq_s)
+
+pub opt_split_monotone_u64 :
+    (dp_prev table : List ℕ) (h lo j1 j2 c1 s1 c2 s2 : ℕ)
+    → QI_table table h
+    → j1 < j2 → j2 < h
+    → IsSmallestMinU64 dp_prev table h lo (j1 - 1) j1 c1 s1
+    → IsSmallestMinU64 dp_prev table h lo (j2 - 1) j2 c2 s2
+    → s1 ≤ s2
+opt_split_monotone_u64 dp_prev table h lo j1 j2 c1 s1 c2 s2 hqi hj12 hj2h h1 h2 =
+    let c : (s1 ≤ s2) ⊎ (s2 < s1) = omega in
+    elim c [
+      | inl hle ↦ hle
+      | inr hgt ↦
+          let hlt1 : cand_cost_u64 dp_prev table h s1 j1 < cand_cost_u64 dp_prev table h s2 j1 =
+              rw (sym h1.2) (h1.4 s2 h2.0 hgt) in
+          let hmin2 : cand_cost_u64 dp_prev table h s2 j2 ≤ cand_cost_u64 dp_prev table h s1 j2 =
+              rw (sym h2.2) (h2.3 s1 h1.0 (omega only (h1.1, hj12))) in
+          let hq : cost_at table h (s2 + 1) j1 + cost_at table h (s1 + 1) j2
+                   ≤ cost_at table h (s2 + 1) j2 + cost_at table h (s1 + 1) j1 =
+              hqi (s2 + 1) (s1 + 1) j1 j2 (omega only hgt) (omega only (h1.1, h1.0, hgt)) (omega only hj12) hj2h in
+          absurd (omega only (hlt1, hmin2, hq))
+    ]
+
+pub restricted_min_is_global_u64 :
+    (dp_prev table : List ℕ) (h m_lo s_lo s_hi j c_glob s_glob c_loc s_loc : ℕ)
+    → m_lo ≤ s_lo → s_hi ≤ j - 1
+    → s_lo ≤ s_glob → s_glob ≤ s_hi
+    → IsSmallestMinU64 dp_prev table h m_lo (j - 1) j c_glob s_glob
+    → IsSmallestMinU64 dp_prev table h s_lo s_hi j c_loc s_loc
+    → IsSmallestMinU64 dp_prev table h m_lo (j - 1) j c_loc s_loc
+restricted_min_is_global_u64 dp_prev table h m_lo s_lo s_hi j c_glob s_glob c_loc s_loc hmlo hshi hsg_lo hsg_hi hglob hloc =
+    let hglob_sub : IsSmallestMinU64 dp_prev table h s_lo s_hi j c_glob s_glob =
+        ( hsg_lo
+        , hsg_hi
+        , hglob.2
+        , λ t htlo hthi. hglob.3 t (omega only (hmlo, htlo)) (omega only (hthi, hshi))
+        , λ t htlo htlt. hglob.4 t (omega only (hmlo, htlo)) htlt
+        ) in
+    let heq = smallest_min_unique_u64 dp_prev table h s_lo s_hi j c_glob s_glob c_loc s_loc hglob_sub hloc in
+    rw (← heq.0, ← heq.1) hglob
+
+pub exists_smallest_min_u64_len :
+    (dp_prev table : List ℕ) (h lo j d : ℕ)
+    → (c : ℕ) × (s : ℕ) × IsSmallestMinU64 dp_prev table h lo (lo + d) j c s
+exists_smallest_min_u64_len dp_prev table h lo j zero =
+    ( cand_cost_u64 dp_prev table h lo j
+    , lo
+    , ( omega
+      , omega
+      , refl
+      , λ t htlo hthi.
+          let heq : t ≡ lo = omega in
+          rw heq omega
+      , λ t htlo htlt. absurd omega
+      )
+    )
+exists_smallest_min_u64_len dp_prev table h lo j (suc d) =
+    let r = exists_smallest_min_u64_len dp_prev table h lo j d in
+    let c0 = r.0 in
+    let s0 = r.1 in
+    let h0 = r.2 in
+    let s1 = lo + suc d in
+    let c1 = cand_cost_u64 dp_prev table h s1 j in
+    let cmp : (c1 < c0) ⊎ (c0 ≤ c1) = omega in
+    elim cmp [
+      | inl hlt ↦
+          ( c1
+          , s1
+          , ( omega
+            , omega
+            , refl
+            , λ t htlo hthi.
+                let tc : (t ≤ lo + d) ⊎ (t ≡ s1) = omega in
+                elim tc [
+                  | inl hle ↦ omega (hlt, h0.3 t htlo hle)
+                  | inr heq ↦ rw heq omega
+                ]
+            , λ t htlo htlt. omega (hlt, h0.3 t htlo omega)
+            )
+          )
+      | inr hge ↦
+          ( c0
+          , s0
+          , ( h0.0
+            , omega h0.1
+            , h0.2
+            , λ t htlo hthi.
+                let tc : (t ≤ lo + d) ⊎ (t ≡ s1) = omega in
+                elim tc [
+                  | inl hle ↦ h0.3 t htlo hle
+                  | inr heq ↦ rw heq hge
+                ]
+            , h0.4
+            )
+          )
+    ]
+
+pub exists_smallest_min_u64 :
+    (dp_prev table : List ℕ) (h lo hi j : ℕ)
+    → lo ≤ hi
+    → (c : ℕ) × (s : ℕ) × IsSmallestMinU64 dp_prev table h lo hi j c s
+exists_smallest_min_u64 dp_prev table h lo hi j hle =
+    let heq : lo + (hi - lo) ≡ hi = omega only hle in
+    let r = exists_smallest_min_u64_len dp_prev table h lo j (hi - lo) in
+    (r.0, r.1, subst (λ x. IsSmallestMinU64 dp_prev table h lo x j r.0 r.1) heq r.2)
+
+pub dp_row_dnc_eq_quad_u64 :
+    (dp_prev table dp_a sp_a dp_b sp_b : List ℕ) (h m j : ℕ)
+    → IsSmallestMinU64 dp_prev table h (m - 2) (j - 1) j (get_or dp_a j 0) (get_or sp_a j 0)
+    → IsSmallestMinU64 dp_prev table h (m - 2) (j - 1) j (get_or dp_b j 0) (get_or sp_b j 0)
+    → (get_or dp_a j 0 ≡ get_or dp_b j 0) × (get_or sp_a j 0 ≡ get_or sp_b j 0)
+dp_row_dnc_eq_quad_u64 dp_prev table dp_a sp_a dp_b sp_b h m j ha hb =
+    smallest_min_unique_u64 dp_prev table h (m - 2) (j - 1) j
+        (get_or dp_a j 0) (get_or sp_a j 0) (get_or dp_b j 0) (get_or sp_b j 0) ha hb

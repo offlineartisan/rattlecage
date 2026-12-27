@@ -6,10 +6,10 @@ from Prim.Native.Nat use ℕ
 from Rattle.core.specs.Numbers.F64.Plain use greatest, least
 from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed, float_as_unsigned
 from RattleIeee.Arithmetic use Rounding, add, div, mul, mul_add, sqrt, sub, to_whole
-from RattleIeee.Compare use le, lt
+from RattleIeee.Compare use eq, le, lt
 from RattleIeee.Convert use rounded
-from RattleIeee.Float use Float, Format, canonicalize, neg, with_sign
-from std.Bool use Bool, cond, false, true
+from RattleIeee.Float use Float, Format, canonicalize, fin, inf, is_nan, nan, neg, with_sign
+from std.Bool use Bool, cond, false, not, true
 from std.Path use refl, ◌≡◌
 
 pub add-canon-l : (fmt : Format) (x y : Float) → add fmt (canonicalize x) y ≡ add fmt x y
@@ -116,6 +116,32 @@ lt-abs-canon-r _ _ = grind
 pub div-abs-canon-l : (fmt : Format) (x y : Float)
     → div fmt (with_sign false (canonicalize x)) y ≡ div fmt (with_sign false x) y
 div-abs-canon-l _ _ _ = grind
+
+-- Equality, abs canonicalization, and non-NaN recovery lemmas.
+-- Promoted from AcademySoftwareFoundation/Imath (`BSD-3-Clause`),
+-- mitsuba-renderer/drjit (`BSD-3-Clause`), alibaba/MNN (`Apache-2.0`),
+-- and sekrit-twc/zimg (`WTFPL`).
+pub eq_canon_l : (a b : Float) → eq (canonicalize a) b ≡ eq a b
+eq_canon_l _ _ = grind
+
+pub eq_canon_r : (a b : Float) → eq a (canonicalize b) ≡ eq a b
+eq_canon_r _ _ = grind
+
+pub abs-canon : (x : Float)
+    → canonicalize (with_sign false (canonicalize x)) ≡ canonicalize (with_sign false x)
+abs-canon _ = grind
+
+pub canon_eq_of_not_nan : (r v : Float) → canonicalize r ≡ v → is_nan v ≡ false → r ≡ v
+canon_eq_of_not_nan (nan _ _ _) v h nn = absurd (cc only (rw (← h) at nn))
+canon_eq_of_not_nan (inf _) _ h _ = h
+canon_eq_of_not_nan (fin _ _ _) _ h _ = h
+
+pub not_eq_self_is_nan : (x : Float) → not (eq x x) ≡ is_nan x
+not_eq_self_is_nan (nan _ _ _) = refl
+not_eq_self_is_nan (inf false) = refl
+not_eq_self_is_nan (inf true) = refl
+not_eq_self_is_nan (fin false _ _) = grind_qf
+not_eq_self_is_nan (fin true _ _) = grind_qf
 
 pub ruleset canon =
     ( add-canon-l, add-canon-r, sub-canon-l, sub-canon-r, mul-canon-l, mul-canon-r

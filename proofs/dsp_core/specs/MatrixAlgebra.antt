@@ -1,0 +1,383 @@
+-- SPDX-License-Identifier: MIT
+-- Portable 4x4 cofactor/block-Laplace adjugate & determinant specs and
+-- 3x3 symmetric quadric/cofactor/Cramer specifications over ℚ and IEEE-754.
+-- Promoted from permissive GPU-stream proofs (`ultraviolet` MIT/Apache-2.0/Zlib,
+-- `geometry-central` MIT).
+
+from Rattle.dsp_core.specs.Dot use dot3_fma64, dot3_q
+from Rattle.dsp_core.specs.Lanes use two64
+from RattleIeee.Arithmetic use add, div, mul, mul_add, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, Format, binary64
+from reals.Rational.Rat use ℚ, neg as negℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+
+-- Exact IEEE-754 binary64 constant -1.0.
+abbrev pub neg_one64 : Float
+neg_one64 = of_bits binary64 13830554455654793216
+
+-- ============================================================================
+-- 1. Column-major 4x4 determinant, 18-cofactor adjugate, and split-half 2x2
+--    block Laplace adjugate over ℚ and IEEE-754 (`m{c}{r}` = col c, row r)
+-- ============================================================================
+
+abbrev pub det2_q : ℚ → ℚ → ℚ → ℚ → ℚ
+det2_q a b c d = a *ℚ d -ℚ b *ℚ c
+
+abbrev pub neg_q : ℚ → ℚ
+neg_q x = 𝟘 -ℚ x
+
+abbrev pub det_mat4_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+det_mat4_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 =
+    let a2323 = m22 *ℚ m33 -ℚ m23 *ℚ m32 in
+    let a1323 = m21 *ℚ m33 -ℚ m23 *ℚ m31 in
+    let a1223 = m21 *ℚ m32 -ℚ m22 *ℚ m31 in
+    let a0323 = m20 *ℚ m33 -ℚ m23 *ℚ m30 in
+    let a0223 = m20 *ℚ m32 -ℚ m22 *ℚ m30 in
+    let a0123 = m20 *ℚ m31 -ℚ m21 *ℚ m30 in
+    m00 *ℚ (m11 *ℚ a2323 -ℚ m12 *ℚ a1323 +ℚ m13 *ℚ a1223)
+    -ℚ m01 *ℚ (m10 *ℚ a2323 -ℚ m12 *ℚ a0323 +ℚ m13 *ℚ a0223)
+    +ℚ m02 *ℚ (m10 *ℚ a1323 -ℚ m11 *ℚ a0323 +ℚ m13 *ℚ a0123)
+    -ℚ m03 *ℚ (m10 *ℚ a1223 -ℚ m11 *ℚ a0223 +ℚ m12 *ℚ a0123)
+
+abbrev pub adj_cof00_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof00_q _ _ _ _ _ m11 m12 m13 _ m21 m22 m23 _ m31 m32 m33 =
+    m11 *ℚ det2_q m22 m23 m32 m33 -ℚ m12 *ℚ det2_q m21 m23 m31 m33 +ℚ m13 *ℚ det2_q m21 m22 m31 m32
+
+abbrev pub adj_cof01_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof01_q _ m01 m02 m03 _ _ _ _ _ m21 m22 m23 _ m31 m32 m33 =
+    neg_q (m01 *ℚ det2_q m22 m23 m32 m33 -ℚ m02 *ℚ det2_q m21 m23 m31 m33 +ℚ m03 *ℚ det2_q m21 m22 m31 m32)
+
+abbrev pub adj_cof02_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof02_q _ m01 m02 m03 _ m11 m12 m13 _ _ _ _ _ m31 m32 m33 =
+    m01 *ℚ det2_q m12 m13 m32 m33 -ℚ m02 *ℚ det2_q m11 m13 m31 m33 +ℚ m03 *ℚ det2_q m11 m12 m31 m32
+
+abbrev pub adj_cof03_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof03_q _ m01 m02 m03 _ m11 m12 m13 _ m21 m22 m23 _ _ _ _ =
+    neg_q (m01 *ℚ det2_q m12 m13 m22 m23 -ℚ m02 *ℚ det2_q m11 m13 m21 m23 +ℚ m03 *ℚ det2_q m11 m12 m21 m22)
+
+abbrev pub adj_cof10_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof10_q _ _ _ _ m10 _ m12 m13 m20 _ m22 m23 m30 _ m32 m33 =
+    neg_q (m10 *ℚ det2_q m22 m23 m32 m33 -ℚ m12 *ℚ det2_q m20 m23 m30 m33 +ℚ m13 *ℚ det2_q m20 m22 m30 m32)
+
+abbrev pub adj_cof11_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof11_q m00 _ m02 m03 _ _ _ _ m20 _ m22 m23 m30 _ m32 m33 =
+    m00 *ℚ det2_q m22 m23 m32 m33 -ℚ m02 *ℚ det2_q m20 m23 m30 m33 +ℚ m03 *ℚ det2_q m20 m22 m30 m32
+
+abbrev pub adj_cof12_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof12_q m00 _ m02 m03 m10 _ m12 m13 _ _ _ _ m30 _ m32 m33 =
+    neg_q (m00 *ℚ det2_q m12 m13 m32 m33 -ℚ m02 *ℚ det2_q m10 m13 m30 m33 +ℚ m03 *ℚ det2_q m10 m12 m30 m32)
+
+abbrev pub adj_cof13_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof13_q m00 _ m02 m03 m10 _ m12 m13 m20 _ m22 m23 _ _ _ _ =
+    m00 *ℚ det2_q m12 m13 m22 m23 -ℚ m02 *ℚ det2_q m10 m13 m20 m23 +ℚ m03 *ℚ det2_q m10 m12 m20 m22
+
+abbrev pub adj_cof20_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof20_q _ _ _ _ m10 m11 _ m13 m20 m21 _ m23 m30 m31 _ m33 =
+    m10 *ℚ det2_q m21 m23 m31 m33 -ℚ m11 *ℚ det2_q m20 m23 m30 m33 +ℚ m13 *ℚ det2_q m20 m21 m30 m31
+
+abbrev pub adj_cof21_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof21_q m00 m01 _ m03 _ _ _ _ m20 m21 _ m23 m30 m31 _ m33 =
+    neg_q (m00 *ℚ det2_q m21 m23 m31 m33 -ℚ m01 *ℚ det2_q m20 m23 m30 m33 +ℚ m03 *ℚ det2_q m20 m21 m30 m31)
+
+abbrev pub adj_cof22_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof22_q m00 m01 _ m03 m10 m11 _ m13 _ _ _ _ m30 m31 _ m33 =
+    m00 *ℚ det2_q m11 m13 m31 m33 -ℚ m01 *ℚ det2_q m10 m13 m30 m33 +ℚ m03 *ℚ det2_q m10 m11 m30 m31
+
+abbrev pub adj_cof23_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof23_q m00 m01 _ m03 m10 m11 _ m13 m20 m21 _ m23 _ _ _ _ =
+    neg_q (m00 *ℚ det2_q m11 m13 m21 m23 -ℚ m01 *ℚ det2_q m10 m13 m20 m23 +ℚ m03 *ℚ det2_q m10 m11 m20 m21)
+
+abbrev pub adj_cof30_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof30_q _ _ _ _ m10 m11 m12 _ m20 m21 m22 _ m30 m31 m32 _ =
+    neg_q (m10 *ℚ det2_q m21 m22 m31 m32 -ℚ m11 *ℚ det2_q m20 m22 m30 m32 +ℚ m12 *ℚ det2_q m20 m21 m30 m31)
+
+abbrev pub adj_cof31_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof31_q m00 m01 m02 _ _ _ _ _ m20 m21 m22 _ m30 m31 m32 _ =
+    m00 *ℚ det2_q m21 m22 m31 m32 -ℚ m01 *ℚ det2_q m20 m22 m30 m32 +ℚ m02 *ℚ det2_q m20 m21 m30 m31
+
+abbrev pub adj_cof32_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof32_q m00 m01 m02 _ m10 m11 m12 _ _ _ _ _ m30 m31 m32 _ =
+    neg_q (m00 *ℚ det2_q m11 m12 m31 m32 -ℚ m01 *ℚ det2_q m10 m12 m30 m32 +ℚ m02 *ℚ det2_q m10 m11 m30 m31)
+
+abbrev pub adj_cof33_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_cof33_q m00 m01 m02 _ m10 m11 m12 _ m20 m21 m22 _ _ _ _ _ =
+    m00 *ℚ det2_q m11 m12 m21 m22 -ℚ m01 *ℚ det2_q m10 m12 m20 m22 +ℚ m02 *ℚ det2_q m10 m11 m20 m21
+
+-- Split-half block 2x2 Laplace adjugate (12 sub-determinants instead of 18 cofactors).
+abbrev pub adj_split00_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split00_q _ _ _ _ _ m11 m12 m13 _ m21 m22 m23 _ m31 m32 m33 =
+    let c5 = det2_q m22 m23 m32 m33 in
+    let c4 = det2_q m21 m23 m31 m33 in
+    let c3 = det2_q m21 m22 m31 m32 in
+    m11 *ℚ c5 -ℚ m12 *ℚ c4 +ℚ m13 *ℚ c3
+
+abbrev pub adj_split01_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split01_q _ m01 m02 m03 _ _ _ _ _ m21 m22 m23 _ m31 m32 m33 =
+    let c5 = det2_q m22 m23 m32 m33 in
+    let c4 = det2_q m21 m23 m31 m33 in
+    let c3 = det2_q m21 m22 m31 m32 in
+    m02 *ℚ c4 -ℚ m01 *ℚ c5 -ℚ m03 *ℚ c3
+
+abbrev pub adj_split02_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split02_q _ m01 m02 m03 _ m11 m12 m13 _ _ _ _ _ m31 m32 m33 =
+    let s5 = det2_q m02 m03 m12 m13 in
+    let s4 = det2_q m01 m03 m11 m13 in
+    let s3 = det2_q m01 m02 m11 m12 in
+    m31 *ℚ s5 -ℚ m32 *ℚ s4 +ℚ m33 *ℚ s3
+
+abbrev pub adj_split03_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split03_q _ m01 m02 m03 _ m11 m12 m13 _ m21 m22 m23 _ _ _ _ =
+    let s5 = det2_q m02 m03 m12 m13 in
+    let s4 = det2_q m01 m03 m11 m13 in
+    let s3 = det2_q m01 m02 m11 m12 in
+    m22 *ℚ s4 -ℚ m21 *ℚ s5 -ℚ m23 *ℚ s3
+
+abbrev pub adj_split10_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split10_q _ _ _ _ m10 _ m12 m13 m20 _ m22 m23 m30 _ m32 m33 =
+    let c5 = det2_q m22 m23 m32 m33 in
+    let c2 = det2_q m20 m23 m30 m33 in
+    let c1 = det2_q m20 m22 m30 m32 in
+    m12 *ℚ c2 -ℚ m10 *ℚ c5 -ℚ m13 *ℚ c1
+
+abbrev pub adj_split11_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split11_q m00 _ m02 m03 _ _ _ _ m20 _ m22 m23 m30 _ m32 m33 =
+    let c5 = det2_q m22 m23 m32 m33 in
+    let c2 = det2_q m20 m23 m30 m33 in
+    let c1 = det2_q m20 m22 m30 m32 in
+    m00 *ℚ c5 -ℚ m02 *ℚ c2 +ℚ m03 *ℚ c1
+
+abbrev pub adj_split12_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split12_q m00 _ m02 m03 m10 _ m12 m13 _ _ _ _ m30 _ m32 m33 =
+    let s5 = det2_q m02 m03 m12 m13 in
+    let s2 = det2_q m00 m03 m10 m13 in
+    let s1 = det2_q m00 m02 m10 m12 in
+    m32 *ℚ s2 -ℚ m30 *ℚ s5 -ℚ m33 *ℚ s1
+
+abbrev pub adj_split13_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split13_q m00 _ m02 m03 m10 _ m12 m13 m20 _ m22 m23 _ _ _ _ =
+    let s5 = det2_q m02 m03 m12 m13 in
+    let s2 = det2_q m00 m03 m10 m13 in
+    let s1 = det2_q m00 m02 m10 m12 in
+    m20 *ℚ s5 -ℚ m22 *ℚ s2 +ℚ m23 *ℚ s1
+
+abbrev pub adj_split20_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split20_q _ _ _ _ m10 m11 _ m13 m20 m21 _ m23 m30 m31 _ m33 =
+    let c4 = det2_q m21 m23 m31 m33 in
+    let c2 = det2_q m20 m23 m30 m33 in
+    let c0 = det2_q m20 m21 m30 m31 in
+    m10 *ℚ c4 -ℚ m11 *ℚ c2 +ℚ m13 *ℚ c0
+
+abbrev pub adj_split21_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split21_q m00 m01 _ m03 _ _ _ _ m20 m21 _ m23 m30 m31 _ m33 =
+    let c4 = det2_q m21 m23 m31 m33 in
+    let c2 = det2_q m20 m23 m30 m33 in
+    let c0 = det2_q m20 m21 m30 m31 in
+    m01 *ℚ c2 -ℚ m00 *ℚ c4 -ℚ m03 *ℚ c0
+
+abbrev pub adj_split22_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split22_q m00 m01 _ m03 m10 m11 _ m13 _ _ _ _ m30 m31 _ m33 =
+    let s4 = det2_q m01 m03 m11 m13 in
+    let s2 = det2_q m00 m03 m10 m13 in
+    let s0 = det2_q m00 m01 m10 m11 in
+    m30 *ℚ s4 -ℚ m31 *ℚ s2 +ℚ m33 *ℚ s0
+
+abbrev pub adj_split23_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split23_q m00 m01 _ m03 m10 m11 _ m13 m20 m21 _ m23 _ _ _ _ =
+    let s4 = det2_q m01 m03 m11 m13 in
+    let s2 = det2_q m00 m03 m10 m13 in
+    let s0 = det2_q m00 m01 m10 m11 in
+    m21 *ℚ s2 -ℚ m20 *ℚ s4 -ℚ m23 *ℚ s0
+
+abbrev pub adj_split30_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split30_q _ _ _ _ m10 m11 m12 _ m20 m21 m22 _ m30 m31 m32 _ =
+    let c3 = det2_q m21 m22 m31 m32 in
+    let c1 = det2_q m20 m22 m30 m32 in
+    let c0 = det2_q m20 m21 m30 m31 in
+    m11 *ℚ c1 -ℚ m10 *ℚ c3 -ℚ m12 *ℚ c0
+
+abbrev pub adj_split31_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split31_q m00 m01 m02 _ _ _ _ _ m20 m21 m22 _ m30 m31 m32 _ =
+    let c3 = det2_q m21 m22 m31 m32 in
+    let c1 = det2_q m20 m22 m30 m32 in
+    let c0 = det2_q m20 m21 m30 m31 in
+    m00 *ℚ c3 -ℚ m01 *ℚ c1 +ℚ m02 *ℚ c0
+
+abbrev pub adj_split32_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split32_q m00 m01 m02 _ m10 m11 m12 _ _ _ _ _ m30 m31 m32 _ =
+    let s3 = det2_q m01 m02 m11 m12 in
+    let s1 = det2_q m00 m02 m10 m12 in
+    let s0 = det2_q m00 m01 m10 m11 in
+    m31 *ℚ s1 -ℚ m30 *ℚ s3 -ℚ m32 *ℚ s0
+
+abbrev pub adj_split33_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+adj_split33_q m00 m01 m02 _ m10 m11 m12 _ m20 m21 m22 _ _ _ _ _ =
+    let s3 = det2_q m01 m02 m11 m12 in
+    let s1 = det2_q m00 m02 m10 m12 in
+    let s0 = det2_q m00 m01 m10 m11 in
+    m20 *ℚ s3 -ℚ m21 *ℚ s1 +ℚ m22 *ℚ s0
+
+abbrev pub det_split_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+det_split_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 =
+    m00 *ℚ adj_split00_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+    +ℚ m01 *ℚ adj_split10_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+    +ℚ m02 *ℚ adj_split20_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+    +ℚ m03 *ℚ adj_split30_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+
+abbrev pub det_laplace_2x2_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+det_laplace_2x2_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 =
+    let s0 = det2_q m00 m01 m10 m11 in
+    let s1 = det2_q m00 m02 m10 m12 in
+    let s2 = det2_q m00 m03 m10 m13 in
+    let s3 = det2_q m01 m02 m11 m12 in
+    let s4 = det2_q m01 m03 m11 m13 in
+    let s5 = det2_q m02 m03 m12 m13 in
+    let c0 = det2_q m20 m21 m30 m31 in
+    let c1 = det2_q m20 m22 m30 m32 in
+    let c2 = det2_q m20 m23 m30 m33 in
+    let c3 = det2_q m21 m22 m31 m32 in
+    let c4 = det2_q m21 m23 m31 m33 in
+    let c5 = det2_q m22 m23 m32 m33 in
+    s0 *ℚ c5 -ℚ s1 *ℚ c4 +ℚ s2 *ℚ c3 +ℚ s3 *ℚ c2 -ℚ s4 *ℚ c1 +ℚ s5 *ℚ c0
+
+abbrev pub det2_f : Format → Float → Float → Float → Float → Float
+det2_f fmt a b c d = sub fmt (mul fmt a d) (mul fmt b c)
+
+abbrev pub dot4_f : Format → Float → Float → Float → Float → Float → Float → Float → Float → Float
+dot4_f fmt a0 a1 a2 a3 b0 b1 b2 b3 =
+    add fmt (add fmt (add fmt (mul fmt a0 b0) (mul fmt a1 b1)) (mul fmt a2 b2)) (mul fmt a3 b3)
+
+abbrev pub lin3_pmp_f : Format → Float → Float → Float → Float → Float → Float → Float
+lin3_pmp_f fmt a b c f0 f1 f2 =
+    add fmt (sub fmt (mul fmt a f0) (mul fmt b f1)) (mul fmt c f2)
+
+abbrev pub lin3_pmm_f : Format → Float → Float → Float → Float → Float → Float → Float
+lin3_pmm_f fmt a b c f0 f1 f2 =
+    sub fmt (sub fmt (mul fmt a f0) (mul fmt b f1)) (mul fmt c f2)
+
+-- ============================================================================
+-- 2. Symmetric 3x3 quadric error cost & closed-form cofactor/Cramer solver
+-- ============================================================================
+
+abbrev pub quadric_cost_full_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+quadric_cost_full_q a00 a01 a02 a11 a12 a22 bx by bz c vx vy vz =
+    let av0 = dot3_q a00 a01 a02 vx vy vz in
+    let av1 = dot3_q a01 a11 a12 vx vy vz in
+    let av2 = dot3_q a02 a12 a22 vx vy vz in
+    dot3_q vx vy vz av0 av1 av2 +ℚ (𝟙 +ℚ 𝟙) *ℚ dot3_q bx by bz vx vy vz +ℚ c
+
+abbrev pub quadric_cost_sym_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+quadric_cost_sym_q a00 a01 a02 a11 a12 a22 bx by bz c vx vy vz =
+    let diag = dot3_q a00 a11 a22 (vx *ℚ vx) (vy *ℚ vy) (vz *ℚ vz) in
+    let off = dot3_q a01 a02 a12 (vx *ℚ vy) (vx *ℚ vz) (vy *ℚ vz) in
+    let bv = dot3_q bx by bz vx vy vz in
+    diag +ℚ (𝟙 +ℚ 𝟙) *ℚ (off +ℚ bv) +ℚ c
+
+abbrev pub sym3_cof00_q : ℚ → ℚ → ℚ → ℚ
+sym3_cof00_q a11 a12 a22 = a11 *ℚ a22 -ℚ a12 *ℚ a12
+
+abbrev pub sym3_cof01_q : ℚ → ℚ → ℚ → ℚ → ℚ
+sym3_cof01_q a01 a02 a12 a22 = a02 *ℚ a12 -ℚ a01 *ℚ a22
+
+abbrev pub sym3_cof02_q : ℚ → ℚ → ℚ → ℚ → ℚ
+sym3_cof02_q a01 a02 a11 a12 = a01 *ℚ a12 -ℚ a02 *ℚ a11
+
+abbrev pub sym3_cof11_q : ℚ → ℚ → ℚ → ℚ
+sym3_cof11_q a00 a02 a22 = a00 *ℚ a22 -ℚ a02 *ℚ a02
+
+abbrev pub sym3_cof12_q : ℚ → ℚ → ℚ → ℚ → ℚ
+sym3_cof12_q a00 a01 a02 a12 = a01 *ℚ a02 -ℚ a00 *ℚ a12
+
+abbrev pub sym3_cof22_q : ℚ → ℚ → ℚ → ℚ
+sym3_cof22_q a00 a01 a11 = a00 *ℚ a11 -ℚ a01 *ℚ a01
+
+abbrev pub det3_sym_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+det3_sym_q a00 a01 a02 a11 a12 a22 =
+    dot3_q a00 a01 a02
+        (sym3_cof00_q a11 a12 a22)
+        (sym3_cof01_q a01 a02 a12 a22)
+        (sym3_cof02_q a01 a02 a11 a12)
+
+abbrev pub cramer_num0_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+cramer_num0_q a00 a01 a02 a11 a12 a22 bx by bz =
+    negℚ (dot3_q (sym3_cof00_q a11 a12 a22) (sym3_cof01_q a01 a02 a12 a22) (sym3_cof02_q a01 a02 a11 a12) bx by bz)
+
+abbrev pub cramer_num1_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+cramer_num1_q a00 a01 a02 a11 a12 a22 bx by bz =
+    negℚ (dot3_q (sym3_cof01_q a01 a02 a12 a22) (sym3_cof11_q a00 a02 a22) (sym3_cof12_q a00 a01 a02 a12) bx by bz)
+
+abbrev pub cramer_num2_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+cramer_num2_q a00 a01 a02 a11 a12 a22 bx by bz =
+    negℚ (dot3_q (sym3_cof02_q a01 a02 a11 a12) (sym3_cof12_q a00 a01 a02 a12) (sym3_cof22_q a00 a01 a11) bx by bz)
+
+-- IEEE-754 binary64 symmetric quadric & Cramer solver specs (Regime B, 0 ULP).
+abbrev pub quadric_cost_sym_f64 :
+    Float → Float → Float → Float → Float → Float
+    → Float → Float → Float → Float
+    → Float → Float → Float → Float
+quadric_cost_sym_f64 a00 a01 a02 a11 a12 a22 bx by bz c vx vy vz =
+    let diag = dot3_fma64 a00 a11 a22 (mul binary64 vx vx) (mul binary64 vy vy) (mul binary64 vz vz) in
+    let off = dot3_fma64 a01 a02 a12 (mul binary64 vx vy) (mul binary64 vx vz) (mul binary64 vy vz) in
+    let bv = dot3_fma64 bx by bz vx vy vz in
+    mul_add binary64 two64 (add binary64 off bv) (add binary64 diag c)
+
+abbrev pub sym3_cof00_f64 : Float → Float → Float → Float
+sym3_cof00_f64 a11 a12 a22 = sub binary64 (mul binary64 a11 a22) (mul binary64 a12 a12)
+
+abbrev pub sym3_cof01_f64 : Float → Float → Float → Float → Float
+sym3_cof01_f64 a01 a02 a12 a22 = sub binary64 (mul binary64 a02 a12) (mul binary64 a01 a22)
+
+abbrev pub sym3_cof02_f64 : Float → Float → Float → Float → Float
+sym3_cof02_f64 a01 a02 a11 a12 = sub binary64 (mul binary64 a01 a12) (mul binary64 a02 a11)
+
+abbrev pub sym3_cof11_f64 : Float → Float → Float → Float
+sym3_cof11_f64 a00 a02 a22 = sub binary64 (mul binary64 a00 a22) (mul binary64 a02 a02)
+
+abbrev pub sym3_cof12_f64 : Float → Float → Float → Float → Float
+sym3_cof12_f64 a00 a01 a02 a12 = sub binary64 (mul binary64 a01 a02) (mul binary64 a00 a12)
+
+abbrev pub sym3_cof22_f64 : Float → Float → Float → Float
+sym3_cof22_f64 a00 a01 a11 = sub binary64 (mul binary64 a00 a11) (mul binary64 a01 a01)
+
+abbrev pub det3_sym_f64 : Float → Float → Float → Float → Float → Float → Float
+det3_sym_f64 a00 a01 a02 a11 a12 a22 =
+    dot3_fma64 a00 a01 a02
+        (sym3_cof00_f64 a11 a12 a22)
+        (sym3_cof01_f64 a01 a02 a12 a22)
+        (sym3_cof02_f64 a01 a02 a11 a12)
+
+abbrev pub cramer_sym3_f64_x :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+cramer_sym3_f64_x a00 a01 a02 a11 a12 a22 bx by bz =
+    let c00 = sym3_cof00_f64 a11 a12 a22 in
+    let c01 = sym3_cof01_f64 a01 a02 a12 a22 in
+    let c02 = sym3_cof02_f64 a01 a02 a11 a12 in
+    let det = dot3_fma64 a00 a01 a02 c00 c01 c02 in
+    let inv_det = div binary64 neg_one64 det in
+    mul binary64 (dot3_fma64 c00 c01 c02 bx by bz) inv_det
+
+abbrev pub cramer_sym3_f64_y :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+cramer_sym3_f64_y a00 a01 a02 a11 a12 a22 bx by bz =
+    let c00 = sym3_cof00_f64 a11 a12 a22 in
+    let c01 = sym3_cof01_f64 a01 a02 a12 a22 in
+    let c02 = sym3_cof02_f64 a01 a02 a11 a12 in
+    let c11 = sym3_cof11_f64 a00 a02 a22 in
+    let c12 = sym3_cof12_f64 a00 a01 a02 a12 in
+    let det = dot3_fma64 a00 a01 a02 c00 c01 c02 in
+    let inv_det = div binary64 neg_one64 det in
+    mul binary64 (dot3_fma64 c01 c11 c12 bx by bz) inv_det
+
+abbrev pub cramer_sym3_f64_z :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+cramer_sym3_f64_z a00 a01 a02 a11 a12 a22 bx by bz =
+    let c00 = sym3_cof00_f64 a11 a12 a22 in
+    let c01 = sym3_cof01_f64 a01 a02 a12 a22 in
+    let c02 = sym3_cof02_f64 a01 a02 a11 a12 in
+    let c12 = sym3_cof12_f64 a00 a01 a02 a12 in
+    let c22 = sym3_cof22_f64 a00 a01 a11 in
+    let det = dot3_fma64 a00 a01 a02 c00 c01 c02 in
+    let inv_det = div binary64 neg_one64 det in
+    mul binary64 (dot3_fma64 c02 c12 c22 bx by bz) inv_det

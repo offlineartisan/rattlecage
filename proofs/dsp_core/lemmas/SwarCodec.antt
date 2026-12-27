@@ -1,0 +1,556 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom SWAR ASCII decimal parsing, 18-digit mantissa scaling, and RFC 4648 Base64 proofs.
+-- Promoted from permissive GPU-stream proofs (`fast_obj` MIT, `cgltf` MIT).
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.dsp_core.specs.Fixed24 use u32_le4
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use atom, follows, linear, ◌&◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use check, given, mul as est_mul
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-of-canon, Near-self, ulp
+from Rattle.dsp_core.specs.SwarCodec use
+    b64_all_valid, b64_val_spec, combined_mantissa, dec_cleared_q, digit_val,
+    is_4_digits_spec, parse_4_digits_spec, pow10
+from RattleIeee.Arithmetic use mul as ieee_mul
+from RattleIeee.Float use Float, binary64, canonicalize
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_laws, digit_laws, eq_of_test_bit-eq,
+    mul-two-pow-bit_or, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit_def,
+    test_bit_of_lt-two-pow, zero-test_bit
+from native.Bool use eqb, ltb
+from native.List use get_or
+from native.Nat use mul-le-mul_right
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use whole, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from reals.Rational.RatLaws use nat-add, nat-mul
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Base-10 powers, 18-digit u64 overflow-freedom & binary64 mantissa scaling
+-- ============================================================================
+
+pub pow10_pos : (k : ℕ) → 0 < pow10 k
+pow10_pos zero = omega
+pow10_pos (suc k) = let ih = pow10_pos k in omega only (ih)
+
+pub pow10_mono : (a b : ℕ) → a ≤ b → pow10 a ≤ pow10 b
+pow10_mono a zero h = let az : a ≡ 0 = omega only (h) in rw az omega
+pow10_mono a (suc b) h =
+    let cases : (a ≤ b) ⊎ (a ≡ suc b) = omega in
+    elim cases [
+        inl ale ↦ let ih = pow10_mono a b ale in omega only (ih)
+      | inr aeq ↦ rw aeq omega
+    ]
+
+pub pow10_add : (a b : ℕ) → pow10 (a + b) ≡ pow10 a * pow10 b
+pow10_add a zero = let h : a + 0 ≡ a = omega in rw h (omega)
+pow10_add a (suc b) =
+    let ih = pow10_add a b in
+    let h1 : a + suc b ≡ suc (a + b) = omega in
+    ap pow10 h1 ∙ ap (λ x. x * 10) ih ∙ omega
+
+pub pow10_le_18 : (k : ℕ) → k ≤ 18 → pow10 k ≤ 1000000000000000000
+pow10_le_18 k hk =
+    let h = pow10_mono k 18 hk in
+    let e : pow10 18 ≡ 1000000000000000000 = refl in
+    omega only (h, e)
+
+pub pow10_lt_18 : (k : ℕ) → k < 18 → pow10 k ≤ 100000000000000000
+pow10_lt_18 k hk =
+    let h = pow10_mono k 17 (omega only (hk)) in
+    let e : pow10 17 ≡ 100000000000000000 = refl in
+    omega only (h, e)
+
+pub pow10_le_14 : (k : ℕ) → k ≤ 14 → pow10 k ≤ 100000000000000
+pow10_le_14 k hk =
+    let h = pow10_mono k 14 hk in
+    let e : pow10 14 ≡ 100000000000000 = refl in
+    omega only (h, e)
+
+-- Overflow-freedom for combined 18-digit decimal mantissa (`< 10^18 < 2^64`).
+pub mantissa_u64_no_overflow :
+    (int_val frac_val int_len frac_len : ℕ)
+    → int_len + frac_len ≤ 18
+    → int_val < pow10 int_len
+    → frac_val < pow10 frac_len
+    → int_val * pow10 frac_len + frac_val < 1000000000000000000
+mantissa_u64_no_overflow iv fv il fl hsum hiv hfv =
+    let p_add = pow10_add il fl in
+    let p_le = pow10_le_18 (il + fl) hsum in
+    let iv_le : iv + 1 ≤ pow10 il = omega only (hiv) in
+    let step1 : (iv + 1) * pow10 fl ≤ pow10 il * pow10 fl = mul-le-mul_right (pow10 fl) iv_le in
+    omega only (step1, p_add, p_le, hfv)
+
+-- Exact ℚ identity: combined integer mantissa `I * 10^f + F` equals cleared-denominator split form.
+pub mantissa_combine_exact_q :
+    (int_val frac_val frac_len : ℕ)
+    → nat (int_val * pow10 frac_len + frac_val) ≡ dec_cleared_q int_val frac_val frac_len
+mantissa_combine_exact_q iv fv fl =
+    nat-add (iv * pow10 fl) fv
+    ∙ ap (λ x. x +ℚ nat fv) (nat-mul iv (pow10 fl))
+
+-- Regime C forward-error bound for fast-path binary64 mantissa scaling.
+mod _ where
+  unfolding follows
+
+  pub scale_mant_f64_near :
+      (mant_f scale_f : Float) (x_scale s_m s_sc e_sc : ℝ)
+      → IsFinite mant_f
+      → real mant_f ≤± s_m
+      → Near s_sc e_sc scale_f x_scale
+      → (whole 8 *ℝ (s_m *ℝ e_sc) +ℝ tiny ≤ℝ s_m *ℝ s_sc)
+        × (s_m *ℝ s_sc ≤ℝ huge)
+      → Near (s_m *ℝ s_sc) (s_m *ℝ e_sc +ℝ ulp binary64 *ℝ (s_m *ℝ s_sc))
+          (ieee_mul binary64 mant_f scale_f) (real mant_f *ℝ x_scale)
+  scale_mant_f64_near mant_f scale_f x_scale s_m s_sc e_sc fm bm nsc range =
+      let est = est_mul binary64
+          (given (Near-self s_m mant_f fm bm))
+          (given nsc) in
+      check est (linear (bm & nsc.1 & range) (reify atom))
+
+  pub scale_mant_f64_canon_near :
+      (res mant_f scale_f : Float) (x_scale s_m s_sc e_sc : ℝ)
+      → canonicalize res ≡ ieee_mul binary64 mant_f scale_f
+      → IsFinite mant_f
+      → real mant_f ≤± s_m
+      → Near s_sc e_sc scale_f x_scale
+      → (whole 8 *ℝ (s_m *ℝ e_sc) +ℝ tiny ≤ℝ s_m *ℝ s_sc)
+        × (s_m *ℝ s_sc ≤ℝ huge)
+      → Near (s_m *ℝ s_sc) (s_m *ℝ e_sc +ℝ ulp binary64 *ℝ (s_m *ℝ s_sc))
+          res (real mant_f *ℝ x_scale)
+  scale_mant_f64_canon_near res mant_f scale_f x_scale s_m s_sc e_sc eq fm bm nsc range =
+      Near-of-canon eq (scale_mant_f64_near mant_f scale_f x_scale s_m s_sc e_sc fm bm nsc range)
+
+-- ============================================================================
+-- 2. Bit-level SWAR lemmas for 4-byte ASCII digit check & decimal folding
+-- ============================================================================
+
+test_bit_0x80808080_false : (k : ℕ) → k ≢ 7 → k ≢ 15 → k ≢ 23 → k ≢ 31
+    → test_bit 0x80808080 k ≡ false
+test_bit_0x80808080_false k h7 h15 h23 h31 =
+    let cases : (k < 32) ⊎ (32 ≤ k) = omega in
+    elim cases [
+        inr hge ↦ test_bit_of_lt-two-pow 32 0x80808080 k omega hge
+      | inl hlt ↦ go k hlt h7 h15 h23 h31
+    ]
+  where
+    go : (j : ℕ) → j < 32 → j ≢ 7 → j ≢ 15 → j ≢ 23 → j ≢ 31 → test_bit 0x80808080 j ≡ false
+    go zero _ _ _ _ _ = test_bit_def 0x80808080 0
+    go (suc zero) _ _ _ _ _ = test_bit_def 0x80808080 1
+    go (suc (suc zero)) _ _ _ _ _ = test_bit_def 0x80808080 2
+    go (suc (suc (suc zero))) _ _ _ _ _ = test_bit_def 0x80808080 3
+    go (suc (suc (suc (suc zero)))) _ _ _ _ _ = test_bit_def 0x80808080 4
+    go (suc (suc (suc (suc (suc zero))))) _ _ _ _ _ = test_bit_def 0x80808080 5
+    go (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ _ _ = test_bit_def 0x80808080 6
+    go (suc (suc (suc (suc (suc (suc (suc zero))))))) _ h7 _ _ _ = absurd (h7 refl)
+    go (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ _ _ _ _ = test_bit_def 0x80808080 8
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ _ _ _ _ = test_bit_def 0x80808080 9
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ _ _ _ _ = test_bit_def 0x80808080 10
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 11
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 12
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 13
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 14
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ _ h15 _ _ = absurd (h15 refl)
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 16
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 17
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 18
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 19
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 20
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 21
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 22
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))) _ _ _ h23 _ = absurd (h23 refl)
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 24
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 25
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 26
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 27
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 28
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 29
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))))))))))))))) _ _ _ _ _ = test_bit_def 0x80808080 30
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))))))))))))))) _ _ _ _ h31 = absurd (h31 refl)
+    go (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc _)))))))))))))))))))))))))))))))) hlt _ _ _ _ = absurd (omega only hlt)
+
+-- If all 4 high bits (7, 15, 23, 31) of `x` are 0, then `bit_and x 0x80808080 ≡ 0`.
+pub bit_and_0x80808080_eq_zero :
+    (x : ℕ)
+    → test_bit x 7 ≡ false → test_bit x 15 ≡ false
+    → test_bit x 23 ≡ false → test_bit x 31 ≡ false
+    → bit_and x 0x80808080 ≡ 0
+bit_and_0x80808080_eq_zero x h7 h15 h23 h31 =
+    eq_of_test_bit-eq (bit_and x 0x80808080) 0 (λ k.
+        let c7 : (k ≡ 7) ⊎ (k ≢ 7) = grind in
+        elim c7 [
+            inl e7 ↦ rw e7 (test_bit-bit_and x 0x80808080 7 ∙ rw h7 refl)
+          | inr n7 ↦
+            let c15 : (k ≡ 15) ⊎ (k ≢ 15) = grind in
+            elim c15 [
+                inl e15 ↦ rw e15 (test_bit-bit_and x 0x80808080 15 ∙ rw h15 refl)
+              | inr n15 ↦
+                let c23 : (k ≡ 23) ⊎ (k ≢ 23) = grind in
+                elim c23 [
+                    inl e23 ↦ rw e23 (test_bit-bit_and x 0x80808080 23 ∙ rw h23 refl)
+                  | inr n23 ↦
+                    let c31 : (k ≡ 31) ⊎ (k ≢ 31) = grind in
+                    elim c31 [
+                        inl e31 ↦ rw e31 (test_bit-bit_and x 0x80808080 31 ∙ rw h31 refl)
+                      | inr n31 ↦
+                        let hm = test_bit_0x80808080_false k n7 n15 n23 n31 in
+                        test_bit-bit_and x 0x80808080 k ∙ rw hm (grind)
+                    ]
+                ]
+            ]
+        ] ∙ sym (zero-test_bit k)
+    )
+
+-- Exact SWAR 4-byte ASCII digit theorem for ALL 2^32 byte quadruples.
+pub swar_is_4_digits_exact :
+    (b0 b1 b2 b3 : ℕ) → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256
+    → let w = u32_le4 b0 b1 b2 b3 in
+      let a = (w + 0x46464646) % 2 ^ 32 in
+      let b = (w + 2 ^ 32 - 0x30303030) % 2 ^ 32 in
+      eqb (bit_and (bit_or a b) 0x80808080) 0 ≡ is_4_digits_spec b0 b1 b2 b3
+swar_is_4_digits_exact b0 b1 b2 b3 h0 h1 h2 h3 =
+    let w = u32_le4 b0 b1 b2 b3 in
+    let a = (w + 0x46464646) % 2 ^ 32 in
+    let b = (w + 2 ^ 32 - 0x30303030) % 2 ^ 32 in
+    let m = bit_and (bit_or a b) 0x80808080 in
+    let cases : (m ≡ 0) ⊎ (m ≢ 0) = grind in
+    elim cases [
+        inl mz ↦
+            let t7 : test_bit m 7 ≡ false = ap (λ x. test_bit x 7) mz ∙ zero-test_bit 7 in
+            let t15 : test_bit m 15 ≡ false = ap (λ x. test_bit x 15) mz ∙ zero-test_bit 15 in
+            let t23 : test_bit m 23 ≡ false = ap (λ x. test_bit x 23) mz ∙ zero-test_bit 23 in
+            let t31 : test_bit m 31 ≡ false = ap (λ x. test_bit x 31) mz ∙ zero-test_bit 31 in
+            let m7 : test_bit 0x80808080 7 ≡ true = test_bit_def 0x80808080 7 in
+            let m15 : test_bit 0x80808080 15 ≡ true = test_bit_def 0x80808080 15 in
+            let m23 : test_bit 0x80808080 23 ≡ true = test_bit_def 0x80808080 23 in
+            let m31 : test_bit 0x80808080 31 ≡ true = test_bit_def 0x80808080 31 in
+            let a7 : a / 128 % 2 ≡ 0 = grind (t7, m7, test_bit-bit_and, test_bit-bit_or, test_bit_def) in
+            let b7 : b / 128 % 2 ≡ 0 = grind (t7, m7, test_bit-bit_and, test_bit-bit_or, test_bit_def) in
+            let d0 : (48 ≤ b0) × (b0 ≤ 57) = omega only (h0, h1, h2, h3, a7, b7) in
+            let a15 : a / 32768 % 2 ≡ 0 = grind (t15, m15, test_bit-bit_and, test_bit-bit_or, test_bit_def) in
+            let b15 : b / 32768 % 2 ≡ 0 = grind (t15, m15, test_bit-bit_and, test_bit-bit_or, test_bit_def) in
+            let d1 : (48 ≤ b1) × (b1 ≤ 57) = omega only (h0, h1, h2, h3, d0, a15, b15) in
+            let a23 : a / 8388608 % 2 ≡ 0 = grind (t23, m23, test_bit-bit_and, test_bit-bit_or, test_bit_def) in
+            let b23 : b / 8388608 % 2 ≡ 0 = grind (t23, m23, test_bit-bit_and, test_bit-bit_or, test_bit_def) in
+            let d2 : (48 ≤ b2) × (b2 ≤ 57) = omega only (h0, h1, h2, h3, d0, d1, a23, b23) in
+            let a31 : a / 2147483648 % 2 ≡ 0 = grind (t31, m31, test_bit-bit_and, test_bit-bit_or, test_bit_def) in
+            let b31 : b / 2147483648 % 2 ≡ 0 = grind (t31, m31, test_bit-bit_and, test_bit-bit_or, test_bit_def) in
+            let d3 : (48 ≤ b3) × (b3 ≤ 57) = omega only (h0, h1, h2, h3, d0, d1, d2, a31, b31) in
+            grind (mz, d0, d1, d2, d3)
+      | inr mnz ↦
+            let dcases : (is_4_digits_spec b0 b1 b2 b3 ≡ true) ⊎ (is_4_digits_spec b0 b1 b2 b3 ≡ false) = grind in
+            elim dcases [
+                inr df ↦ grind (mnz, df)
+              | inl dt ↦
+                let bnds : (48 ≤ b0) × (b0 ≤ 57) × (48 ≤ b1) × (b1 ≤ 57)
+                         × (48 ≤ b2) × (b2 ≤ 57) × (48 ≤ b3) × (b3 ≤ 57) = grind dt in
+                let t7 : test_bit (bit_or a b) 7 ≡ false =
+                    test_bit-bit_or a b 7
+                    ∙ rw (test_bit_def a 7, test_bit_def b 7) (grind bnds) in
+                let t15 : test_bit (bit_or a b) 15 ≡ false =
+                    test_bit-bit_or a b 15
+                    ∙ rw (test_bit_def a 15, test_bit_def b 15) (grind bnds) in
+                let t23 : test_bit (bit_or a b) 23 ≡ false =
+                    test_bit-bit_or a b 23
+                    ∙ rw (test_bit_def a 23, test_bit_def b 23) (grind bnds) in
+                let t31 : test_bit (bit_or a b) 31 ≡ false =
+                    test_bit-bit_or a b 31
+                    ∙ rw (test_bit_def a 31, test_bit_def b 31) (grind bnds) in
+                absurd (mnz (bit_and_0x80808080_eq_zero (bit_or a b) t7 t15 t23 t31))
+            ]
+    ]
+
+-- Masking bytes 1 and 3 (`bit_and x 0x00ff00ff`) keeps bytes 0 and 2 when each byte < 256.
+pub mask_0x00ff00ff_bytes :
+    (c0 c1 c2 c3 : ℕ) → c0 < 256 → c1 < 256 → c2 < 256 → c3 < 256
+    → bit_and (c0 + c1 * 256 + c2 * 65536 + c3 * 16777216) 0x00ff00ff ≡ c0 + c2 * 65536
+mask_0x00ff00ff_bytes c0 c1 c2 c3 h0 h1 h2 h3 =
+    let lhs = c0 + c1 * 256 + c2 * 65536 + c3 * 16777216 in
+    let rhs = c0 + c2 * 65536 in
+    eq_of_test_bit-eq (bit_and lhs 0x00ff00ff) rhs (λ k.
+        let c32 : (k < 32) ⊎ (32 ≤ k) = omega in
+        elim c32 [
+            inr hge ↦
+                test_bit-bit_and lhs 0x00ff00ff k
+                ∙ rw (test_bit_of_lt-two-pow 32 0x00ff00ff k omega hge) (grind)
+                ∙ sym (test_bit_of_lt-two-pow 32 rhs k (omega only (h0, h2)) hge)
+          | inl hlt ↦
+                let c8 : (k < 8) ⊎ (8 ≤ k) = omega in
+                elim c8 [
+                    inl k0 ↦
+                        let hm : test_bit 0x00ff00ff k ≡ true = go_lo k k0 in
+                        let heq : lhs / 2 ^ k % 2 ≡ rhs / 2 ^ k % 2 = div_mod_lo k k0 c0 c1 c2 c3 h0 h1 h2 h3 in
+                        test_bit-bit_and lhs 0x00ff00ff k ∙ rw hm (grind (test_bit_def lhs k, test_bit_def rhs k, heq))
+                  | inr kge8 ↦
+                    let c16 : (k < 16) ⊎ (16 ≤ k) = omega in
+                    elim c16 [
+                        inl k1 ↦
+                            let hm : test_bit 0x00ff00ff k ≡ false = go_mid1 k kge8 k1 in
+                            let hr : rhs / 2 ^ k % 2 ≡ 0 = div_mod_mid1 k kge8 k1 c0 c2 h0 h2 in
+                            test_bit-bit_and lhs 0x00ff00ff k ∙ rw hm (grind (test_bit_def rhs k, hr))
+                      | inr kge16 ↦
+                        let c24 : (k < 24) ⊎ (24 ≤ k) = omega in
+                        elim c24 [
+                            inl k2 ↦
+                                let hm : test_bit 0x00ff00ff k ≡ true = go_mid2 k kge16 k2 in
+                                let heq : lhs / 2 ^ k % 2 ≡ rhs / 2 ^ k % 2 = div_mod_mid2 k kge16 k2 c0 c1 c2 c3 h0 h1 h2 h3 in
+                                test_bit-bit_and lhs 0x00ff00ff k ∙ rw hm (grind (test_bit_def lhs k, test_bit_def rhs k, heq))
+                          | inr kge24 ↦
+                                let hm : test_bit 0x00ff00ff k ≡ false = go_hi k kge24 hlt in
+                                let hr : test_bit rhs k ≡ false = test_bit_of_lt-two-pow 24 rhs k (omega only (h0, h2)) kge24 in
+                                test_bit-bit_and lhs 0x00ff00ff k ∙ rw hm (grind hr)
+                        ]
+                    ]
+                ]
+        ]
+    )
+  where
+    go_lo : (k : ℕ) → k < 8 → test_bit 0x00ff00ff k ≡ true
+    go_lo zero _ = test_bit_def 0x00ff00ff 0
+    go_lo (suc zero) _ = test_bit_def 0x00ff00ff 1
+    go_lo (suc (suc zero)) _ = test_bit_def 0x00ff00ff 2
+    go_lo (suc (suc (suc zero))) _ = test_bit_def 0x00ff00ff 3
+    go_lo (suc (suc (suc (suc zero)))) _ = test_bit_def 0x00ff00ff 4
+    go_lo (suc (suc (suc (suc (suc zero))))) _ = test_bit_def 0x00ff00ff 5
+    go_lo (suc (suc (suc (suc (suc (suc zero)))))) _ = test_bit_def 0x00ff00ff 6
+    go_lo (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = test_bit_def 0x00ff00ff 7
+    go_lo (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd (omega only h)
+
+    go_mid1 : (k : ℕ) → 8 ≤ k → k < 16 → test_bit 0x00ff00ff k ≡ false
+    go_mid1 k hge hlt =
+        let j = k - 8 in
+        let e : k ≡ 8 + j = omega only (hge) in
+        rw e (sub_m1 j (omega only (hge, hlt)))
+      where
+        sub_m1 : (j : ℕ) → j < 8 → test_bit 0x00ff00ff (8 + j) ≡ false
+        sub_m1 zero _ = test_bit_def 0x00ff00ff 8
+        sub_m1 (suc zero) _ = test_bit_def 0x00ff00ff 9
+        sub_m1 (suc (suc zero)) _ = test_bit_def 0x00ff00ff 10
+        sub_m1 (suc (suc (suc zero))) _ = test_bit_def 0x00ff00ff 11
+        sub_m1 (suc (suc (suc (suc zero)))) _ = test_bit_def 0x00ff00ff 12
+        sub_m1 (suc (suc (suc (suc (suc zero))))) _ = test_bit_def 0x00ff00ff 13
+        sub_m1 (suc (suc (suc (suc (suc (suc zero)))))) _ = test_bit_def 0x00ff00ff 14
+        sub_m1 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = test_bit_def 0x00ff00ff 15
+        sub_m1 (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd (omega only h)
+
+    go_mid2 : (k : ℕ) → 16 ≤ k → k < 24 → test_bit 0x00ff00ff k ≡ true
+    go_mid2 k hge hlt =
+        let j = k - 16 in
+        let e : k ≡ 16 + j = omega only (hge) in
+        rw e (sub_m2 j (omega only (hge, hlt)))
+      where
+        sub_m2 : (j : ℕ) → j < 8 → test_bit 0x00ff00ff (16 + j) ≡ true
+        sub_m2 zero _ = test_bit_def 0x00ff00ff 16
+        sub_m2 (suc zero) _ = test_bit_def 0x00ff00ff 17
+        sub_m2 (suc (suc zero)) _ = test_bit_def 0x00ff00ff 18
+        sub_m2 (suc (suc (suc zero))) _ = test_bit_def 0x00ff00ff 19
+        sub_m2 (suc (suc (suc (suc zero)))) _ = test_bit_def 0x00ff00ff 20
+        sub_m2 (suc (suc (suc (suc (suc zero))))) _ = test_bit_def 0x00ff00ff 21
+        sub_m2 (suc (suc (suc (suc (suc (suc zero)))))) _ = test_bit_def 0x00ff00ff 22
+        sub_m2 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = test_bit_def 0x00ff00ff 23
+        sub_m2 (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd (omega only h)
+
+    go_hi : (k : ℕ) → 24 ≤ k → k < 32 → test_bit 0x00ff00ff k ≡ false
+    go_hi k hge hlt =
+        let j = k - 24 in
+        let e : k ≡ 24 + j = omega only (hge) in
+        rw e (sub_hi j (omega only (hge, hlt)))
+      where
+        sub_hi : (j : ℕ) → j < 8 → test_bit 0x00ff00ff (24 + j) ≡ false
+        sub_hi zero _ = test_bit_def 0x00ff00ff 24
+        sub_hi (suc zero) _ = test_bit_def 0x00ff00ff 25
+        sub_hi (suc (suc zero)) _ = test_bit_def 0x00ff00ff 26
+        sub_hi (suc (suc (suc zero))) _ = test_bit_def 0x00ff00ff 27
+        sub_hi (suc (suc (suc (suc zero)))) _ = test_bit_def 0x00ff00ff 28
+        sub_hi (suc (suc (suc (suc (suc zero))))) _ = test_bit_def 0x00ff00ff 29
+        sub_hi (suc (suc (suc (suc (suc (suc zero)))))) _ = test_bit_def 0x00ff00ff 30
+        sub_hi (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = test_bit_def 0x00ff00ff 31
+        sub_hi (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h = absurd (omega only h)
+
+    div_mod_lo : (k : ℕ) → k < 8 → (a0 a1 a2 a3 : ℕ) → a0 < 256 → a1 < 256 → a2 < 256 → a3 < 256
+        → (a0 + a1 * 256 + a2 * 65536 + a3 * 16777216) / 2 ^ k % 2 ≡ (a0 + a2 * 65536) / 2 ^ k % 2
+    div_mod_lo zero _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+    div_mod_lo (suc zero) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+    div_mod_lo (suc (suc zero)) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+    div_mod_lo (suc (suc (suc zero))) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+    div_mod_lo (suc (suc (suc (suc zero)))) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+    div_mod_lo (suc (suc (suc (suc (suc zero))))) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+    div_mod_lo (suc (suc (suc (suc (suc (suc zero)))))) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+    div_mod_lo (suc (suc (suc (suc (suc (suc (suc zero))))))) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+    div_mod_lo (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h _ _ _ _ _ _ _ _ = absurd (omega only h)
+
+    div_mod_mid1 : (k : ℕ) → 8 ≤ k → k < 16 → (a0 a2 : ℕ) → a0 < 256 → a2 < 256
+        → (a0 + a2 * 65536) / 2 ^ k % 2 ≡ 0
+    div_mod_mid1 k hge hlt a0 a2 ha0 ha2 =
+        let j = k - 8 in
+        let e : k ≡ 8 + j = omega only (hge) in
+        rw e (sub_dm1 j (omega only (hge, hlt)) a0 a2 ha0 ha2)
+      where
+        sub_dm1 : (j : ℕ) → j < 8 → (a0 a2 : ℕ) → a0 < 256 → a2 < 256 → (a0 + a2 * 65536) / 2 ^ (8 + j) % 2 ≡ 0
+        sub_dm1 zero _ a0 a2 ha0 ha2 = omega
+        sub_dm1 (suc zero) _ a0 a2 ha0 ha2 = omega
+        sub_dm1 (suc (suc zero)) _ a0 a2 ha0 ha2 = omega
+        sub_dm1 (suc (suc (suc zero))) _ a0 a2 ha0 ha2 = omega
+        sub_dm1 (suc (suc (suc (suc zero)))) _ a0 a2 ha0 ha2 = omega
+        sub_dm1 (suc (suc (suc (suc (suc zero))))) _ a0 a2 ha0 ha2 = omega
+        sub_dm1 (suc (suc (suc (suc (suc (suc zero)))))) _ a0 a2 ha0 ha2 = omega
+        sub_dm1 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ a0 a2 ha0 ha2 = omega
+        sub_dm1 (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h _ _ _ _ = absurd (omega only h)
+
+    div_mod_mid2 : (k : ℕ) → 16 ≤ k → k < 24 → (a0 a1 a2 a3 : ℕ) → a0 < 256 → a1 < 256 → a2 < 256 → a3 < 256
+        → (a0 + a1 * 256 + a2 * 65536 + a3 * 16777216) / 2 ^ k % 2 ≡ (a0 + a2 * 65536) / 2 ^ k % 2
+    div_mod_mid2 k hge hlt a0 a1 a2 a3 ha0 ha1 ha2 ha3 =
+        let j = k - 16 in
+        let e : k ≡ 16 + j = omega only (hge) in
+        rw e (sub_dm2 j (omega only (hge, hlt)) a0 a1 a2 a3 ha0 ha1 ha2 ha3)
+      where
+        sub_dm2 : (j : ℕ) → j < 8 → (a0 a1 a2 a3 : ℕ) → a0 < 256 → a1 < 256 → a2 < 256 → a3 < 256
+            → (a0 + a1 * 256 + a2 * 65536 + a3 * 16777216) / 2 ^ (16 + j) % 2 ≡ (a0 + a2 * 65536) / 2 ^ (16 + j) % 2
+        sub_dm2 zero _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+        sub_dm2 (suc zero) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+        sub_dm2 (suc (suc zero)) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+        sub_dm2 (suc (suc (suc zero))) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+        sub_dm2 (suc (suc (suc (suc zero)))) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+        sub_dm2 (suc (suc (suc (suc (suc zero))))) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+        sub_dm2 (suc (suc (suc (suc (suc (suc zero)))))) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+        sub_dm2 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ a0 a1 a2 a3 ha0 ha1 ha2 ha3 = omega
+        sub_dm2 (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) h _ _ _ _ _ _ _ _ = absurd (omega only h)
+
+-- Exact 4-digit SWAR fold theorem.
+pub swar_parse_4_digits_exact :
+    (b0 b1 b2 b3 : ℕ) → is_4_digits_spec b0 b1 b2 b3 ≡ true
+    → let w = u32_le4 b0 b1 b2 b3 in
+      let v0 = w - 0x30303030 in
+      let v1 = bit_and (v0 * 10 + v0 / 256) 0x00ff00ff in
+      bit_and (v1 * 100 + v1 / 65536) 0x0000ffff ≡ parse_4_digits_spec b0 b1 b2 b3
+swar_parse_4_digits_exact b0 b1 b2 b3 hd =
+    let bnds : (48 ≤ b0) × (b0 ≤ 57) × (48 ≤ b1) × (b1 ≤ 57)
+             × (48 ≤ b2) × (b2 ≤ 57) × (48 ≤ b3) × (b3 ≤ 57) = grind hd in
+    let d0 = b0 - 48 in
+    let d1 = b1 - 48 in
+    let d2 = b2 - 48 in
+    let d3 = b3 - 48 in
+    let w = u32_le4 b0 b1 b2 b3 in
+    let v0 = w - 0x30303030 in
+    let hv0 : v0 ≡ d0 + d1 * 256 + d2 * 65536 + d3 * 16777216 = omega only (bnds) in
+    let step1 : v0 * 10 + v0 / 256
+                ≡ (d0 * 10 + d1) + (d1 * 10 + d2) * 256 + (d2 * 10 + d3) * 65536 + (d3 * 10) * 16777216 =
+        omega only (hv0, bnds) in
+    let hv1 : bit_and (v0 * 10 + v0 / 256) 0x00ff00ff ≡ (d0 * 10 + d1) + (d2 * 10 + d3) * 65536 =
+        ap (λ x. bit_and x 0x00ff00ff) step1
+        ∙ mask_0x00ff00ff_bytes (d0 * 10 + d1) (d1 * 10 + d2) (d2 * 10 + d3) (d3 * 10)
+            (omega only (bnds)) (omega only (bnds)) (omega only (bnds)) (omega only (bnds)) in
+    let v1 = bit_and (v0 * 10 + v0 / 256) 0x00ff00ff in
+    let step2 : v1 * 100 + v1 / 65536
+                ≡ ((d0 * 10 + d1) * 100 + (d2 * 10 + d3)) + (d2 * 10 + d3) * 100 * 65536 =
+        omega only (hv1, bnds) in
+    let hmask : bit_and (v1 * 100 + v1 / 65536) 0x0000ffff ≡ (v1 * 100 + v1 / 65536) % 65536 =
+        bit_and-two-pow-sub-one 16 (v1 * 100 + v1 / 65536) in
+    hmask ∙ omega only (step2, bnds)
+
+-- 1-digit advance of `combined_mantissa`.
+pub combined_mantissa_step1 : (bs : List ℕ) (is il fs f : ℕ)
+    → combined_mantissa bs is il fs f * 10 + digit_val (get_or bs (fs + f) 0)
+      ≡ combined_mantissa bs is il fs (suc f)
+combined_mantissa_step1 bs is il fs f = omega
+
+-- 4-digit advance of `combined_mantissa`.
+pub combined_mantissa_step4 : (bs : List ℕ) (is il fs f : ℕ)
+    → combined_mantissa bs is il fs f * 10000
+      + parse_4_digits_spec
+          (get_or bs (fs + f) 0)
+          (get_or bs (fs + f + 1) 0)
+          (get_or bs (fs + f + 2) 0)
+          (get_or bs (fs + f + 3) 0)
+      ≡ combined_mantissa bs is il fs (suc (suc (suc (suc f))))
+combined_mantissa_step4 bs is il fs f =
+    let e1 : fs + suc f ≡ fs + f + 1 = omega in
+    let e2 : fs + suc (suc f) ≡ fs + f + 2 = omega in
+    let e3 : fs + suc (suc (suc f)) ≡ fs + f + 3 = omega in
+    rw (e1, e2, e3) omega
+
+-- ============================================================================
+-- 3. RFC 4648 Base64 validation, bit-7 OR check & 4x6 -> 3x8 packing
+-- ============================================================================
+
+pub b64_all_valid_false_of :
+    (src : List ℕ) (n j : ℕ) → j < n → 64 ≤ b64_val_spec (get_or src j 0)
+    → b64_all_valid src n ≡ false
+b64_all_valid_false_of _ zero _ hj _ = absurd (omega only hj)
+b64_all_valid_false_of src (suc k) j hj hbad =
+    let cases : (j < k) ⊎ (j ≡ k) = omega in
+    elim cases
+        [ inl lt ↦
+            let ih = b64_all_valid_false_of src k j lt hbad in
+            grind only (ih)
+        | inr eq ↦
+            grind only (eq, hbad)
+        ]
+
+pub b64_all_valid_step :
+    (src : List ℕ) (k : ℕ) → b64_all_valid src k ≡ true → b64_val_spec (get_or src k 0) < 64
+    → b64_all_valid src (k + 1) ≡ true
+b64_all_valid_step src k hprev hcur =
+    let eqs : k + 1 ≡ suc k = omega in
+    ap (b64_all_valid src) eqs ∙ grind only (hprev, hcur)
+
+pub b64_all_valid_step_at :
+    (src : List ℕ) (k m : ℕ) → m ≡ k + 1
+    → b64_all_valid src k ≡ true → b64_val_spec (get_or src k 0) < 64
+    → b64_all_valid src m ≡ true
+b64_all_valid_step_at src k m hm hprev hcur =
+    ap (b64_all_valid src) hm ∙ b64_all_valid_step src k hprev hcur
+
+-- Bit-7 characterization for valid (<64) vs invalid (255) Base64 LUT entries.
+pub bit7_val : (x : ℕ) → (x < 64) ⊎ (x ≡ 255) → test_bit x 7 ≡ not (ltb x 64)
+bit7_val x (inl hlt) =
+    let t : test_bit x 7 ≡ false = test_bit_of_lt-two-pow 6 x 7 hlt omega in
+    grind only (t, hlt)
+bit7_val x (inr heq) =
+    let t : test_bit 255 7 ≡ true = test_bit_def 255 7 in
+    grind only (t, heq)
+
+-- Bitwise-OR sign-bit invalid check for 4 Base64 LUT entries.
+pub b64_or_invalid4_exact :
+    (a b c d : ℕ)
+    → ((a < 64) ⊎ (a ≡ 255)) → ((b < 64) ⊎ (b ≡ 255))
+    → ((c < 64) ⊎ (c ≡ 255)) → ((d < 64) ⊎ (d ≡ 255))
+    → eqb (bit_and (bit_or (bit_or a b) (bit_or c d)) 128) 0
+      ≡ (ltb a 64 && ltb b 64 && ltb c 64 && ltb d 64)
+b64_or_invalid4_exact a b c d ha hb hc hd =
+    let ta = bit7_val a ha in
+    let tb = bit7_val b hb in
+    let tc = bit7_val c hc in
+    let td = bit7_val d hd in
+    let z = bit_or (bit_or a b) (bit_or c d) in
+    let tz : test_bit z 7 ≡ not (ltb a 64 && ltb b 64 && ltb c 64 && ltb d 64) =
+        grind (bit_laws, ta, tb, tc, td) in
+    let hand : bit_and z 128 ≡ cond (test_bit z 7) 128 0 =
+        grind (bit_laws, digit_laws) in
+    grind only (tz, hand)
+
+-- 4x6-bit -> 3x8-bit packing identities matching `b64_out_byte_spec`.
+pub b64_pack0 : (a b : ℕ) → a < 64 → b < 64 → bit_or ((a * 4) % 256) (b / 16) ≡ a * 4 + b / 16
+b64_pack0 a b ha hb =
+    let hm : (a * 4) % 256 ≡ a * 4 = omega only ha in
+    let s = mul-two-pow-bit_or 2 a (b / 16) (omega only hb) in
+    ap (λ x. bit_or x (b / 16)) hm ∙ s
+
+pub b64_pack1 : (b c : ℕ) → b < 64 → c < 64 → bit_or (((bit_and b 15) * 16) % 256) (c / 4) ≡ (b % 16) * 16 + c / 4
+b64_pack1 b c hb hc =
+    let hmask : bit_and b 15 ≡ b % 16 = bit_and-two-pow-sub-one 4 b in
+    let hm : ((b % 16) * 16) % 256 ≡ (b % 16) * 16 = omega in
+    let s = mul-two-pow-bit_or 4 (b % 16) (c / 4) (omega only hc) in
+    ap (λ x. bit_or ((x * 16) % 256) (c / 4)) hmask ∙ ap (λ x. bit_or x (c / 4)) hm ∙ s
+
+pub b64_pack2 : (c d : ℕ) → c < 64 → d < 64 → bit_or (((bit_and c 3) * 64) % 256) d ≡ (c % 4) * 64 + d
+b64_pack2 c d hc hd =
+    let hmask : bit_and c 3 ≡ c % 4 = bit_and-two-pow-sub-one 2 c in
+    let hm : ((c % 4) * 64) % 256 ≡ (c % 4) * 64 = omega in
+    let s = mul-two-pow-bit_or 6 (c % 4) d hd in
+    ap (λ x. bit_or ((x * 64) % 256) d) hmask ∙ ap (λ x. bit_or x d) hm ∙ s

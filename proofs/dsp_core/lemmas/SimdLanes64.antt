@@ -2,6 +2,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-select_lanes, get_or-zip_with, get_or-zip_with3
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
 from Rattle.core.specs.Numbers.Simd use bools, select_lanes, zip_with3
 from Rattle.dsp_core.specs.Lemmas.Canon use
     add-canon-l, add-canon-r, div-canon-l, div-canon-r, mul-canon-l, mul-canon-r, sub-canon-l, sub-canon-r
@@ -12,9 +13,10 @@ from RattleIeee.Compare use le, lt
 from RattleIeee.Convert use rounded
 from RattleIeee.Float use Float, Format, binary64, canonical_nan, canonicalize, neg, with_sign
 from RattleIntegers.Integer use ℤ
-from native.List use get_elem?, get_or, get_or-map, length
+from native.List use get_elem?, get_or, get_or-map, get_or-set-ne, get_or-set_same, length, set
 from std.Bool use Bool, cond, false
 from std.List use List, [], map, zip_with, ◌∷◌
+from std.Logic use ◌≢◌
 from std.Option use some
 from std.Path use ap, sym, ◌∙◌, ◌≡◌
 
@@ -242,3 +244,45 @@ pub elem_lane_f64 :
     (xs : List Float) (i k : ℕ) (v : Float)
     → k ≡ i → get_elem? xs i ≡ some v → v ≡ lane_f64 xs k
 elem_lane_f64 xs i k v eq ge = elem_lane_f64_rec xs i v ge ∙ ap (lane_f64 xs) (sym eq)
+
+-- Slice-update lane preservation and exact binary64 min/max lane helpers.
+-- Promoted from hypre-space/hypre (`Apache-2.0 OR MIT`) and playcanvas/supersplat (`MIT`).
+pub lane_f64_set_same :
+    (xs : List Float) (idx : ℕ) (v : Float) → idx < length xs
+    → lane_f64 (set xs idx v) idx ≡ v
+lane_f64_set_same xs idx v h = get_or-set_same xs idx v canonical_nan h
+
+pub lane_f64_set_other :
+    (xs : List Float) (idx k : ℕ) (v : Float) → k ≢ idx
+    → lane_f64 (set xs idx v) k ≡ lane_f64 xs k
+lane_f64_set_other xs idx k v h = get_or-set-ne xs idx k v canonical_nan (λ p. h (sym p))
+
+pub clane_f64_set_same :
+    (xs : List Float) (idx : ℕ) (v : Float) → idx < length xs
+    → clane_f64 (set xs idx v) idx ≡ canonicalize v
+clane_f64_set_same xs idx v h = ap canonicalize (lane_f64_set_same xs idx v h)
+
+pub clane_f64_set_other :
+    (xs : List Float) (idx k : ℕ) (v : Float) → k ≢ idx
+    → clane_f64 (set xs idx v) k ≡ clane_f64 xs k
+clane_f64_set_other xs idx k v h = ap canonicalize (lane_f64_set_other xs idx k v h)
+
+pub simd_f64_exact_bin :
+    (op : Float → Float → Float) (a b r : List Float) (l : ℕ)
+    → r ≡ zip_with op a b → l < length a → l < length b
+    → lane_f64 r l ≡ op (lane_f64 a l) (lane_f64 b l)
+simd_f64_exact_bin op a b r l eq ia ib =
+    ap (λ xs. get_or xs l canonical_nan) eq
+    ∙ get_or-zip_with op a b l canonical_nan canonical_nan canonical_nan ia ib
+
+pub simd_f64_max_lane :
+    (a b r : List Float) (l : ℕ)
+    → r ≡ zip_with greatest a b → l < length a → l < length b
+    → lane_f64 r l ≡ greatest (lane_f64 a l) (lane_f64 b l)
+simd_f64_max_lane = simd_f64_exact_bin greatest
+
+pub simd_f64_min_lane :
+    (a b r : List Float) (l : ℕ)
+    → r ≡ zip_with least a b → l < length a → l < length b
+    → lane_f64 r l ≡ least (lane_f64 a l) (lane_f64 b l)
+simd_f64_min_lane = simd_f64_exact_bin least

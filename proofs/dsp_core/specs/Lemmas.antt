@@ -40,3 +40,14 @@ pub mod BitPackAlgebra
 pub mod Fixed24
 pub mod WignerSh
 pub mod CellHash
+pub mod FloatFormats
+pub mod Fp16Order
+pub mod ExactDiv
+pub mod BitOps
+pub mod SwarCodec
+pub mod MatrixAlgebra
+pub mod InterpAlgebra
+pub mod RasterGeom
+pub mod SqrtMono32
+pub mod SortSearch
+pub mod QuadrangleDp

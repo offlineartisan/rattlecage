@@ -1,0 +1,756 @@
+-- Zero-axiom bit- and byte-manipulation theorems:
+--   - Byte-swap involutions & byte-mask shift composition (KTX-Software)
+--   - SWAR 64-bit bit-reversal step & reflective mask soundness (ginkgo)
+--   - 64-bit set-bit iteration & lowest-set-bit `x & (x - 1)` decomposition (SPIRV-Cross)
+--   - Prefix popcount chunk-splitting & 8-byte bit transpose (openvdb)
+--   - Nonzero set-bit existence, disjoint-mask test, and separable 3x3 bit dilation (xatlas)
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_powers
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from Rattle.dsp_core.specs.BitOps use
+    AllGe, StrictlyAscending, bit_image_get, bool_eq, bswap16_spec, bswap32_spec, bswap64_spec,
+    byte_bits_packed, check_flip_comp, check_flip_lt64, check_mask, dilate3x3_bit, flip_idx,
+    last_word_mask, pack_bytes8, prefix_pop, set_bits64, set_bits_from, swar_step, vert_bit_or3,
+    vert_word_or3
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use fin8_cases
+from Rattle.dsp_core.specs.Lemmas.ScheduleAlgebra use bit_and_two_pow_sub_one
+from native.Bits use
+    bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-zero, bit_or-div-two-pow,
+    bit_or-lt-two-pow, bit_or-mod-two-pow, bit_or-mul-two-pow, bit_or_comm, eq_of_test_bit-eq,
+    mul-two-pow-bit_or, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-div-two-pow,
+    test_bit-mod-two-pow, test_bit-mul-two-pow, test_bit-mul-two-pow-add_of_le,
+    test_bit-mul-two-pow-add_of_lt, test_bit-suc, test_bit-two-pow, test_bit-two-pow-sub-one,
+    test_bit-zero, test_bit_def, test_bit_of_lt-two-pow, two-pow-pos, zero-test_bit
+from native.Bool use eqb, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_or, length, lengths, set, take
+from native.Nat use add-mul, div-add-mod, div-div-eq-div-mul, mul_assoc, mul_comm, one-mul, pow-add, pow-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Byte-order reversal involutions & byte-mask composition (KTX-Software)
+-- ============================================================================
+
+pub byte_mask_eq : (s x : ℕ) → bit_and x (255 * 2 ^ s) ≡ (x / 2 ^ s % 256) * 2 ^ s
+byte_mask_eq s x = eq_of_test_bit-eq _ _ λ i.
+    let h1 = test_bit-bit_and x (255 * 2 ^ s) i in
+    let h2 = test_bit-mul-two-pow s 255 i in
+    let h3 = test_bit-two-pow-sub-one 8 (i - s) in
+    let h4 = test_bit-mul-two-pow s (x / 2 ^ s % 256) i in
+    let h5 = test_bit-mod-two-pow 8 (x / 2 ^ s) (i - s) in
+    let h6 = test_bit-div-two-pow s x (i - s) in
+    let hsub : s ≤ i → s + (i - s) ≡ i = λ h. omega only h in
+    grind_qf only (h1, h2, h3, h4, h5, h6, hsub)
+
+pub bit_or_shift_byte :
+    (s hi b : ℕ) → b < 256 → bit_or (hi * 2 ^ (s + 8)) (b * 2 ^ s) ≡ (hi * 256 + b) * 2 ^ s
+bit_or_shift_byte s hi b hb =
+    let hpow : hi * 2 ^ (s + 8) ≡ (hi * 256) * 2 ^ s =
+        ap (λ p. hi * p) (pow-add 2 s 8) ∙ omega in
+    ap (λ a. bit_or a (b * 2 ^ s)) hpow
+    ∙ sym (bit_or-mul-two-pow s (hi * 256) b)
+    ∙ ap (λ v. v * 2 ^ s) (mul-two-pow-bit_or 8 hi b hb)
+
+pub bswap16_involution : (x : ℕ) → x < 2 ^ 16 → bswap16_spec (bswap16_spec x) ≡ x
+bswap16_involution x hx = omega only hx
+
+pub bswap32_involution : (x : ℕ) → x < 2 ^ 32 → bswap32_spec (bswap32_spec x) ≡ x
+bswap32_involution x hx = omega only hx
+
+pub bswap64_involution : (x : ℕ) → x < 2 ^ 64 → bswap64_spec (bswap64_spec x) ≡ x
+bswap64_involution x hx = omega only hx
+
+-- ============================================================================
+-- 2. SWAR 64-bit bit-reversal step & reflective checkers (ginkgo)
+-- ============================================================================
+
+pub bool_eq_sound : (a b : Bool) → bool_eq a b ≡ true → a ≡ b
+bool_eq_sound true true _ = refl
+bool_eq_sound false false _ = refl
+bool_eq_sound true false h = absurd (grind only (h))
+bool_eq_sound false true h = absurd (grind only (h))
+
+pub check_mask_sound :
+    (mask k n i : ℕ) → check_mask mask k n ≡ true → i < n
+    → test_bit mask i ≡ eqb (i / k % 2) 0
+check_mask_sound _ _ zero i _ hi = absurd (omega only (hi))
+check_mask_sound mask k (suc n) i hc hi =
+    let hpair : (bool_eq (eqb (mask / 2 ^ n % 2) 1) (eqb (n / k % 2) 0) ≡ true)
+                × (check_mask mask k n ≡ true) = grind only (hc) in
+    let hcases : (i < n) ⊎ (i ≡ n) = omega only (hi) in
+    elim hcases
+        [ inl lt ↦ check_mask_sound mask k n i hpair.1 lt
+        | inr eq ↦
+            rw eq (test_bit_def mask n ∙ bool_eq_sound (eqb (mask / 2 ^ n % 2) 1) (eqb (n / k % 2) 0) hpair.0) ]
+
+pub mask_prop_of_check :
+    (k mask : ℕ) → mask < 2 ^ 64 → check_mask mask k 64 ≡ true
+    → (i : ℕ) → test_bit mask i ≡ (ltb i 64 && eqb (i / k % 2) 0)
+mask_prop_of_check k mask hm hc i =
+    let hcases : (i < 64) ⊎ (64 ≤ i) = omega in
+    elim hcases
+        [ inl lt ↦
+            let h1 = check_mask_sound mask k 64 i hc lt in
+            let hlt : ltb i 64 ≡ true = (ltb-eq-true_iff i 64).1 lt in
+            h1 ∙ sym (ap (λ b. b && eqb (i / k % 2) 0) hlt)
+        | inr ge ↦
+            let h1 = test_bit_of_lt-two-pow 64 mask i hm ge in
+            let hf : ltb i 64 ≡ false = (ltb-eq-false_iff i 64).1 (omega only (ge)) in
+            h1 ∙ sym (ap (λ b. b && eqb (i / k % 2) 0) hf) ]
+
+pub swar_step_bit :
+    (k mask x i : ℕ) → 0 < k
+    → ((j : ℕ) → test_bit mask j ≡ (ltb j 64 && eqb (j / k % 2) 0))
+    → i < 64
+    → test_bit (swar_step k mask x) i ≡ test_bit x (flip_idx k i)
+swar_step_bit k mask x i hk hmask hi =
+    let hor = test_bit-bit_or ((bit_and x mask * 2 ^ k) % 2 ^ 64) (bit_and (x / 2 ^ k) mask) i in
+    let hmod = test_bit-mod-two-pow 64 (bit_and x mask * 2 ^ k) i in
+    let hmul = test_bit-mul-two-pow k (bit_and x mask) i in
+    let hand_l = test_bit-bit_and x mask (i - k) in
+    let hand_r = test_bit-bit_and (x / 2 ^ k) mask i in
+    let hdiv = test_bit-div-two-pow k x i in
+    let hm_i = hmask i in
+    let hm_ik = hmask (i - k) in
+    let h_expand : test_bit (swar_step k mask x) i
+        ≡ ((ltb i 64 && (leb k i && (test_bit x (i - k) && (ltb (i - k) 64 && eqb ((i - k) / k % 2) 0))))
+           || (test_bit x (k + i) && (ltb i 64 && eqb (i / k % 2) 0))) =
+        grind only (hor, hmod, hmul, hand_l, hand_r, hdiv, hm_i, hm_ik) in
+    let hsub_par : k ≤ i → (i - k) / k + 1 ≡ i / k = λ hle.
+        let q : ℕ = (i - k) / k in
+        let r : ℕ = (i - k) % k in
+        let hi_eq : i ≡ (q + 1) * k + r = omega only (hk, hle) in
+        let hr_lt : r < k = omega only (hk) in
+        grind only (hi_eq, hr_lt, hk) in
+    let hki : k + i ≡ i + k = omega in
+    h_expand ∙ grind only (hi, hk, hsub_par, hki,
+                         ltb-eq-true_iff, ltb-eq-false_iff, leb-eq-true_iff, leb-eq-false_iff)
+
+pub swar_step_lt : (k mask x : ℕ) → mask < 2 ^ 64 → swar_step k mask x < 2 ^ 64
+swar_step_lt k mask x hm =
+    let hl : (bit_and x mask * 2 ^ k) % 2 ^ 64 < 2 ^ 64 = omega only (two-pow-pos 64) in
+    let hr : bit_and (x / 2 ^ k) mask < 2 ^ 64 =
+        let h1 : bit_and (x / 2 ^ k) mask ≤ mask = grind only (with_powers) in
+        omega only (h1, hm) in
+    bit_or-lt-two-pow 64 ((bit_and x mask * 2 ^ k) % 2 ^ 64) (bit_and (x / 2 ^ k) mask) hl hr
+
+pub swar_step_bit_ge :
+    (k mask x i : ℕ) → mask < 2 ^ 64 → 64 ≤ i → test_bit (swar_step k mask x) i ≡ false
+swar_step_bit_ge k mask x i hm hge =
+    test_bit_of_lt-two-pow 64 (swar_step k mask x) i (swar_step_lt k mask x hm) hge
+
+pub check_flip_comp_sound :
+    (n i : ℕ) → check_flip_comp n ≡ true → i < n
+    → flip_idx 1 (flip_idx 2 (flip_idx 4 (flip_idx 8 (flip_idx 16 (flip_idx 32 i))))) ≡ 63 - i
+check_flip_comp_sound zero i _ hi = absurd (omega only (hi))
+check_flip_comp_sound (suc n) i hc hi =
+    let hpair : (eqb (flip_idx 1 (flip_idx 2 (flip_idx 4 (flip_idx 8 (flip_idx 16 (flip_idx 32 n)))))) (63 - n) ≡ true)
+                × (check_flip_comp n ≡ true) = grind only (hc) in
+    let hcases : (i < n) ⊎ (i ≡ n) = omega only (hi) in
+    elim hcases
+        [ inl lt ↦ check_flip_comp_sound n i hpair.1 lt
+        | inr eq ↦ rw eq (grind only (hpair.0)) ]
+
+pub check_flip_lt64_sound :
+    (k n i : ℕ) → check_flip_lt64 k n ≡ true → i < n → flip_idx k i < 64
+check_flip_lt64_sound _ zero i _ hi = absurd (omega only (hi))
+check_flip_lt64_sound k (suc n) i hc hi =
+    let hpair : (ltb (flip_idx k n) 64 ≡ true) × (check_flip_lt64 k n ≡ true) = grind only (hc) in
+    let hcases : (i < n) ⊎ (i ≡ n) = omega only (hi) in
+    elim hcases
+        [ inl lt ↦ check_flip_lt64_sound k n i hpair.1 lt
+        | inr eq ↦ rw eq ((ltb-eq-true_iff (flip_idx k n) 64).0 hpair.0) ]
+
+-- ============================================================================
+-- 3. 64-bit set-bit iteration & lowest-set-bit `x & (x - 1)` (SPIRV-Cross)
+-- ============================================================================
+
+pub set_bits_from_len_le : (w rem i : ℕ) → length (set_bits_from w rem i) ≤ rem
+set_bits_from_len_le _ zero _ = omega
+set_bits_from_len_le w (suc rem) i =
+    let ih = set_bits_from_len_le w rem (suc i) in
+    elim (test_bit w i) as (λ b. length (cond b [ i ] [] ++ set_bits_from w rem (suc i)) ≤ suc rem) [
+      | true ↦ omega (ih, lengths)
+      | false ↦ omega (ih, lengths)
+    ]
+
+pub set_bits64_len_le : (w : ℕ) → length (set_bits64 w) ≤ 64
+set_bits64_len_le w = set_bits_from_len_le w 64 0
+
+pub set_bits_from_all_ge : (w rem i lo : ℕ) → lo ≤ i → AllGe lo (set_bits_from w rem i)
+set_bits_from_all_ge _ zero _ _ _ = tt
+set_bits_from_all_ge w (suc rem) i lo hlo =
+    let ih = set_bits_from_all_ge w rem (suc i) lo omega in
+    elim (test_bit w i) as (λ b. AllGe lo (cond b [ i ] [] ++ set_bits_from w rem (suc i))) [
+      | true ↦ (hlo, ih)
+      | false ↦ ih
+    ]
+
+pub all_ge_cons_asc : (a : ℕ) (xs : List ℕ) → AllGe (suc a) xs → StrictlyAscending xs → StrictlyAscending (a ∷ xs)
+all_ge_cons_asc _ [] _ _ = tt
+all_ge_cons_asc a (b ∷ rest) hge hasc = (omega only (hge.0), hasc)
+
+pub set_bits_from_strictly_ascending : (w rem i : ℕ) → StrictlyAscending (set_bits_from w rem i)
+set_bits_from_strictly_ascending _ zero _ = tt
+set_bits_from_strictly_ascending w (suc rem) i =
+    let ih = set_bits_from_strictly_ascending w rem (suc i) in
+    let hge = set_bits_from_all_ge w rem (suc i) (suc i) omega in
+    elim (test_bit w i) as (λ b. StrictlyAscending (cond b [ i ] [] ++ set_bits_from w rem (suc i))) [
+      | true ↦ all_ge_cons_asc i (set_bits_from w rem (suc i)) hge ih
+      | false ↦ ih
+    ]
+
+pub set_bits64_strictly_ascending : (w : ℕ) → StrictlyAscending (set_bits64 w)
+set_bits64_strictly_ascending w = set_bits_from_strictly_ascending w 64 0
+
+pub set_bits_from_split :
+    (w a b i : ℕ) → set_bits_from w (a + b) i ≡ set_bits_from w a i ++ set_bits_from w b (i + a)
+set_bits_from_split w zero b i =
+    let e1 : 0 + b ≡ b = omega in
+    let e2 : i + 0 ≡ i = omega in
+    ap (λ n. set_bits_from w n i) e1 ∙ sym (ap (set_bits_from w b) e2)
+set_bits_from_split w (suc a) b i =
+    let e1 : suc a + b ≡ suc (a + b) = omega in
+    let e2 : suc i + a ≡ i + suc a = omega in
+    let ih = set_bits_from_split w a b (suc i) in
+    ap (λ n. set_bits_from w n i) e1
+    ∙ ap (λ rest. cond (test_bit w i) [ i ] [] ++ rest) ih
+    ∙ sym (append_assoc (cond (test_bit w i) [ i ] []) (set_bits_from w a (suc i)) (set_bits_from w b (suc i + a)))
+    ∙ ap (λ k. (cond (test_bit w i) [ i ] [] ++ set_bits_from w a (suc i)) ++ set_bits_from w b k) e2
+
+pub set_bits_from_step :
+    (w i : ℕ) → i < 64
+    → set_bits_from w (64 - i) i ≡ cond (test_bit w i) [ i ] [] ++ set_bits_from w (64 - (i + 1)) (i + 1)
+set_bits_from_step w i hlt =
+    let e1 : 64 - i ≡ suc (64 - (i + 1)) = omega in
+    let e2 : suc i ≡ i + 1 = omega in
+    ap (λ r. set_bits_from w r i) e1
+    ∙ ap (λ k. cond (test_bit w i) [ i ] [] ++ set_bits_from w (64 - (i + 1)) k) e2
+
+pub set_bits_from_all_false :
+    (w rem i : ℕ)
+    → ((j : ℕ) → i ≤ j → j < i + rem → test_bit w j ≡ false)
+    → set_bits_from w rem i ≡ []
+set_bits_from_all_false _ zero _ _ = refl
+set_bits_from_all_false w (suc rem) i h =
+    let h0 : test_bit w i ≡ false = h i omega omega in
+    let ih = set_bits_from_all_false w rem (suc i) (λ j hlo hhi. h j omega omega) in
+    ap (λ b. cond b [ i ] [] ++ set_bits_from w rem (suc i)) h0 ∙ ih
+
+pub set_bits_from_congr :
+    (w1 w2 rem i : ℕ)
+    → ((j : ℕ) → i ≤ j → j < i + rem → test_bit w1 j ≡ test_bit w2 j)
+    → set_bits_from w1 rem i ≡ set_bits_from w2 rem i
+set_bits_from_congr _ _ zero _ _ = refl
+set_bits_from_congr w1 w2 (suc rem) i h =
+    let h0 : test_bit w1 i ≡ test_bit w2 i = h i omega omega in
+    let ih = set_bits_from_congr w1 w2 rem (suc i) (λ j hlo hhi. h j omega omega) in
+    ap (λ b. cond b [ i ] [] ++ set_bits_from w1 rem (suc i)) h0
+    ∙ ap (λ rest. cond (test_bit w2 i) [ i ] [] ++ rest) ih
+
+pub set_bits64_zero : set_bits64 0 ≡ []
+set_bits64_zero = set_bits_from_all_false 0 64 0 (λ j _ _. zero-test_bit j)
+
+pub take_set_snoc :
+    (xs : List ℕ) (c v : ℕ) → c < length xs → take (c + 1) (set xs c v) ≡ take c xs ++ [ v ]
+take_set_snoc [] _ _ h = absurd (omega only (h, lengths))
+take_set_snoc (x ∷ xs) zero v _ = refl
+take_set_snoc (x ∷ xs) (suc c) v h =
+    let e1 : suc c + 1 ≡ suc (c + 1) = omega in
+    let ih = take_set_snoc xs c v (omega only (h, lengths)) in
+    ap (λ n. take n (x ∷ set xs c v)) e1 ∙ ap (λ rest. x ∷ rest) ih
+
+pub test_bit_below_tz :
+    (mask bit j : ℕ) → TrailingZeros 64 mask bit → j < bit → test_bit mask j ≡ false
+test_bit_below_tz mask bit j htz hj =
+    let hmod = test_bit-mod-two-pow bit mask j in
+    let hz : test_bit (mask % 2 ^ bit) j ≡ false =
+        ap (λ x. test_bit x j) htz.zeros ∙ zero-test_bit j in
+    grind_qf (hmod, hz, hj)
+
+pub test_bit_at_tz :
+    (mask bit : ℕ) → 0 < mask → TrailingZeros 64 mask bit → test_bit mask bit ≡ true
+test_bit_at_tz mask bit hpos htz =
+    let hodd = (htz.below_one hpos).1 in
+    test_bit_def mask bit ∙ grind_qf (hodd)
+
+pub mask_tz_decomp :
+    (mask bit : ℕ) → 0 < mask → TrailingZeros 64 mask bit
+    → mask ≡ (mask / 2 ^ bit / 2) * 2 ^ (bit + 1) + 2 ^ bit
+mask_tz_decomp mask bit hpos htz =
+    let q = mask / 2 ^ bit in
+    let hdiv = div-add-mod mask (2 ^ bit) in
+    let hdiv_q = div-add-mod q 2 in
+    let hz = htz.zeros in
+    let hodd = (htz.below_one hpos).1 in
+    let ep : bit + 1 ≡ suc bit = omega in
+    let hp : 2 ^ (bit + 1) ≡ 2 ^ bit * 2 = ap (λ e. 2 ^ e) ep ∙ pow-suc 2 bit in
+    let hm1 : mask ≡ q * 2 ^ bit = omega (hdiv, hz, mul_comm (2 ^ bit) q) in
+    let hq : q ≡ (q / 2) * 2 + 1 = omega (hdiv_q, hodd) in
+    let hm2 : mask ≡ ((q / 2) * 2 + 1) * 2 ^ bit = hm1 ∙ ap (λ v. v * 2 ^ bit) hq in
+    let hm3 : ((q / 2) * 2 + 1) * 2 ^ bit ≡ (q / 2) * 2 * 2 ^ bit + 1 * 2 ^ bit =
+        add-mul ((q / 2) * 2) 1 (2 ^ bit) in
+    let hm4 : (q / 2) * 2 * 2 ^ bit ≡ (q / 2) * 2 ^ (bit + 1) =
+        mul_assoc (q / 2) 2 (2 ^ bit)
+        ∙ ap (λ v. (q / 2) * v) (mul_comm 2 (2 ^ bit) ∙ sym hp) in
+    hm2 ∙ hm3 ∙ ap (λ v. v + 1 * 2 ^ bit) hm4 ∙ ap (λ v. (q / 2) * 2 ^ (bit + 1) + v) (one-mul (2 ^ bit))
+
+pub mask_sub_one_tz_decomp :
+    (mask bit : ℕ) → 0 < mask → TrailingZeros 64 mask bit
+    → mask - 1 ≡ (mask / 2 ^ bit / 2) * 2 ^ (bit + 1) + (2 ^ bit - 1)
+mask_sub_one_tz_decomp mask bit hpos htz =
+    let hd = mask_tz_decomp mask bit hpos htz in
+    let h2 = two-pow-pos bit in
+    omega (hd, h2)
+
+pub clear_lowest_bit_eq_hi :
+    (mask bit : ℕ) → 0 < mask → TrailingZeros 64 mask bit
+    → bit_and mask (mask - 1) ≡ (mask / 2 ^ bit / 2) * 2 ^ (bit + 1)
+clear_lowest_bit_eq_hi mask bit hpos htz =
+    let q = mask / 2 ^ bit / 2 in
+    let p = bit + 1 in
+    let hm = mask_tz_decomp mask bit hpos htz in
+    let hm1 = mask_sub_one_tz_decomp mask bit hpos htz in
+    let ep : p ≡ suc bit = omega in
+    let hp : 2 ^ p ≡ 2 ^ bit * 2 = ap (λ e. 2 ^ e) ep ∙ pow-suc 2 bit in
+    let h2pos = two-pow-pos bit in
+    let hlt1 : 2 ^ bit < 2 ^ p = omega (hp, h2pos) in
+    let hlt2 : 2 ^ bit - 1 < 2 ^ p = omega (hp, h2pos) in
+    eq_of_test_bit-eq _ _ (λ j.
+        let cases : (j < p) ⊎ (p ≤ j) = omega in
+        elim cases [
+          | inl hj ↦
+              let t1 : test_bit mask j ≡ test_bit (2 ^ bit) j =
+                  ap (λ x. test_bit x j) hm ∙ test_bit-mul-two-pow-add_of_lt p q (2 ^ bit) j hj in
+              let t2 : test_bit (mask - 1) j ≡ test_bit (2 ^ bit - 1) j =
+                  ap (λ x. test_bit x j) hm1 ∙ test_bit-mul-two-pow-add_of_lt p q (2 ^ bit - 1) j hj in
+              let t_and = test_bit-bit_and mask (mask - 1) j in
+              let t_hi = test_bit-mul-two-pow p q j in
+              let tb1 = test_bit-two-pow bit j in
+              let tb2 = test_bit-two-pow-sub-one bit j in
+              grind_qf (t1, t2, t_and, t_hi, tb1, tb2, hj)
+          | inr hj ↦
+              let t1 : test_bit mask j ≡ test_bit q (j - p) =
+                  ap (λ x. test_bit x j) hm ∙ test_bit-mul-two-pow-add_of_le p q (2 ^ bit) j hlt1 hj in
+              let t2 : test_bit (mask - 1) j ≡ test_bit q (j - p) =
+                  ap (λ x. test_bit x j) hm1 ∙ test_bit-mul-two-pow-add_of_le p q (2 ^ bit - 1) j hlt2 hj in
+              let t_and = test_bit-bit_and mask (mask - 1) j in
+              let t_hi = test_bit-mul-two-pow p q j in
+              grind_qf (t1, t2, t_and, t_hi, hj)
+        ])
+
+pub clear_lowest_bit_eq_sub :
+    (mask bit : ℕ) → 0 < mask → TrailingZeros 64 mask bit
+    → bit_and mask (mask - 1) ≡ mask - 2 ^ bit
+clear_lowest_bit_eq_sub mask bit hpos htz =
+    omega (clear_lowest_bit_eq_hi mask bit hpos htz, mask_tz_decomp mask bit hpos htz)
+
+pub clear_lowest_bit_lt :
+    (mask bit : ℕ) → 0 < mask → TrailingZeros 64 mask bit → bit_and mask (mask - 1) < mask
+clear_lowest_bit_lt mask bit hpos htz =
+    omega (clear_lowest_bit_eq_sub mask bit hpos htz, mask_tz_decomp mask bit hpos htz, two-pow-pos bit)
+
+pub test_bit_clear_lowest_le :
+    (mask bit j : ℕ) → 0 < mask → TrailingZeros 64 mask bit → j ≤ bit
+    → test_bit (bit_and mask (mask - 1)) j ≡ false
+test_bit_clear_lowest_le mask bit j hpos htz hj =
+    let hhi = clear_lowest_bit_eq_hi mask bit hpos htz in
+    let t_hi = test_bit-mul-two-pow (bit + 1) (mask / 2 ^ bit / 2) j in
+    ap (λ x. test_bit x j) hhi ∙ grind_qf (t_hi, hj)
+
+pub test_bit_clear_lowest_gt :
+    (mask bit j : ℕ) → 0 < mask → TrailingZeros 64 mask bit → bit < j
+    → test_bit (bit_and mask (mask - 1)) j ≡ test_bit mask j
+test_bit_clear_lowest_gt mask bit j hpos htz hj =
+    let q = mask / 2 ^ bit / 2 in
+    let p = bit + 1 in
+    let hhi = clear_lowest_bit_eq_hi mask bit hpos htz in
+    let hm = mask_tz_decomp mask bit hpos htz in
+    let ep : p ≡ suc bit = omega in
+    let hp : 2 ^ p ≡ 2 ^ bit * 2 = ap (λ e. 2 ^ e) ep ∙ pow-suc 2 bit in
+    let hlt1 : 2 ^ bit < 2 ^ p = omega (hp, two-pow-pos bit) in
+    let hle : p ≤ j = omega only (hj) in
+    let t_l : test_bit (bit_and mask (mask - 1)) j ≡ test_bit q (j - p) =
+        ap (λ x. test_bit x j) hhi ∙ grind_qf (test_bit-mul-two-pow p q j, hle) in
+    let t_r : test_bit mask j ≡ test_bit q (j - p) =
+        ap (λ x. test_bit x j) hm ∙ test_bit-mul-two-pow-add_of_le p q (2 ^ bit) j hlt1 hle in
+    t_l ∙ sym t_r
+
+pub set_bits64_step :
+    (mask bit : ℕ) → 0 < mask → TrailingZeros 64 mask bit
+    → set_bits64 mask ≡ bit ∷ set_bits64 (bit_and mask (mask - 1))
+set_bits64_step mask bit hpos htz =
+    let hlt64 : bit < 64 = (htz.below_one hpos).0 in
+    let rem : ℕ = 63 - bit in
+    let m' : ℕ = bit_and mask (mask - 1) in
+    let e64 : 64 ≡ bit + suc rem = omega only (hlt64) in
+    let e64' : 64 ≡ (bit + 1) + rem = omega only (hlt64) in
+    let s1 : set_bits64 mask ≡ set_bits_from mask bit 0 ++ set_bits_from mask (suc rem) (0 + bit) =
+        ap (λ n. set_bits_from mask n 0) e64 ∙ set_bits_from_split mask bit (suc rem) 0 in
+    let hpre1 : set_bits_from mask bit 0 ≡ [] =
+        set_bits_from_all_false mask bit 0 (λ j _ hhi. test_bit_below_tz mask bit j htz omega) in
+    let h0bit : 0 + bit ≡ bit = omega in
+    let hat : test_bit mask bit ≡ true = test_bit_at_tz mask bit hpos htz in
+    let lhs : set_bits64 mask ≡ bit ∷ set_bits_from mask rem (suc bit) =
+        s1
+        ∙ ap (λ a. a ++ set_bits_from mask (suc rem) (0 + bit)) hpre1
+        ∙ ap (λ k. set_bits_from mask (suc rem) k) h0bit
+        ∙ ap (λ b. cond b [ bit ] [] ++ set_bits_from mask rem (suc bit)) hat in
+    let s2 : set_bits64 m' ≡ set_bits_from m' (bit + 1) 0 ++ set_bits_from m' rem (0 + (bit + 1)) =
+        ap (λ n. set_bits_from m' n 0) e64' ∙ set_bits_from_split m' (bit + 1) rem 0 in
+    let hpre2 : set_bits_from m' (bit + 1) 0 ≡ [] =
+        set_bits_from_all_false m' (bit + 1) 0 (λ j _ hhi. test_bit_clear_lowest_le mask bit j hpos htz omega) in
+    let h0suc : 0 + (bit + 1) ≡ suc bit = omega in
+    let htail : set_bits_from m' rem (suc bit) ≡ set_bits_from mask rem (suc bit) =
+        set_bits_from_congr m' mask rem (suc bit)
+            (λ j hlo _. test_bit_clear_lowest_gt mask bit j hpos htz omega) in
+    let rhs : set_bits64 m' ≡ set_bits_from mask rem (suc bit) =
+        s2
+        ∙ ap (λ a. a ++ set_bits_from m' rem (0 + (bit + 1))) hpre2
+        ∙ ap (λ k. set_bits_from m' rem k) h0suc
+        ∙ htail in
+    lhs ∙ ap (λ rest. bit ∷ rest) (sym rhs)
+
+-- ============================================================================
+-- 4. Prefix popcount chunk-splitting & 8-byte bit transpose (openvdb)
+-- ============================================================================
+
+pub prefix_pop_bound : (w k : ℕ) → prefix_pop w k ≤ suc k
+prefix_pop_bound _ zero = omega
+prefix_pop_bound w (suc k) = omega (prefix_pop_bound w k)
+
+pub pow2_add : (a b : ℕ) → 2 ^ (a + b) ≡ 2 ^ a * 2 ^ b
+pow2_add zero _ = omega
+pow2_add (suc a) b =
+    let ih = pow2_add a b in
+    let step : suc a + b ≡ suc (a + b) = omega in
+    ap (λ n. 2 ^ n) step ∙ grind only (ih)
+
+pub bit_at_div : (w a k : ℕ) → ((w / 2 ^ a) / 2 ^ k) % 2 ≡ (w / 2 ^ (a + k)) % 2
+bit_at_div w a k =
+    let hdiv : (w / 2 ^ a) / 2 ^ k ≡ w / (2 ^ a * 2 ^ k) = div-div-eq-div-mul w (2 ^ a) (2 ^ k) in
+    let hpow = pow2_add a k in
+    ap (λ x. x % 2) (hdiv ∙ ap (λ d. w / d) (sym hpow))
+
+pub prefix_pop_split :
+    (w a k : ℕ) → prefix_pop w (suc a + k) ≡ prefix_pop w a + prefix_pop (w / 2 ^ suc a) k
+prefix_pop_split w a zero =
+    let h0 : suc a + 0 ≡ suc a = omega in
+    let hb = bit_at_div w (suc a) 0 in
+    let e0 : (w / 2 ^ suc a) / 1 ≡ w / 2 ^ suc a = omega in
+    grind only (h0, hb, e0)
+prefix_pop_split w a (suc k) =
+    let ih = prefix_pop_split w a k in
+    let hs : suc a + suc k ≡ suc (suc a + k) = omega in
+    let hb = bit_at_div w (suc a) (suc k) in
+    let hstep : prefix_pop w (suc a + suc k) ≡ prefix_pop w (suc (suc a + k)) =
+        ap (prefix_pop w) hs in
+    let hbit : (w / 2 ^ suc (suc a + k)) % 2 ≡ (w / 2 ^ (suc a + suc k)) % 2 =
+        ap (λ n. (w / 2 ^ n) % 2) (sym hs) in
+    grind only (hstep, hbit, ih, hb)
+
+pub bit_at_mod_pow2 : (w m k : ℕ) → k < m → ((w % 2 ^ m) / 2 ^ k) % 2 ≡ (w / 2 ^ k) % 2
+bit_at_mod_pow2 w m k hlt =
+    let hltb : ltb k m ≡ true = (ltb-eq-true_iff k m).1 hlt in
+    let ht : test_bit (w % 2 ^ m) k ≡ test_bit w k =
+        test_bit-mod-two-pow m w k ∙ ap (λ b. b && test_bit w k) hltb in
+    let d1 = test_bit_def (w % 2 ^ m) k in
+    let d2 = test_bit_def w k in
+    let heqb : eqb ((w % 2 ^ m) / 2 ^ k % 2) 1 ≡ eqb (w / 2 ^ k % 2) 1 =
+        sym d1 ∙ ht ∙ d2 in
+    grind only (heqb)
+
+pub prefix_pop_mod_pow2 : (w m k : ℕ) → k < m → prefix_pop (w % 2 ^ m) k ≡ prefix_pop w k
+prefix_pop_mod_pow2 w m zero hlt = bit_at_mod_pow2 w m 0 hlt
+prefix_pop_mod_pow2 w m (suc k) hlt =
+    let ih = prefix_pop_mod_pow2 w m k (omega only (hlt)) in
+    let hb = bit_at_mod_pow2 w m (suc k) hlt in
+    grind only (ih, hb)
+
+pub pack_bytes8_extract :
+    (c0 c1 c2 c3 c4 c5 c6 c7 z : ℕ)
+    → c0 < 256 → c1 < 256 → c2 < 256 → c3 < 256
+    → c4 < 256 → c5 < 256 → c6 < 256 → c7 < 256
+    → z < 8
+    → (pack_bytes8 c0 c1 c2 c3 c4 c5 c6 c7 / 2 ^ (z * 8)) % 256
+      ≡ get_or (c0 ∷ c1 ∷ c2 ∷ c3 ∷ c4 ∷ c5 ∷ c6 ∷ c7 ∷ []) z 0
+pack_bytes8_extract c0 c1 c2 c3 c4 c5 c6 c7 z h0 h1 h2 h3 h4 h5 h6 h7 hz =
+    fin8_cases
+        {P = λ i. (pack_bytes8 c0 c1 c2 c3 c4 c5 c6 c7 / 2 ^ (i * 8)) % 256
+                  ≡ get_or (c0 ∷ c1 ∷ c2 ∷ c3 ∷ c4 ∷ c5 ∷ c6 ∷ c7 ∷ []) i 0}
+        (omega only (h0, h1, h2, h3, h4, h5, h6, h7))
+        (omega only (h0, h1, h2, h3, h4, h5, h6, h7))
+        (omega only (h0, h1, h2, h3, h4, h5, h6, h7))
+        (omega only (h0, h1, h2, h3, h4, h5, h6, h7))
+        (omega only (h0, h1, h2, h3, h4, h5, h6, h7))
+        (omega only (h0, h1, h2, h3, h4, h5, h6, h7))
+        (omega only (h0, h1, h2, h3, h4, h5, h6, h7))
+        (omega only (h0, h1, h2, h3, h4, h5, h6, h7))
+        z hz
+
+mask_pair_step : (k x : ℕ) → bit_and x (3 + k * 65536) ≡ x % 4 + bit_and (x / 65536) k * 65536
+mask_pair_step k x =
+    let m0 = bit_and-mod-two-pow 16 x (3 + k * 65536) in
+    let d0 = bit_and-div-two-pow 16 x (3 + k * 65536) in
+    let hmod : (3 + k * 65536) % 65536 ≡ 3 = omega in
+    let hdiv : (3 + k * 65536) / 65536 ≡ k = omega in
+    let h3 : bit_and (x % 65536) 3 ≡ x % 4 = bit_and_two_pow_sub_one 2 (x % 65536) ∙ omega in
+    grind only (m0, d0, hmod, hdiv, h3)
+
+mask_spread_step : (k x : ℕ) → bit_and x (1 + k * 256) ≡ x % 2 + bit_and (x / 256) k * 256
+mask_spread_step k x =
+    let m0 = bit_and-mod-two-pow 8 x (1 + k * 256) in
+    let d0 = bit_and-div-two-pow 8 x (1 + k * 256) in
+    let hmod : (1 + k * 256) % 256 ≡ 1 = omega in
+    let hdiv : (1 + k * 256) / 256 ≡ k = omega in
+    let h1 : bit_and (x % 256) 1 ≡ x % 2 = bit_and_two_pow_sub_one 1 (x % 256) ∙ omega in
+    grind only (m0, d0, hmod, hdiv, h1)
+
+stage1_or_eq : (b : ℕ) → b < 256
+    → bit_or (bit_or (bit_or b (b * 16384)) (b * 268435456)) (b * 4398046511104)
+      ≡ b + b * 16384 + b * 268435456 + b * 4398046511104
+stage1_or_eq b hb =
+    let s1 : bit_or b (b * 16384) ≡ b * 16384 + b =
+        bit_or_comm b (b * 16384) ∙ mul-two-pow-bit_or 14 b b omega in
+    let lt28 : b * 16384 + b < 2 ^ 28 = omega only (hb) in
+    let s2 : bit_or (b * 16384 + b) (b * 268435456) ≡ b * 268435456 + (b * 16384 + b) =
+        bit_or_comm (b * 16384 + b) (b * 268435456) ∙ mul-two-pow-bit_or 28 b (b * 16384 + b) lt28 in
+    let lt42 : b * 268435456 + (b * 16384 + b) < 2 ^ 42 = omega only (hb) in
+    let s3 : bit_or (b * 268435456 + (b * 16384 + b)) (b * 4398046511104)
+             ≡ b * 4398046511104 + (b * 268435456 + (b * 16384 + b)) =
+        bit_or_comm (b * 268435456 + (b * 16384 + b)) (b * 4398046511104)
+        ∙ mul-two-pow-bit_or 42 b (b * 268435456 + (b * 16384 + b)) lt42 in
+    grind only (s1, s2, s3)
+
+stage2_or_16 : (q : ℕ) → q < 4 → bit_or q (q * 128) ≡ q + q * 128
+stage2_or_16 q hq = bit_or_comm q (q * 128) ∙ mul-two-pow-bit_or 7 q q omega ∙ omega
+
+stage2_or_eq : (q0 q1 q2 q3 : ℕ) → q0 < 4 → q1 < 4 → q2 < 4 → q3 < 4
+    → let v = q0 + q1 * 65536 + q2 * 4294967296 + q3 * 281474976710656 in
+      bit_or v (v * 128)
+      ≡ (q0 + q0 * 128) + (q1 + q1 * 128) * 65536
+        + (q2 + q2 * 128) * 4294967296 + (q3 + q3 * 128) * 281474976710656
+stage2_or_eq q0 q1 q2 q3 h0 h1 h2 h3 =
+    let v = q0 + q1 * 65536 + q2 * 4294967296 + q3 * 281474976710656 in
+    let w = v * 128 in
+    let m0 = bit_or-mod-two-pow 16 v w in
+    let d1 = bit_or-div-two-pow 16 v w in
+    let m1 = bit_or-mod-two-pow 16 (v / 65536) (w / 65536) in
+    let d2 = bit_or-div-two-pow 32 v w in
+    let m2 = bit_or-mod-two-pow 16 (v / 4294967296) (w / 4294967296) in
+    let d3 = bit_or-div-two-pow 48 v w in
+    let r0 = stage2_or_16 q0 h0 in
+    let r1 = stage2_or_16 q1 h1 in
+    let r2 = stage2_or_16 q2 h2 in
+    let r3 = stage2_or_16 q3 h3 in
+    grind only (h0, h1, h2, h3, m0, d1, m1, d2, m2, d3, r0, r1, r2, r3)
+
+mask_spread8 : (a0 a1 a2 a3 a4 a5 a6 a7 : ℕ)
+    → a0 < 256 → a1 < 256 → a2 < 256 → a3 < 256
+    → a4 < 256 → a5 < 256 → a6 < 256 → a7 < 256
+    → bit_and (pack_bytes8 a0 a1 a2 a3 a4 a5 a6 a7) 0x0101010101010101
+      ≡ pack_bytes8 (a0 % 2) (a1 % 2) (a2 % 2) (a3 % 2) (a4 % 2) (a5 % 2) (a6 % 2) (a7 % 2)
+mask_spread8 a0 a1 a2 a3 a4 a5 a6 a7 h0 h1 h2 h3 h4 h5 h6 h7 =
+    let t7 = a7 in
+    let t6 = a6 + t7 * 256 in
+    let t5 = a5 + t6 * 256 in
+    let t4 = a4 + t5 * 256 in
+    let t3 = a3 + t4 * 256 in
+    let t2 = a2 + t3 * 256 in
+    let t1 = a1 + t2 * 256 in
+    let t0 = a0 + t1 * 256 in
+    let e0 : pack_bytes8 a0 a1 a2 a3 a4 a5 a6 a7 ≡ t0 = omega in
+    let r7 : bit_and t7 0x01 ≡ a7 % 2 =
+        let s = mask_spread_step 0 t7 in
+        let d : t7 / 256 ≡ 0 = omega only (h7) in
+        let z : bit_and 0 0 ≡ 0 = bit_and-zero 0 in
+        grind only (s, d, z) in
+    let r6 : bit_and t6 0x0101 ≡ a6 % 2 + (a7 % 2) * 256 =
+        let s = mask_spread_step 0x01 t6 in
+        let d : t6 / 256 ≡ t7 = omega only (h6) in
+        let m : t6 % 2 ≡ a6 % 2 = omega only (h6) in
+        grind only (s, d, m, r7) in
+    let r5 : bit_and t5 0x010101 ≡ a5 % 2 + (a6 % 2 + (a7 % 2) * 256) * 256 =
+        let s = mask_spread_step 0x0101 t5 in
+        let d : t5 / 256 ≡ t6 = omega only (h5) in
+        let m : t5 % 2 ≡ a5 % 2 = omega only (h5) in
+        grind only (s, d, m, r6) in
+    let r4 : bit_and t4 0x01010101 ≡ a4 % 2 + (a5 % 2 + (a6 % 2 + (a7 % 2) * 256) * 256) * 256 =
+        let s = mask_spread_step 0x010101 t4 in
+        let d : t4 / 256 ≡ t5 = omega only (h4) in
+        let m : t4 % 2 ≡ a4 % 2 = omega only (h4) in
+        grind only (s, d, m, r5) in
+    let r3 : bit_and t3 0x0101010101
+             ≡ a3 % 2 + (a4 % 2 + (a5 % 2 + (a6 % 2 + (a7 % 2) * 256) * 256) * 256) * 256 =
+        let s = mask_spread_step 0x01010101 t3 in
+        let d : t3 / 256 ≡ t4 = omega only (h3) in
+        let m : t3 % 2 ≡ a3 % 2 = omega only (h3) in
+        grind only (s, d, m, r4) in
+    let r2 : bit_and t2 0x010101010101
+             ≡ a2 % 2 + (a3 % 2 + (a4 % 2 + (a5 % 2 + (a6 % 2 + (a7 % 2) * 256) * 256) * 256) * 256) * 256 =
+        let s = mask_spread_step 0x0101010101 t2 in
+        let d : t2 / 256 ≡ t3 = omega only (h2) in
+        let m : t2 % 2 ≡ a2 % 2 = omega only (h2) in
+        grind only (s, d, m, r3) in
+    let r1 : bit_and t1 0x01010101010101
+             ≡ a1 % 2 + (a2 % 2 + (a3 % 2 + (a4 % 2 + (a5 % 2 + (a6 % 2 + (a7 % 2) * 256) * 256) * 256) * 256) * 256) * 256 =
+        let s = mask_spread_step 0x010101010101 t1 in
+        let d : t1 / 256 ≡ t2 = omega only (h1) in
+        let m : t1 % 2 ≡ a1 % 2 = omega only (h1) in
+        grind only (s, d, m, r2) in
+    let r0 : bit_and t0 0x0101010101010101
+             ≡ a0 % 2 + (a1 % 2 + (a2 % 2 + (a3 % 2 + (a4 % 2 + (a5 % 2 + (a6 % 2 + (a7 % 2) * 256) * 256) * 256) * 256) * 256) * 256) * 256 =
+        let s = mask_spread_step 0x01010101010101 t0 in
+        let d : t0 / 256 ≡ t1 = omega only (h0) in
+        let m : t0 % 2 ≡ a0 % 2 = omega only (h0) in
+        grind only (s, d, m, r1) in
+    ap (λ x. bit_and x 0x0101010101010101) e0 ∙ r0 ∙ omega
+
+pub transpose_byte_row_eq :
+    (b : ℕ) → b < 256
+    → let u = bit_or (bit_or (bit_or b (b * 16384)) (b * 268435456)) (b * 4398046511104) in
+      let v1 = bit_and u 0x0003000300030003 in
+      bit_and (bit_or v1 ((v1 * 128) % 2 ^ 64)) 0x0101010101010101
+      ≡ byte_bits_packed b
+transpose_byte_row_eq b hb =
+    let u0 = b + b * 16384 + b * 268435456 + b * 4398046511104 in
+    let u1 = u0 / 65536 in
+    let u2 = u1 / 65536 in
+    let u3 = u2 / 65536 in
+    let hu = stage1_or_eq b hb in
+    let p0 = mask_pair_step 0x000300030003 u0 in
+    let p1 = mask_pair_step 0x00030003 u1 in
+    let p2 = mask_pair_step 0x0003 u2 in
+    let p3 = mask_pair_step 0 u3 in
+    let pz : bit_and (u3 / 65536) 0 ≡ 0 = bit_and-zero (u3 / 65536) in
+    let q0 = b % 4 in
+    let q1 = (b / 4) % 4 in
+    let q2 = (b / 16) % 4 in
+    let q3 = (b / 64) % 4 in
+    let v1_val = q0 + q1 * 65536 + q2 * 4294967296 + q3 * 281474976710656 in
+    let hv1 : bit_and u0 0x0003000300030003 ≡ v1_val =
+        omega only (hb, p0, p1, p2, p3, pz) in
+    let w0 = (q0 + q0 * 128) + (q1 + q1 * 128) * 65536
+             + (q2 + q2 * 128) * 4294967296 + (q3 + q3 * 128) * 281474976710656 in
+    let hw : bit_or v1_val (v1_val * 128) ≡ w0 =
+        stage2_or_eq q0 q1 q2 q3 omega omega omega omega in
+    let a0 = (q0 + q0 * 128) % 256 in
+    let a1 = q0 / 2 in
+    let a2 = (q1 + q1 * 128) % 256 in
+    let a3 = q1 / 2 in
+    let a4 = (q2 + q2 * 128) % 256 in
+    let a5 = q2 / 2 in
+    let a6 = (q3 + q3 * 128) % 256 in
+    let a7 = q3 / 2 in
+    let hpack : w0 ≡ pack_bytes8 a0 a1 a2 a3 a4 a5 a6 a7 = omega only (hb) in
+    let hsp = mask_spread8 a0 a1 a2 a3 a4 a5 a6 a7 omega omega omega omega omega omega omega omega in
+    let hb0 : a0 % 2 ≡ (b / 1) % 2 = omega in
+    let hb1 : a1 % 2 ≡ (b / 2) % 2 = omega in
+    let hb2 : a2 % 2 ≡ (b / 4) % 2 = omega in
+    let hb3 : a3 % 2 ≡ (b / 8) % 2 = omega in
+    let hb4 : a4 % 2 ≡ (b / 16) % 2 = omega in
+    let hb5 : a5 % 2 ≡ (b / 32) % 2 = omega in
+    let hb6 : a6 % 2 ≡ (b / 64) % 2 = omega in
+    let hb7 : a7 % 2 ≡ (b / 128) % 2 = omega in
+    let hb_mod : b % 256 ≡ b = omega only (hb) in
+    let hbits : pack_bytes8 (a0 % 2) (a1 % 2) (a2 % 2) (a3 % 2) (a4 % 2) (a5 % 2) (a6 % 2) (a7 % 2)
+                ≡ byte_bits_packed b =
+        grind only (hb0, hb1, hb2, hb3, hb4, hb5, hb6, hb7, hb_mod) in
+    let hv1_lt : v1_val < 2 ^ 50 = omega in
+    let hmul7 : v1_val * 128 % 2 ^ 64 ≡ v1_val * 128 = omega only (hv1_lt) in
+    grind only (hu, hv1, hw, hpack, hsp, hbits, hmul7)
+
+-- ============================================================================
+-- 5. Bit-image separability & set-bit witness lemmas (xatlas)
+-- ============================================================================
+
+pub nonzero_has_set_bit :
+    (nbits x : ℕ) → x < 2 ^ nbits → x ≢ 0
+    → (k : ℕ) × (k < nbits) × (test_bit x k ≡ true)
+nonzero_has_set_bit zero x hx hnz = absurd omega
+nonzero_has_set_bit (suc n) x hx hnz =
+    let c : (x % 2 ≡ 1) ⊎ (x % 2 ≡ 0) = omega in
+    elim c
+        [ inl odd ↦ (0, omega, test_bit-zero x ∙ grind only (odd))
+        | inr even ↦
+            let hr : x / 2 < 2 ^ n = omega (hx, pow-suc 2 n) in
+            let hnz2 : x / 2 ≢ 0 = λ e. hnz (omega (e, even)) in
+            let ih = nonzero_has_set_bit n (x / 2) hr hnz2 in
+            (suc ih.0, omega ih.1, test_bit-suc x ih.0 ∙ ih.2)
+        ]
+
+pub bit_and_zero_test_bit : (a b k : ℕ) → bit_and a b ≡ 0 → (test_bit a k && test_bit b k) ≡ false
+bit_and_zero_test_bit a b k e =
+    sym (test_bit-bit_and a b k) ∙ ap (λ t. test_bit t k) e ∙ zero-test_bit k
+
+pub test_bit_last_word_mask :
+    (w stride k : ℕ) → 0 < w → stride ≡ (w + 63) / 64 → k < 64
+    → test_bit (last_word_mask w) k ≡ ltb ((stride - 1) * 64 + k) w
+test_bit_last_word_mask w stride k hw hs hk =
+    let c : (w % 64 ≡ 0) ⊎ (0 < w % 64) = omega in
+    elim c
+        [ inl z ↦
+            let m64 : 18446744073709551615 ≡ 2 ^ 64 - 1 = refl in
+            let tb = ap (λ t. test_bit t k) m64 ∙ test_bit-two-pow-sub-one 64 k in
+            grind only (z, hw, hs, hk, tb)
+        | inr pos ↦
+            let tb = test_bit-two-pow-sub-one (w % 64) k in
+            grind only (pos, hw, hs, hk, tb)
+        ]
+
+pub test_bit_vert_word_or3 :
+    (src : List ℕ) (h stride y wx k : ℕ) → y < h → k < 64
+    → test_bit (vert_word_or3 src h stride y wx) k
+      ≡ (bit_image_get src stride (wx * 64 + k) y
+         || (ltb 0 y && bit_image_get src stride (wx * 64 + k) (y - 1))
+         || (ltb (y + 1) h && bit_image_get src stride (wx * 64 + k) (y + 1)))
+test_bit_vert_word_or3 src h stride y wx k hy hk =
+    let q : (wx * 64 + k) / 64 ≡ wx = omega in
+    let r : (wx * 64 + k) % 64 ≡ k = omega in
+    let t1 = test_bit-bit_or
+        (bit_or
+            (get_or src ((cond (ltb 0 y) (y - 1) y) * stride + wx) 0)
+            (get_or src (y * stride + wx) 0))
+        (get_or src ((cond (ltb (y + 1) h) (y + 1) y) * stride + wx) 0) k in
+    let t2 = test_bit-bit_or
+        (get_or src ((cond (ltb 0 y) (y - 1) y) * stride + wx) 0)
+        (get_or src (y * stride + wx) 0) k in
+    let cp : (0 < y) ⊎ (y ≡ 0) = omega in
+    let cn : (y + 1 < h) ⊎ (h ≤ y + 1) = omega in
+    elim cp
+        [ inl hp ↦
+            elim cn
+                [ inl hn ↦ grind only (q, r, t1, t2, hp, hn)
+                | inr hn ↦ grind only (q, r, t1, t2, hp, hn)
+                ]
+        | inr hp ↦
+            elim cn
+                [ inl hn ↦ grind only (q, r, t1, t2, hp, hn)
+                | inr hn ↦ grind only (q, r, t1, t2, hp, hn)
+                ]
+        ]
+
+pub dilate3x3_eq_h_of_vert :
+    (src : List ℕ) (w h stride x y : ℕ) → x < w → y < h
+    → dilate3x3_bit src w h stride x y
+      ≡ (vert_bit_or3 src w h stride x y
+         || (ltb 0 x && vert_bit_or3 src w h stride (x - 1) y)
+         || (ltb (x + 1) w && vert_bit_or3 src w h stride (x + 1) y))
+dilate3x3_eq_h_of_vert src w h stride x y hx hy =
+    let cl : (0 < x) ⊎ (x ≡ 0) = omega in
+    let cr : (x + 1 < w) ⊎ (w ≤ x + 1) = omega in
+    elim cl
+        [ inl hl ↦
+            elim cr
+                [ inl hr ↦ grind only (hx, hy, hl, hr)
+                | inr hr ↦ grind only (hx, hy, hl, hr)
+                ]
+        | inr hl ↦
+            elim cr
+                [ inl hr ↦ grind only (hx, hy, hl, hr)
+                | inr hr ↦ grind only (hx, hy, hl, hr)
+                ]
+        ]

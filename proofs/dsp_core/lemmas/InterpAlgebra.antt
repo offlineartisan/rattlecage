@@ -1,0 +1,1018 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom algebraic, Regime C forward-error, and exact IEEE-754 proofs for:
+--   1. 3D RGB LUT tetrahedral & trilinear interpolation (`shapeshift-labs-ink-studio`, MIT)
+--   2. 2D separable bicubic convolution & Catmull-Rom cubic splines (`ds4`, MIT)
+--   3. SPH Poly6 & Spiky rational identities and binary64 error bounds (`CubbyFlow`, MIT)
+--   4. Exact IEEE-754 `add_comm` & 1-division RGB->Hue factoring equivalence (`drjit`, BSD-3-Clause)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Dot use dot_seq_q, fir_mac_fma64
+from Rattle.dsp_core.specs.InterpAlgebra use
+    cmax3_spec, cmin3_spec, conv2d_q, conv2d_row_q, cubic_inner_q, cubic_outer_q, four_f,
+    lerp64, lut3d_idx, lut3d_linear_idx, one_f, poly6_d1_opt_q, poly6_d2_opt_q, poly6_w_opt_q,
+    q_five, q_six, q_two, rgb_to_hue_base_spec, rgb_to_hue_factored_spec, sep_conv_q,
+    sph_five64, spiky3_d1_core64, spiky3_d2_core64, spiky3_value_core64, spiky_d1_opt_q,
+    spiky_d2_opt_q, spiky_w_opt_q, std3_d1_core64, std3_d2_core64, std3_value_core64,
+    sum_w_fn_q, tet_eval_cube_q, tet_eval_f64, tet_eval_q, tet_select_branch6, tet_select_sort,
+    trilinear_eval_q, two_f, wrap_hue_spec, wsum2d_q, wsum2d_row_q, zero_f
+from Rattle.dsp_core.specs.Lanes use one64
+from Rattle.dsp_core.specs.Lemmas.Canon use mul-canon-l, mul-canon-r
+from Rattle.dsp_core.specs.Lemmas.CrossfadeAlgebra use
+    crossfade_convex_lower_q, crossfade_convex_upper_q
+from Rattle.dsp_core.specs.Lemmas.ErrorExamples use fir_mac_fma64_near
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
+    atom as ratom, follows as rfollows, linear, multiple as rmultiple, of_≡, ◌&◌ as ◌&ℝ◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use
+    check, given, mul as est_mul, sub as est_sub
+from Rattle.dsp_core.specs.Lemmas.GridIndex use idx2d_lt
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-of-canon, Near-self, ulp
+from Rattle.dsp_core.specs.Lemmas.R2cFftAlgebra use two_mul_q_half
+from Rattle.dsp_core.specs.Lemmas.ZRing use nat_inj
+from Rattle.dsp_core.specs.R2cFft use q_half
+from RattleFloats.Proofs.Shapes use round_snaps
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use val
+from RattleIeee.Arithmetic use add, div, mul, sub, sum
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, down, fin, inf, nan, up
+from RattleIeee.Round use round
+from RattleIntegers.Integer use pos, ℤ
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Fits use div-fits, down_pos, up_pos
+from RattleTriples.Tests use T
+from native.Bool use ltb
+from native.Nat use mul-pos, mul_comm
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use
+    In, rat, whole, 𝟘 as 𝟘ℝ, 𝟙 as 𝟙ℝ, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Rat use
+    inv, nat, neg as negℚ, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌//◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatLaws use mul-inv, nat-add, nat-mul
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. 3D RGB LUT tetrahedral & trilinear interpolation theorems
+-- ============================================================================
+
+pub lut3d_idx_eq_linear :
+    (size r g b c : ℕ) → lut3d_idx size r g b c ≡ lut3d_linear_idx size r g b c
+unfolding lut3d_idx lut3d_linear_idx
+lut3d_idx_eq_linear size r g b c =
+    let h_lhs =
+        nat-add (r * 3 + g * (size * 3) + b * (size * (size * 3))) c
+        ∙ ap (λ u. u +ℚ nat c)
+            (nat-add (r * 3 + g * (size * 3)) (b * (size * (size * 3)))
+             ∙ (λ i.
+                 (nat-add (r * 3) (g * (size * 3))
+                  ∙ (λ j.
+                      nat-mul r 3 j
+                      +ℚ (nat-mul g (size * 3) ∙ ap (λ u. nat g *ℚ u) (nat-mul size 3)) j)) i
+                 +ℚ (nat-mul b (size * (size * 3))
+                     ∙ ap (λ u. nat b *ℚ u)
+                         (nat-mul size (size * 3)
+                          ∙ ap (λ u. nat size *ℚ u) (nat-mul size 3))) i)) in
+    let h_rhs =
+        nat-add (((b * size + g) * size + r) * 3) c
+        ∙ ap (λ u. u +ℚ nat c)
+            (nat-mul ((b * size + g) * size + r) 3
+             ∙ ap (λ u. u *ℚ nat 3)
+                 (nat-add ((b * size + g) * size) r
+                  ∙ ap (λ u. u +ℚ nat r)
+                      (nat-mul (b * size + g) size
+                       ∙ ap (λ u. u *ℚ nat size)
+                           (nat-add (b * size) g
+                            ∙ ap (λ u. u +ℚ nat g) (nat-mul b size))))) in
+    let h_q : nat (r * 3 + g * (size * 3) + b * (size * (size * 3)) + c)
+              ≡ nat (((b * size + g) * size + r) * 3 + c) =
+        lin (h_lhs & h_rhs) (reify atom) unfold follows in tt in
+    nat_inj _ _ h_q
+
+pub lut3d_idx_lt :
+    (size r g b c : ℕ) → r < size → g < size → b < size → c < 3
+    → lut3d_idx size r g b c < size * size * size * 3
+lut3d_idx_lt size r g b c hr hg hb hc =
+    let hbg : b * size + g < size * size = idx2d_lt g b size size hg hb in
+    let hbgr : (b * size + g) * size + r < (size * size) * size =
+        idx2d_lt r (b * size + g) size (size * size) hr hbg in
+    let hlin : lut3d_linear_idx size r g b c < ((size * size) * size) * 3 =
+        idx2d_lt c ((b * size + g) * size + r) 3 ((size * size) * size) hc hbgr in
+    let heq = lut3d_idx_eq_linear size r g b c in
+    omega (heq, hlin)
+
+pub tet_partition_of_unity_q : (u v w : ℚ) → (𝟙 -ℚ u) +ℚ (u -ℚ v) +ℚ (v -ℚ w) +ℚ w ≡ 𝟙
+tet_partition_of_unity_q u v w = ring (reify atom) unfold alike in tt
+
+pub tet_convex_lower_q :
+    (lo u v w c0 c1 c2 c3 : ℚ)
+    → 𝟘 ≤ℚ w → w ≤ℚ v → v ≤ℚ u → u ≤ℚ 𝟙
+    → lo ≤ℚ c0 → lo ≤ℚ c1 → lo ≤ℚ c2 → lo ≤ℚ c3
+    → lo ≤ℚ tet_eval_q u v w c0 c1 c2 c3
+unfolding tet_eval_q
+tet_convex_lower_q lo u v w c0 c1 c2 c3 hw0 hwv hvu hu1 h0 h1 h2 h3 =
+    let w0 : 𝟘 ≤ℚ 𝟙 -ℚ u = lin hu1 (reify atom) unfold follows in tt in
+    let w1 : 𝟘 ≤ℚ u -ℚ v = lin hvu (reify atom) unfold follows in tt in
+    let w2 : 𝟘 ≤ℚ v -ℚ w = lin hwv (reify atom) unfold follows in tt in
+    let d0 : 𝟘 ≤ℚ c0 -ℚ lo = lin h0 (reify atom) unfold follows in tt in
+    let d1 : 𝟘 ≤ℚ c1 -ℚ lo = lin h1 (reify atom) unfold follows in tt in
+    let d2 : 𝟘 ≤ℚ c2 -ℚ lo = lin h2 (reify atom) unfold follows in tt in
+    let d3 : 𝟘 ≤ℚ c3 -ℚ lo = lin h3 (reify atom) unfold follows in tt in
+    lin (w0 ✕ d0 & w1 ✕ d1 & w2 ✕ d2 & hw0 ✕ d3) (reify atom) unfold follows in tt
+
+pub tet_convex_upper_q :
+    (hi u v w c0 c1 c2 c3 : ℚ)
+    → 𝟘 ≤ℚ w → w ≤ℚ v → v ≤ℚ u → u ≤ℚ 𝟙
+    → c0 ≤ℚ hi → c1 ≤ℚ hi → c2 ≤ℚ hi → c3 ≤ℚ hi
+    → tet_eval_q u v w c0 c1 c2 c3 ≤ℚ hi
+unfolding tet_eval_q
+tet_convex_upper_q hi u v w c0 c1 c2 c3 hw0 hwv hvu hu1 h0 h1 h2 h3 =
+    let w0 : 𝟘 ≤ℚ 𝟙 -ℚ u = lin hu1 (reify atom) unfold follows in tt in
+    let w1 : 𝟘 ≤ℚ u -ℚ v = lin hvu (reify atom) unfold follows in tt in
+    let w2 : 𝟘 ≤ℚ v -ℚ w = lin hwv (reify atom) unfold follows in tt in
+    let d0 : 𝟘 ≤ℚ hi -ℚ c0 = lin h0 (reify atom) unfold follows in tt in
+    let d1 : 𝟘 ≤ℚ hi -ℚ c1 = lin h1 (reify atom) unfold follows in tt in
+    let d2 : 𝟘 ≤ℚ hi -ℚ c2 = lin h2 (reify atom) unfold follows in tt in
+    let d3 : 𝟘 ≤ℚ hi -ℚ c3 = lin h3 (reify atom) unfold follows in tt in
+    lin (w0 ✕ d0 & w1 ✕ d1 & w2 ✕ d2 & hw0 ✕ d3) (reify atom) unfold follows in tt
+
+pub tet_branch6_eq_sort {ℓ} :
+    {A : Type ℓ} (ltb_fn : A → A → Bool)
+    → ((a b : A) → ltb_fn a b ≡ true → ltb_fn b a ≡ false)
+    → (fx fy fz : A)
+    → tet_select_branch6 ltb_fn fx fy fz ≡ tet_select_sort ltb_fn fx fy fz
+tet_branch6_eq_sort ltb_fn asymm fx fy fz = go (ltb_fn fx fy) (ltb_fn fx fz) (ltb_fn fy fz) refl refl refl
+  where
+    go : (bxy bxz byz : Bool)
+         → ltb_fn fx fy ≡ bxy → ltb_fn fx fz ≡ bxz → ltb_fn fy fz ≡ byz
+         → tet_select_branch6 ltb_fn fx fy fz ≡ tet_select_sort ltb_fn fx fy fz
+    go true true true exy exz eyz = simp (exy, exz, eyz)
+    go true true false exy exz eyz = simp (exy, exz, eyz)
+    go true false byz exy exz eyz =
+        let eyx : ltb_fn fy fx ≡ false = asymm fx fy exy in
+        simp (exy, exz, eyx)
+    go false true true exy exz eyz = simp (exy, exz, eyz)
+    go false false true exy exz eyz = simp (exy, exz, eyz)
+    go false bxz false exy exz eyz = simp (exy, exz, eyz)
+
+pub tet_affine_exact_q :
+    (ltb_fn : ℚ → ℚ → Bool) (fx fy fz a0 ar ag ab : ℚ)
+    → tet_eval_cube_q (tet_select_branch6 ltb_fn fx fy fz)
+        a0
+        (a0 +ℚ ar)
+        (a0 +ℚ ag)
+        (a0 +ℚ ar +ℚ ag)
+        (a0 +ℚ ab)
+        (a0 +ℚ ar +ℚ ab)
+        (a0 +ℚ ag +ℚ ab)
+        (a0 +ℚ ar +ℚ ag +ℚ ab)
+      ≡ a0 +ℚ ar *ℚ fx +ℚ ag *ℚ fy +ℚ ab *ℚ fz
+tet_affine_exact_q ltb_fn fx fy fz a0 ar ag ab =
+    go (ltb_fn fx fy) (ltb_fn fx fz) (ltb_fn fy fz) refl refl refl
+  where
+    go : (bxy bxz byz : Bool)
+         → ltb_fn fx fy ≡ bxy → ltb_fn fx fz ≡ bxz → ltb_fn fy fz ≡ byz
+         → tet_eval_cube_q (tet_select_branch6 ltb_fn fx fy fz)
+             a0
+             (a0 +ℚ ar)
+             (a0 +ℚ ag)
+             (a0 +ℚ ar +ℚ ag)
+             (a0 +ℚ ab)
+             (a0 +ℚ ar +ℚ ab)
+             (a0 +ℚ ag +ℚ ab)
+             (a0 +ℚ ar +ℚ ag +ℚ ab)
+           ≡ a0 +ℚ ar *ℚ fx +ℚ ag *ℚ fy +ℚ ab *ℚ fz
+    go true true true exy exz eyz = simp (exy, exz, eyz) (ring (reify atom) unfold alike in tt)
+    go true true false exy exz eyz = simp (exy, exz, eyz) (ring (reify atom) unfold alike in tt)
+    go true false byz exy exz eyz = simp (exy, exz) (ring (reify atom) unfold alike in tt)
+    go false true true exy exz eyz = simp (exy, exz, eyz) (ring (reify atom) unfold alike in tt)
+    go false false true exy exz eyz = simp (exy, exz, eyz) (ring (reify atom) unfold alike in tt)
+    go false bxz false exy exz eyz = simp (exy, eyz) (ring (reify atom) unfold alike in tt)
+
+pub trilinear_convex_lower_q :
+    (lo fx fy fz c000 c100 c010 c110 c001 c101 c011 c111 : ℚ)
+    → 𝟘 ≤ℚ fx → fx ≤ℚ 𝟙 → 𝟘 ≤ℚ fy → fy ≤ℚ 𝟙 → 𝟘 ≤ℚ fz → fz ≤ℚ 𝟙
+    → lo ≤ℚ c000 → lo ≤ℚ c100 → lo ≤ℚ c010 → lo ≤ℚ c110
+    → lo ≤ℚ c001 → lo ≤ℚ c101 → lo ≤ℚ c011 → lo ≤ℚ c111
+    → lo ≤ℚ trilinear_eval_q fx fy fz c000 c100 c010 c110 c001 c101 c011 c111
+trilinear_convex_lower_q lo fx fy fz c000 c100 c010 c110 c001 c101 c011 c111
+    hx0 hx1 hy0 hy1 hz0 hz1 h000 h100 h010 h110 h001 h101 h011 h111 =
+    let lo0 = crossfade_convex_lower_q lo _ _ fx hx0 hx1 h000 h100 in
+    let lo1 = crossfade_convex_lower_q lo _ _ fx hx0 hx1 h010 h110 in
+    let hi0 = crossfade_convex_lower_q lo _ _ fx hx0 hx1 h001 h101 in
+    let hi1 = crossfade_convex_lower_q lo _ _ fx hx0 hx1 h011 h111 in
+    let lof = crossfade_convex_lower_q lo _ _ fy hy0 hy1 lo0 lo1 in
+    let hif = crossfade_convex_lower_q lo _ _ fy hy0 hy1 hi0 hi1 in
+    crossfade_convex_lower_q lo _ _ fz hz0 hz1 lof hif
+
+pub trilinear_convex_upper_q :
+    (hi fx fy fz c000 c100 c010 c110 c001 c101 c011 c111 : ℚ)
+    → 𝟘 ≤ℚ fx → fx ≤ℚ 𝟙 → 𝟘 ≤ℚ fy → fy ≤ℚ 𝟙 → 𝟘 ≤ℚ fz → fz ≤ℚ 𝟙
+    → c000 ≤ℚ hi → c100 ≤ℚ hi → c010 ≤ℚ hi → c110 ≤ℚ hi
+    → c001 ≤ℚ hi → c101 ≤ℚ hi → c011 ≤ℚ hi → c111 ≤ℚ hi
+    → trilinear_eval_q fx fy fz c000 c100 c010 c110 c001 c101 c011 c111 ≤ℚ hi
+trilinear_convex_upper_q hi fx fy fz c000 c100 c010 c110 c001 c101 c011 c111
+    hx0 hx1 hy0 hy1 hz0 hz1 h000 h100 h010 h110 h001 h101 h011 h111 =
+    let lo0 = crossfade_convex_upper_q hi _ _ fx hx0 hx1 h000 h100 in
+    let lo1 = crossfade_convex_upper_q hi _ _ fx hx0 hx1 h010 h110 in
+    let hi0 = crossfade_convex_upper_q hi _ _ fx hx0 hx1 h001 h101 in
+    let hi1 = crossfade_convex_upper_q hi _ _ fx hx0 hx1 h011 h111 in
+    let lof = crossfade_convex_upper_q hi _ _ fy hy0 hy1 lo0 lo1 in
+    let hif = crossfade_convex_upper_q hi _ _ fy hy0 hy1 hi0 hi1 in
+    crossfade_convex_upper_q hi _ _ fz hz0 hz1 lof hif
+
+pub lut3d_corner_lt :
+    (size r g b dr dg db c : ℕ)
+    → r + 1 < size → g + 1 < size → b + 1 < size
+    → dr ≤ 1 → dg ≤ 1 → db ≤ 1 → c < 3
+    → (r * 3 + g * (size * 3) + b * (size * (size * 3)))
+      + (dr * 3 + dg * (size * 3) + db * (size * (size * 3)) + c)
+      < size * size * size * 3
+lut3d_corner_lt size r g b dr dg db c hr hg hb hdr hdg hdb hc =
+    let h_bound = lut3d_idx_lt size (r + dr) (g + dg) (b + db) c omega omega omega hc in
+    let h_eq :
+        lut3d_idx size (r + dr) (g + dg) (b + db) c
+        ≡ (r * 3 + g * (size * 3) + b * (size * (size * 3)))
+          + (dr * 3 + dg * (size * 3) + db * (size * (size * 3)) + c) =
+        grind only (lut3d_idx) in
+    omega (h_eq, h_bound)
+
+pub mul_canon_l_eq :
+    (a a' b : Float) → canonicalize a ≡ canonicalize a'
+    → mul binary64 a b ≡ mul binary64 a' b
+mul_canon_l_eq a a' b ha =
+    sym (mul-canon-l binary64 a b) ∙ ap (λ x. mul binary64 x b) ha ∙ mul-canon-l binary64 a' b
+
+pub mul_canon_r_eq :
+    (a b b' : Float) → canonicalize b ≡ canonicalize b'
+    → mul binary64 a b ≡ mul binary64 a b'
+mul_canon_r_eq a b b' hb =
+    sym (mul-canon-r binary64 a b) ∙ ap (λ x. mul binary64 a x) hb ∙ mul-canon-r binary64 a b'
+
+pub lerp64_canon :
+    (a b a' b' t : Float)
+    → canonicalize a ≡ canonicalize a'
+    → canonicalize b ≡ canonicalize b'
+    → canonicalize (lerp64 a b t) ≡ canonicalize (lerp64 a' b' t)
+lerp64_canon a b a' b' t ha hb =
+    let p1 = mul_canon_l_eq a a' (sub binary64 one64 t) ha in
+    let p2 = mul_canon_l_eq b b' t hb in
+    ap canonicalize (ap (λ x. add binary64 x (mul binary64 b t)) p1 ∙ ap (λ y. add binary64 (mul binary64 a' (sub binary64 one64 t)) y) p2)
+
+pub tet_eval_f64_canon :
+    (u v w c0 c1 c2 c3 c0' c1' c2' c3' : Float)
+    → canonicalize c0 ≡ canonicalize c0'
+    → canonicalize c1 ≡ canonicalize c1'
+    → canonicalize c2 ≡ canonicalize c2'
+    → canonicalize c3 ≡ canonicalize c3'
+    → canonicalize (tet_eval_f64 u v w c0 c1 c2 c3)
+      ≡ canonicalize (tet_eval_f64 u v w c0' c1' c2' c3')
+tet_eval_f64_canon u v w c0 c1 c2 c3 c0' c1' c2' c3' h0 h1 h2 h3 =
+    let p0 = mul_canon_r_eq (sub binary64 one64 u) c0 c0' h0 in
+    let p1 = mul_canon_r_eq (sub binary64 u v) c1 c1' h1 in
+    let p2 = mul_canon_r_eq (sub binary64 v w) c2 c2' h2 in
+    let p3 = mul_canon_r_eq w c3 c3' h3 in
+    ap canonicalize (λ i. add binary64 (add binary64 (add binary64 (p0 i) (p1 i)) (p2 i)) (p3 i))
+
+-- ============================================================================
+-- 2. 2D <-> Separable 1D convolution & Catmull-Rom cubic spline identities
+-- ============================================================================
+
+pub wsum2d_row_factor_q :
+    (wx : ℕ → ℚ) (wy_val : ℚ) (nx : ℕ)
+    → wsum2d_row_q wx wy_val nx ≡ wy_val *ℚ sum_w_fn_q wx nx
+wsum2d_row_factor_q wx wy_val zero = ring (reify atom) unfold alike in tt
+wsum2d_row_factor_q wx wy_val (suc ix) =
+    let ih = wsum2d_row_factor_q wx wy_val ix in
+    let step : wy_val *ℚ sum_w_fn_q wx ix +ℚ wx ix *ℚ wy_val ≡ wy_val *ℚ (sum_w_fn_q wx ix +ℚ wx ix) =
+        ring (reify atom) unfold alike in tt in
+    ap (λ t. t +ℚ wx ix *ℚ wy_val) ih ∙ step
+
+pub wsum2d_eq_prod_q :
+    (wx wy : ℕ → ℚ) (ny nx : ℕ)
+    → wsum2d_q wx wy ny nx ≡ sum_w_fn_q wy ny *ℚ sum_w_fn_q wx nx
+wsum2d_eq_prod_q wx wy zero nx = ring (reify atom) unfold alike in tt
+wsum2d_eq_prod_q wx wy (suc iy) nx =
+    let ih = wsum2d_eq_prod_q wx wy iy nx in
+    let hrow = wsum2d_row_factor_q wx (wy iy) nx in
+    let step : (sum_w_fn_q wy iy *ℚ sum_w_fn_q wx nx) +ℚ (wy iy *ℚ sum_w_fn_q wx nx)
+               ≡ (sum_w_fn_q wy iy +ℚ wy iy) *ℚ sum_w_fn_q wx nx =
+        ring (reify atom) unfold alike in tt in
+    (λ i. ih i +ℚ hrow i) ∙ step
+
+pub conv2d_row_factor_q :
+    (wx : ℕ → ℚ) (wy_val : ℚ) (px_row : ℕ → ℚ) (nx : ℕ)
+    → conv2d_row_q wx wy_val px_row nx ≡ wy_val *ℚ dot_seq_q px_row wx nx
+conv2d_row_factor_q wx wy_val px_row zero = ring (reify atom) unfold alike in tt
+conv2d_row_factor_q wx wy_val px_row (suc ix) =
+    let ih = conv2d_row_factor_q wx wy_val px_row ix in
+    let step : wy_val *ℚ dot_seq_q px_row wx ix +ℚ px_row ix *ℚ (wx ix *ℚ wy_val)
+               ≡ wy_val *ℚ (dot_seq_q px_row wx ix +ℚ px_row ix *ℚ wx ix) =
+        ring (reify atom) unfold alike in tt in
+    ap (λ t. t +ℚ px_row ix *ℚ (wx ix *ℚ wy_val)) ih ∙ step
+
+pub conv2d_eq_sep_q :
+    (wx wy : ℕ → ℚ) (px : ℕ → ℕ → ℚ) (ny nx : ℕ)
+    → conv2d_q wx wy px ny nx ≡ sep_conv_q wx wy px ny nx
+conv2d_eq_sep_q wx wy px zero nx = refl
+conv2d_eq_sep_q wx wy px (suc iy) nx =
+    let ih = conv2d_eq_sep_q wx wy px iy nx in
+    let hrow = conv2d_row_factor_q wx (wy iy) (px iy) nx in
+    λ i. ih i +ℚ hrow i
+
+pub dot_seq_scale_r_q :
+    (p w : ℕ → ℚ) (s : ℚ) (n : ℕ)
+    → dot_seq_q p (λ k. w k *ℚ s) n ≡ s *ℚ dot_seq_q p w n
+dot_seq_scale_r_q p w s zero = ring (reify atom) unfold alike in tt
+dot_seq_scale_r_q p w s (suc k) =
+    let ih = dot_seq_scale_r_q p w s k in
+    let step : s *ℚ dot_seq_q p w k +ℚ p k *ℚ (w k *ℚ s)
+               ≡ s *ℚ (dot_seq_q p w k +ℚ p k *ℚ w k) =
+        ring (reify atom) unfold alike in tt in
+    ap (λ t. t +ℚ p k *ℚ (w k *ℚ s)) ih ∙ step
+
+pub sep_conv_scale_q :
+    (wx wy : ℕ → ℚ) (sx sy : ℚ) (px : ℕ → ℕ → ℚ) (ny nx : ℕ)
+    → sep_conv_q (λ ix. wx ix *ℚ sx) (λ iy. wy iy *ℚ sy) px ny nx
+      ≡ (sx *ℚ sy) *ℚ sep_conv_q wx wy px ny nx
+sep_conv_scale_q wx wy sx sy px zero nx = ring (reify atom) unfold alike in tt
+sep_conv_scale_q wx wy sx sy px (suc iy) nx =
+    let ih = sep_conv_scale_q wx wy sx sy px iy nx in
+    let hd = dot_seq_scale_r_q (px iy) wx sx nx in
+    let step : (sx *ℚ sy) *ℚ sep_conv_q wx wy px iy nx
+               +ℚ (wy iy *ℚ sy) *ℚ (sx *ℚ dot_seq_q (px iy) wx nx)
+               ≡ (sx *ℚ sy) *ℚ (sep_conv_q wx wy px iy nx +ℚ wy iy *ℚ dot_seq_q (px iy) wx nx) =
+        ring (reify atom) unfold alike in tt in
+    (λ i. ih i +ℚ (wy iy *ℚ sy) *ℚ hd i) ∙ step
+
+pub q_inv_mul :
+    (a b : ℚ) → ¬ (a ≡ 𝟘) → ¬ (b ≡ 𝟘) → ¬ (a *ℚ b ≡ 𝟘)
+    → inv a *ℚ inv b ≡ inv (a *ℚ b)
+q_inv_mul a b ha hb hab =
+    let h1 : (a *ℚ b) *ℚ (inv a *ℚ inv b) ≡ 𝟙 =
+        let r : (a *ℚ b) *ℚ (inv a *ℚ inv b) ≡ (a *ℚ inv a) *ℚ (b *ℚ inv b) =
+            ring (reify atom) unfold alike in tt in
+        let m : (a *ℚ inv a) *ℚ (b *ℚ inv b) ≡ 𝟙 *ℚ 𝟙 =
+            λ i. mul-inv a ha i *ℚ mul-inv b hb i in
+        let o : 𝟙 *ℚ 𝟙 ≡ 𝟙 = ring (reify atom) unfold alike in tt in
+        r ∙ m ∙ o in
+    let lhs : inv (a *ℚ b) *ℚ ((a *ℚ b) *ℚ (inv a *ℚ inv b)) ≡ inv a *ℚ inv b =
+        let r : inv (a *ℚ b) *ℚ ((a *ℚ b) *ℚ (inv a *ℚ inv b))
+                ≡ ((a *ℚ b) *ℚ inv (a *ℚ b)) *ℚ (inv a *ℚ inv b) =
+            ring (reify atom) unfold alike in tt in
+        let m : ((a *ℚ b) *ℚ inv (a *ℚ b)) *ℚ (inv a *ℚ inv b) ≡ 𝟙 *ℚ (inv a *ℚ inv b) =
+            ap (λ t. t *ℚ (inv a *ℚ inv b)) (mul-inv (a *ℚ b) hab) in
+        let o : 𝟙 *ℚ (inv a *ℚ inv b) ≡ inv a *ℚ inv b = ring (reify atom) unfold alike in tt in
+        r ∙ m ∙ o in
+    let rhs : inv (a *ℚ b) *ℚ ((a *ℚ b) *ℚ (inv a *ℚ inv b)) ≡ inv (a *ℚ b) =
+        ap (λ t. inv (a *ℚ b) *ℚ t) h1 ∙ (ring (reify atom) unfold alike in tt) in
+    sym lhs ∙ rhs
+
+pub norm_sep_eq_norm_2d_q :
+    (wx wy : ℕ → ℚ) (px : ℕ → ℕ → ℚ) (ny nx : ℕ)
+    → ¬ (sum_w_fn_q wx nx ≡ 𝟘)
+    → ¬ (sum_w_fn_q wy ny ≡ 𝟘)
+    → ¬ (sum_w_fn_q wy ny *ℚ sum_w_fn_q wx nx ≡ 𝟘)
+    → sep_conv_q (λ ix. wx ix *ℚ inv (sum_w_fn_q wx nx)) (λ iy. wy iy *ℚ inv (sum_w_fn_q wy ny)) px ny nx
+      ≡ conv2d_q wx wy px ny nx *ℚ inv (wsum2d_q wx wy ny nx)
+norm_sep_eq_norm_2d_q wx wy px ny nx hwx hwy hwxy =
+    let s1 = sep_conv_scale_q wx wy (inv (sum_w_fn_q wx nx)) (inv (sum_w_fn_q wy ny)) px ny nx in
+    let hcomm : inv (sum_w_fn_q wx nx) *ℚ inv (sum_w_fn_q wy ny) ≡ inv (sum_w_fn_q wy ny) *ℚ inv (sum_w_fn_q wx nx) =
+        ring (reify atom) unfold alike in tt in
+    let hinv = hcomm ∙ q_inv_mul (sum_w_fn_q wy ny) (sum_w_fn_q wx nx) hwy hwx hwxy in
+    let hw = sym (wsum2d_eq_prod_q wx wy ny nx) in
+    let hc = sym (conv2d_eq_sep_q wx wy px ny nx) in
+    let r : inv (wsum2d_q wx wy ny nx) *ℚ conv2d_q wx wy px ny nx
+            ≡ conv2d_q wx wy px ny nx *ℚ inv (wsum2d_q wx wy ny nx) =
+        ring (reify atom) unfold alike in tt in
+    s1
+    ∙ (λ i. (hinv ∙ ap inv hw) i *ℚ hc i)
+    ∙ r
+
+pub dot_seq_const_q :
+    (c : ℚ) (w : ℕ → ℚ) (n : ℕ)
+    → dot_seq_q (λ _. c) w n ≡ c *ℚ sum_w_fn_q w n
+dot_seq_const_q c w zero = ring (reify atom) unfold alike in tt
+dot_seq_const_q c w (suc k) =
+    let ih = dot_seq_const_q c w k in
+    let step : c *ℚ sum_w_fn_q w k +ℚ c *ℚ w k ≡ c *ℚ (sum_w_fn_q w k +ℚ w k) =
+        ring (reify atom) unfold alike in tt in
+    ap (λ t. t +ℚ c *ℚ w k) ih ∙ step
+
+pub sep_flat_unnorm_q :
+    (wx wy : ℕ → ℚ) (c : ℚ) (ny nx : ℕ)
+    → sep_conv_q wx wy (λ _ _. c) ny nx ≡ c *ℚ (sum_w_fn_q wy ny *ℚ sum_w_fn_q wx nx)
+sep_flat_unnorm_q wx wy c zero nx = ring (reify atom) unfold alike in tt
+sep_flat_unnorm_q wx wy c (suc iy) nx =
+    let ih = sep_flat_unnorm_q wx wy c iy nx in
+    let hd = dot_seq_const_q c wx nx in
+    let step : c *ℚ (sum_w_fn_q wy iy *ℚ sum_w_fn_q wx nx) +ℚ wy iy *ℚ (c *ℚ sum_w_fn_q wx nx)
+               ≡ c *ℚ ((sum_w_fn_q wy iy +ℚ wy iy) *ℚ sum_w_fn_q wx nx) =
+        ring (reify atom) unfold alike in tt in
+    (λ i. ih i +ℚ wy iy *ℚ hd i) ∙ step
+
+pub sep_flat_norm_q :
+    (wx wy : ℕ → ℚ) (c : ℚ) (ny nx : ℕ)
+    → ¬ (sum_w_fn_q wx nx ≡ 𝟘)
+    → ¬ (sum_w_fn_q wy ny ≡ 𝟘)
+    → sep_conv_q (λ ix. wx ix *ℚ inv (sum_w_fn_q wx nx)) (λ iy. wy iy *ℚ inv (sum_w_fn_q wy ny)) (λ _ _. c) ny nx ≡ c
+sep_flat_norm_q wx wy c ny nx hwx hwy =
+    let s1 = sep_conv_scale_q wx wy (inv (sum_w_fn_q wx nx)) (inv (sum_w_fn_q wy ny)) (λ _ _. c) ny nx in
+    let s2 = sep_flat_unnorm_q wx wy c ny nx in
+    let r : (inv (sum_w_fn_q wx nx) *ℚ inv (sum_w_fn_q wy ny)) *ℚ (c *ℚ (sum_w_fn_q wy ny *ℚ sum_w_fn_q wx nx))
+            ≡ c *ℚ ((sum_w_fn_q wx nx *ℚ inv (sum_w_fn_q wx nx)) *ℚ (sum_w_fn_q wy ny *ℚ inv (sum_w_fn_q wy ny))) =
+        ring (reify atom) unfold alike in tt in
+    let m : c *ℚ ((sum_w_fn_q wx nx *ℚ inv (sum_w_fn_q wx nx)) *ℚ (sum_w_fn_q wy ny *ℚ inv (sum_w_fn_q wy ny)))
+            ≡ c *ℚ (𝟙 *ℚ 𝟙) =
+        ap (λ p. c *ℚ p) (λ i. mul-inv (sum_w_fn_q wx nx) hwx i *ℚ mul-inv (sum_w_fn_q wy ny) hwy i) in
+    let o : c *ℚ (𝟙 *ℚ 𝟙) ≡ c = ring (reify atom) unfold alike in tt in
+    s1 ∙ ap (λ t. (inv (sum_w_fn_q wx nx) *ℚ inv (sum_w_fn_q wy ny)) *ℚ t) s2 ∙ r ∙ m ∙ o
+
+pub cubic_inner_2q : (x : ℚ) → q_two *ℚ cubic_inner_q x ≡ ((𝟙 +ℚ q_two) *ℚ x -ℚ (q_two +ℚ q_two +ℚ 𝟙)) *ℚ x *ℚ x +ℚ q_two
+cubic_inner_2q x =
+    let e1 : q_two *ℚ cubic_inner_q x
+             ≡ (((q_two *ℚ q_half) +ℚ q_two) *ℚ x -ℚ ((q_two *ℚ q_half) +ℚ q_two +ℚ q_two)) *ℚ x *ℚ x +ℚ q_two =
+        ring (reify atom) unfold alike in tt in
+    e1 ∙ ap (λ h. ((h +ℚ q_two) *ℚ x -ℚ (h +ℚ q_two +ℚ q_two)) *ℚ x *ℚ x +ℚ q_two) two_mul_q_half
+       ∙ (ring (reify atom) unfold alike in tt)
+
+pub cubic_outer_2q : (x : ℚ) → q_two *ℚ cubic_outer_q x ≡ ((𝟘 -ℚ 𝟙) *ℚ x +ℚ (q_two +ℚ q_two +ℚ 𝟙)) *ℚ x *ℚ x -ℚ (q_two *ℚ (q_two +ℚ q_two)) *ℚ x +ℚ (q_two +ℚ q_two)
+cubic_outer_2q x =
+    let e1 : q_two *ℚ cubic_outer_q x
+             ≡ ((𝟘 -ℚ (q_two *ℚ q_half)) *ℚ x +ℚ ((q_two *ℚ q_half) +ℚ q_two +ℚ q_two)) *ℚ x *ℚ x
+               -ℚ (q_two *ℚ (q_two +ℚ q_two)) *ℚ x +ℚ (q_two +ℚ q_two) =
+        ring (reify atom) unfold alike in tt in
+    e1 ∙ ap (λ h. ((𝟘 -ℚ h) *ℚ x +ℚ (h +ℚ q_two +ℚ q_two)) *ℚ x *ℚ x
+                  -ℚ (q_two *ℚ (q_two +ℚ q_two)) *ℚ x +ℚ (q_two +ℚ q_two)) two_mul_q_half
+       ∙ (ring (reify atom) unfold alike in tt)
+
+pub cancel_q_two : (a b : ℚ) → q_two *ℚ a ≡ q_two *ℚ b → a ≡ b
+cancel_q_two a b h =
+    let l1 : a ≡ (q_two *ℚ q_half) *ℚ a = sym (ap (λ u. u *ℚ a) two_mul_q_half ∙ (ring (reify atom) unfold alike in tt)) in
+    let l2 : (q_two *ℚ q_half) *ℚ a ≡ q_half *ℚ (q_two *ℚ a) = ring (reify atom) unfold alike in tt in
+    let m : q_half *ℚ (q_two *ℚ a) ≡ q_half *ℚ (q_two *ℚ b) = ap (λ u. q_half *ℚ u) h in
+    let r1 : q_half *ℚ (q_two *ℚ b) ≡ (q_two *ℚ q_half) *ℚ b = ring (reify atom) unfold alike in tt in
+    let r2 : (q_two *ℚ q_half) *ℚ b ≡ b = ap (λ u. u *ℚ b) two_mul_q_half ∙ (ring (reify atom) unfold alike in tt) in
+    l1 ∙ l2 ∙ m ∙ r1 ∙ r2
+
+pub catmull_rom_partition_of_unity_q :
+    (t : ℚ)
+    → cubic_outer_q (𝟙 +ℚ t) +ℚ cubic_inner_q t +ℚ cubic_inner_q (𝟙 -ℚ t) +ℚ cubic_outer_q (q_two -ℚ t) ≡ 𝟙
+catmull_rom_partition_of_unity_q t =
+    let w0 = cubic_outer_q (𝟙 +ℚ t) in
+    let w1 = cubic_inner_q t in
+    let w2 = cubic_inner_q (𝟙 -ℚ t) in
+    let w3 = cubic_outer_q (q_two -ℚ t) in
+    let d : q_two *ℚ (w0 +ℚ w1 +ℚ w2 +ℚ w3)
+            ≡ q_two *ℚ w0 +ℚ q_two *ℚ w1 +ℚ q_two *ℚ w2 +ℚ q_two *ℚ w3 =
+        ring (reify atom) unfold alike in tt in
+    let s : q_two *ℚ w0 +ℚ q_two *ℚ w1 +ℚ q_two *ℚ w2 +ℚ q_two *ℚ w3 ≡ q_two *ℚ 𝟙 =
+        (λ i. cubic_outer_2q (𝟙 +ℚ t) i +ℚ cubic_inner_2q t i +ℚ cubic_inner_2q (𝟙 -ℚ t) i +ℚ cubic_outer_2q (q_two -ℚ t) i)
+        ∙ (ring (reify atom) unfold alike in tt) in
+    cancel_q_two (w0 +ℚ w1 +ℚ w2 +ℚ w3) 𝟙 (d ∙ s)
+
+pub catmull_rom_linear_repro_q :
+    (t : ℚ)
+    → (𝟘 -ℚ 𝟙) *ℚ cubic_outer_q (𝟙 +ℚ t)
+      +ℚ 𝟘 *ℚ cubic_inner_q t
+      +ℚ 𝟙 *ℚ cubic_inner_q (𝟙 -ℚ t)
+      +ℚ q_two *ℚ cubic_outer_q (q_two -ℚ t)
+      ≡ t
+catmull_rom_linear_repro_q t =
+    let w0 = cubic_outer_q (𝟙 +ℚ t) in
+    let w1 = cubic_inner_q t in
+    let w2 = cubic_inner_q (𝟙 -ℚ t) in
+    let w3 = cubic_outer_q (q_two -ℚ t) in
+    let lhs = (𝟘 -ℚ 𝟙) *ℚ w0 +ℚ 𝟘 *ℚ w1 +ℚ 𝟙 *ℚ w2 +ℚ q_two *ℚ w3 in
+    let d : q_two *ℚ lhs
+            ≡ (𝟘 -ℚ 𝟙) *ℚ (q_two *ℚ w0) +ℚ 𝟘 *ℚ (q_two *ℚ w1) +ℚ 𝟙 *ℚ (q_two *ℚ w2) +ℚ q_two *ℚ (q_two *ℚ w3) =
+        ring (reify atom) unfold alike in tt in
+    let s : (𝟘 -ℚ 𝟙) *ℚ (q_two *ℚ w0) +ℚ 𝟘 *ℚ (q_two *ℚ w1) +ℚ 𝟙 *ℚ (q_two *ℚ w2) +ℚ q_two *ℚ (q_two *ℚ w3)
+            ≡ q_two *ℚ t =
+        (λ i. (𝟘 -ℚ 𝟙) *ℚ cubic_outer_2q (𝟙 +ℚ t) i
+              +ℚ 𝟘 *ℚ cubic_inner_2q t i
+              +ℚ 𝟙 *ℚ cubic_inner_2q (𝟙 -ℚ t) i
+              +ℚ q_two *ℚ cubic_outer_2q (q_two -ℚ t) i)
+        ∙ (ring (reify atom) unfold alike in tt) in
+    cancel_q_two lhs t (d ∙ s)
+
+pub rgb_pixel_idx_lt :
+    (iy ix sw sh c : ℕ)
+    → iy < sh → ix < sw → c < 3
+    → (iy * sw + ix) * 3 + c < sh * sw * 3
+rgb_pixel_idx_lt iy ix sw sh c hy hx hc =
+    let h2d : iy * sw + ix < sh * sw = idx2d_lt ix iy sw sh hx hy in
+    omega h2d
+
+pub vert_axpy_step_canon_near :
+    (res acc hrow wy : Float) (s_acc s_h s_w : ℝ)
+    → canonicalize res ≡ fir_mac_fma64 acc hrow wy
+    → IsFinite acc → IsFinite hrow → IsFinite wy
+    → (real acc ≤± s_acc) × (real hrow ≤± s_h) × (real wy ≤± s_w)
+    → In tiny huge (s_acc +ℝ s_h *ℝ s_w)
+    → Near (s_acc +ℝ s_h *ℝ s_w) (ulp binary64 *ℝ (s_acc +ℝ s_h *ℝ s_w))
+        res (real acc +ℝ real hrow *ℝ real wy)
+vert_axpy_step_canon_near res acc hrow wy s_acc s_h s_w eq fa fh fw bounds range =
+    Near-of-canon eq (fir_mac_fma64_near acc hrow wy s_acc s_h s_w fa fh fw bounds range)
+
+-- ============================================================================
+-- 3. SPH Poly6 & Spiky rational identities and Regime C binary64 error bounds
+-- ============================================================================
+
+pub poly6_x_recip_q :
+    (h2 inv_h2 d : ℚ) → h2 *ℚ inv_h2 ≡ 𝟙
+    → (𝟙 -ℚ (d *ℚ d) *ℚ inv_h2) ≡ (h2 -ℚ d *ℚ d) *ℚ inv_h2
+poly6_x_recip_q h2 inv_h2 d hinv =
+    let step1 : (h2 -ℚ d *ℚ d) *ℚ inv_h2 ≡ h2 *ℚ inv_h2 -ℚ (d *ℚ d) *ℚ inv_h2 =
+        ring (reify atom) unfold alike in tt in
+    let step2 : h2 *ℚ inv_h2 -ℚ (d *ℚ d) *ℚ inv_h2 ≡ 𝟙 -ℚ (d *ℚ d) *ℚ inv_h2 =
+        ap (λ u. u -ℚ (d *ℚ d) *ℚ inv_h2) hinv in
+    sym (step1 ∙ step2)
+
+pub poly6_w_cleared_q :
+    (coeff h2 inv_h2 d : ℚ) → h2 *ℚ inv_h2 ≡ 𝟙
+    → ((h2 *ℚ h2) *ℚ h2) *ℚ poly6_w_opt_q coeff d inv_h2
+      ≡ ((coeff *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)
+poly6_w_cleared_q coeff h2 inv_h2 d hinv =
+    let hx = poly6_x_recip_q h2 inv_h2 d hinv in
+    let s1 : ((h2 *ℚ h2) *ℚ h2) *ℚ poly6_w_opt_q coeff d inv_h2
+           ≡ ((h2 *ℚ h2) *ℚ h2) *ℚ (((coeff *ℚ ((h2 -ℚ d *ℚ d) *ℚ inv_h2)) *ℚ ((h2 -ℚ d *ℚ d) *ℚ inv_h2)) *ℚ ((h2 -ℚ d *ℚ d) *ℚ inv_h2)) =
+        ap (λ x. ((h2 *ℚ h2) *ℚ h2) *ℚ (((coeff *ℚ x) *ℚ x) *ℚ x)) hx in
+    let s2 : ((h2 *ℚ h2) *ℚ h2) *ℚ (((coeff *ℚ ((h2 -ℚ d *ℚ d) *ℚ inv_h2)) *ℚ ((h2 -ℚ d *ℚ d) *ℚ inv_h2)) *ℚ ((h2 -ℚ d *ℚ d) *ℚ inv_h2))
+           ≡ (((h2 *ℚ inv_h2) *ℚ (h2 *ℚ inv_h2)) *ℚ (h2 *ℚ inv_h2))
+             *ℚ (((coeff *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) =
+        ring (reify atom) unfold alike in tt in
+    let s3 : (((h2 *ℚ inv_h2) *ℚ (h2 *ℚ inv_h2)) *ℚ (h2 *ℚ inv_h2))
+             *ℚ (((coeff *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d))
+           ≡ ((𝟙 *ℚ 𝟙) *ℚ 𝟙)
+             *ℚ (((coeff *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) =
+        ap (λ u. ((u *ℚ u) *ℚ u) *ℚ (((coeff *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d))) hinv in
+    let s4 : ((𝟙 *ℚ 𝟙) *ℚ 𝟙)
+             *ℚ (((coeff *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d))
+           ≡ ((coeff *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d) =
+        ring (reify atom) unfold alike in tt in
+    s1 ∙ s2 ∙ s3 ∙ s4
+
+pub poly6_d1_cleared_q :
+    (coeff h2 inv_h2 d : ℚ) → h2 *ℚ inv_h2 ≡ 𝟙
+    → (h2 *ℚ h2) *ℚ poly6_d1_opt_q coeff d inv_h2
+      ≡ ((coeff *ℚ d) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)
+poly6_d1_cleared_q coeff h2 inv_h2 d hinv =
+    let hx = poly6_x_recip_q h2 inv_h2 d hinv in
+    let s1 : (h2 *ℚ h2) *ℚ poly6_d1_opt_q coeff d inv_h2
+           ≡ (h2 *ℚ h2) *ℚ (((coeff *ℚ d) *ℚ ((h2 -ℚ d *ℚ d) *ℚ inv_h2)) *ℚ ((h2 -ℚ d *ℚ d) *ℚ inv_h2)) =
+        ap (λ x. (h2 *ℚ h2) *ℚ (((coeff *ℚ d) *ℚ x) *ℚ x)) hx in
+    let s2 : (h2 *ℚ h2) *ℚ (((coeff *ℚ d) *ℚ ((h2 -ℚ d *ℚ d) *ℚ inv_h2)) *ℚ ((h2 -ℚ d *ℚ d) *ℚ inv_h2))
+           ≡ ((h2 *ℚ inv_h2) *ℚ (h2 *ℚ inv_h2))
+             *ℚ (((coeff *ℚ d) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) =
+        ring (reify atom) unfold alike in tt in
+    let s3 : ((h2 *ℚ inv_h2) *ℚ (h2 *ℚ inv_h2))
+             *ℚ (((coeff *ℚ d) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d))
+           ≡ (𝟙 *ℚ 𝟙) *ℚ (((coeff *ℚ d) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d)) =
+        ap (λ u. (u *ℚ u) *ℚ (((coeff *ℚ d) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d))) hinv in
+    let s4 : (𝟙 *ℚ 𝟙) *ℚ (((coeff *ℚ d) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d))
+           ≡ ((coeff *ℚ d) *ℚ (h2 -ℚ d *ℚ d)) *ℚ (h2 -ℚ d *ℚ d) =
+        ring (reify atom) unfold alike in tt in
+    s1 ∙ s2 ∙ s3 ∙ s4
+
+pub poly6_d2_cleared_q :
+    (coeff h2 inv_h2 d : ℚ) → h2 *ℚ inv_h2 ≡ 𝟙
+    → (h2 *ℚ h2) *ℚ poly6_d2_opt_q coeff d inv_h2
+      ≡ (coeff *ℚ (h2 -ℚ d *ℚ d)) *ℚ (q_five *ℚ (d *ℚ d) -ℚ h2)
+poly6_d2_cleared_q coeff h2 inv_h2 d hinv =
+    let s1 : (h2 *ℚ h2) *ℚ poly6_d2_opt_q coeff d inv_h2
+           ≡ (coeff *ℚ (h2 -ℚ (d *ℚ d) *ℚ (h2 *ℚ inv_h2)))
+             *ℚ (q_five *ℚ ((d *ℚ d) *ℚ (h2 *ℚ inv_h2)) -ℚ h2) =
+        ring (reify atom) unfold alike in tt in
+    let s2 : (coeff *ℚ (h2 -ℚ (d *ℚ d) *ℚ (h2 *ℚ inv_h2)))
+             *ℚ (q_five *ℚ ((d *ℚ d) *ℚ (h2 *ℚ inv_h2)) -ℚ h2)
+           ≡ (coeff *ℚ (h2 -ℚ (d *ℚ d) *ℚ 𝟙))
+             *ℚ (q_five *ℚ ((d *ℚ d) *ℚ 𝟙) -ℚ h2) =
+        ap (λ u. (coeff *ℚ (h2 -ℚ (d *ℚ d) *ℚ u)) *ℚ (q_five *ℚ ((d *ℚ d) *ℚ u) -ℚ h2)) hinv in
+    let s3 : (coeff *ℚ (h2 -ℚ (d *ℚ d) *ℚ 𝟙)) *ℚ (q_five *ℚ ((d *ℚ d) *ℚ 𝟙) -ℚ h2)
+           ≡ (coeff *ℚ (h2 -ℚ d *ℚ d)) *ℚ (q_five *ℚ (d *ℚ d) -ℚ h2) =
+        ring (reify atom) unfold alike in tt in
+    s1 ∙ s2 ∙ s3
+
+pub spiky_x_recip_q :
+    (h inv_h d : ℚ) → h *ℚ inv_h ≡ 𝟙
+    → (𝟙 -ℚ d *ℚ inv_h) ≡ (h -ℚ d) *ℚ inv_h
+spiky_x_recip_q h inv_h d hinv =
+    let s1 : (h -ℚ d) *ℚ inv_h ≡ h *ℚ inv_h -ℚ d *ℚ inv_h = ring (reify atom) unfold alike in tt in
+    let s2 : h *ℚ inv_h -ℚ d *ℚ inv_h ≡ 𝟙 -ℚ d *ℚ inv_h = ap (λ u. u -ℚ d *ℚ inv_h) hinv in
+    sym (s1 ∙ s2)
+
+pub spiky_w_cleared_q :
+    (coeff h inv_h d : ℚ) → h *ℚ inv_h ≡ 𝟙
+    → ((h *ℚ h) *ℚ h) *ℚ spiky_w_opt_q coeff d inv_h
+      ≡ ((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) *ℚ (h -ℚ d)
+spiky_w_cleared_q coeff h inv_h d hinv =
+    let hx = spiky_x_recip_q h inv_h d hinv in
+    let s1 : ((h *ℚ h) *ℚ h) *ℚ spiky_w_opt_q coeff d inv_h
+           ≡ ((h *ℚ h) *ℚ h) *ℚ (((coeff *ℚ ((h -ℚ d) *ℚ inv_h)) *ℚ ((h -ℚ d) *ℚ inv_h)) *ℚ ((h -ℚ d) *ℚ inv_h)) =
+        ap (λ x. ((h *ℚ h) *ℚ h) *ℚ (((coeff *ℚ x) *ℚ x) *ℚ x)) hx in
+    let s2 : ((h *ℚ h) *ℚ h) *ℚ (((coeff *ℚ ((h -ℚ d) *ℚ inv_h)) *ℚ ((h -ℚ d) *ℚ inv_h)) *ℚ ((h -ℚ d) *ℚ inv_h))
+           ≡ (((h *ℚ inv_h) *ℚ (h *ℚ inv_h)) *ℚ (h *ℚ inv_h))
+             *ℚ (((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) =
+        ring (reify atom) unfold alike in tt in
+    let s3 : (((h *ℚ inv_h) *ℚ (h *ℚ inv_h)) *ℚ (h *ℚ inv_h))
+             *ℚ (((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) *ℚ (h -ℚ d))
+           ≡ ((𝟙 *ℚ 𝟙) *ℚ 𝟙) *ℚ (((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) =
+        ap (λ u. ((u *ℚ u) *ℚ u) *ℚ (((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) *ℚ (h -ℚ d))) hinv in
+    let s4 : ((𝟙 *ℚ 𝟙) *ℚ 𝟙) *ℚ (((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) *ℚ (h -ℚ d))
+           ≡ ((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) *ℚ (h -ℚ d) =
+        ring (reify atom) unfold alike in tt in
+    s1 ∙ s2 ∙ s3 ∙ s4
+
+pub spiky_d1_cleared_q :
+    (coeff h inv_h d : ℚ) → h *ℚ inv_h ≡ 𝟙
+    → (h *ℚ h) *ℚ spiky_d1_opt_q coeff d inv_h
+      ≡ (coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d)
+spiky_d1_cleared_q coeff h inv_h d hinv =
+    let hx = spiky_x_recip_q h inv_h d hinv in
+    let s1 : (h *ℚ h) *ℚ spiky_d1_opt_q coeff d inv_h
+           ≡ (h *ℚ h) *ℚ ((coeff *ℚ ((h -ℚ d) *ℚ inv_h)) *ℚ ((h -ℚ d) *ℚ inv_h)) =
+        ap (λ x. (h *ℚ h) *ℚ ((coeff *ℚ x) *ℚ x)) hx in
+    let s2 : (h *ℚ h) *ℚ ((coeff *ℚ ((h -ℚ d) *ℚ inv_h)) *ℚ ((h -ℚ d) *ℚ inv_h))
+           ≡ ((h *ℚ inv_h) *ℚ (h *ℚ inv_h)) *ℚ ((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) =
+        ring (reify atom) unfold alike in tt in
+    let s3 : ((h *ℚ inv_h) *ℚ (h *ℚ inv_h)) *ℚ ((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d))
+           ≡ (𝟙 *ℚ 𝟙) *ℚ ((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d)) =
+        ap (λ u. (u *ℚ u) *ℚ ((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d))) hinv in
+    let s4 : (𝟙 *ℚ 𝟙) *ℚ ((coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d))
+           ≡ (coeff *ℚ (h -ℚ d)) *ℚ (h -ℚ d) =
+        ring (reify atom) unfold alike in tt in
+    s1 ∙ s2 ∙ s3 ∙ s4
+
+pub spiky_d2_cleared_q :
+    (coeff h inv_h d : ℚ) → h *ℚ inv_h ≡ 𝟙
+    → h *ℚ spiky_d2_opt_q coeff d inv_h ≡ coeff *ℚ (h -ℚ d)
+spiky_d2_cleared_q coeff h inv_h d hinv =
+    let s1 : h *ℚ spiky_d2_opt_q coeff d inv_h
+           ≡ coeff *ℚ (h -ℚ d *ℚ (h *ℚ inv_h)) =
+        ring (reify atom) unfold alike in tt in
+    let s2 : coeff *ℚ (h -ℚ d *ℚ (h *ℚ inv_h)) ≡ coeff *ℚ (h -ℚ d *ℚ 𝟙) =
+        ap (λ u. coeff *ℚ (h -ℚ d *ℚ u)) hinv in
+    let s3 : coeff *ℚ (h -ℚ d *ℚ 𝟙) ≡ coeff *ℚ (h -ℚ d) =
+        ring (reify atom) unfold alike in tt in
+    s1 ∙ s2 ∙ s3
+
+pub poly6_w_even_q : (coeff d inv_h2 : ℚ) → poly6_w_opt_q coeff (negℚ d) inv_h2 ≡ poly6_w_opt_q coeff d inv_h2
+poly6_w_even_q coeff d inv_h2 = ring (reify atom) unfold alike in tt
+
+pub poly6_d1_odd_q : (coeff d inv_h2 : ℚ) → poly6_d1_opt_q coeff (negℚ d) inv_h2 ≡ negℚ (poly6_d1_opt_q coeff d inv_h2)
+poly6_d1_odd_q coeff d inv_h2 = ring (reify atom) unfold alike in tt
+
+pub poly6_d2_even_q : (coeff d inv_h2 : ℚ) → poly6_d2_opt_q coeff (negℚ d) inv_h2 ≡ poly6_d2_opt_q coeff d inv_h2
+poly6_d2_even_q coeff d inv_h2 = ring (reify atom) unfold alike in tt
+
+pub poly6_d2_expanded_q :
+    (coeff d inv_h2 : ℚ)
+    → poly6_d2_opt_q coeff d inv_h2
+      ≡ coeff *ℚ (q_six *ℚ ((d *ℚ d) *ℚ inv_h2) -ℚ q_five *ℚ (((d *ℚ d) *ℚ inv_h2) *ℚ ((d *ℚ d) *ℚ inv_h2)) -ℚ 𝟙)
+poly6_d2_expanded_q coeff d inv_h2 = ring (reify atom) unfold alike in tt
+
+pub poly6_origin_w_q : (coeff inv_h2 : ℚ) → poly6_w_opt_q coeff 𝟘 inv_h2 ≡ coeff
+poly6_origin_w_q coeff inv_h2 = ring (reify atom) unfold alike in tt
+
+pub poly6_origin_d1_q : (coeff inv_h2 : ℚ) → poly6_d1_opt_q coeff 𝟘 inv_h2 ≡ 𝟘
+poly6_origin_d1_q coeff inv_h2 = ring (reify atom) unfold alike in tt
+
+pub poly6_origin_d2_q : (coeff inv_h2 : ℚ) → poly6_d2_opt_q coeff 𝟘 inv_h2 ≡ negℚ coeff
+poly6_origin_d2_q coeff inv_h2 = ring (reify atom) unfold alike in tt
+
+pub spiky_origin_w_q : (coeff inv_h : ℚ) → spiky_w_opt_q coeff 𝟘 inv_h ≡ coeff
+spiky_origin_w_q coeff inv_h = ring (reify atom) unfold alike in tt
+
+pub spiky_origin_d1_q : (coeff inv_h : ℚ) → spiky_d1_opt_q coeff 𝟘 inv_h ≡ coeff
+spiky_origin_d1_q coeff inv_h = ring (reify atom) unfold alike in tt
+
+pub spiky_origin_d2_q : (coeff inv_h : ℚ) → spiky_d2_opt_q coeff 𝟘 inv_h ≡ coeff
+spiky_origin_d2_q coeff inv_h = ring (reify atom) unfold alike in tt
+
+pub poly6_boundary_zero_q :
+    (coeff h inv_h2 : ℚ) → (h *ℚ h) *ℚ inv_h2 ≡ 𝟙 → poly6_w_opt_q coeff h inv_h2 ≡ 𝟘
+poly6_boundary_zero_q coeff h inv_h2 hinv =
+    ap (λ u. ((coeff *ℚ (𝟙 -ℚ u)) *ℚ (𝟙 -ℚ u)) *ℚ (𝟙 -ℚ u)) hinv
+    ∙ (ring (reify atom) unfold alike in tt)
+
+pub spiky_boundary_zero_q :
+    (coeff h inv_h : ℚ) → h *ℚ inv_h ≡ 𝟙 → spiky_w_opt_q coeff h inv_h ≡ 𝟘
+spiky_boundary_zero_q coeff h inv_h hinv =
+    ap (λ u. ((coeff *ℚ (𝟙 -ℚ u)) *ℚ (𝟙 -ℚ u)) *ℚ (𝟙 -ℚ u)) hinv
+    ∙ (ring (reify atom) unfold alike in tt)
+
+pub real_one64 : real one64 ≡ 𝟙ℝ
+unfolding ◌//◌ val
+real_one64 =
+    let hv : val one64 ≡ (1 // 1) = grind in
+    ap rat hv
+
+pub real_sph_five64 : real sph_five64 ≡ whole 5
+unfolding ◌//◌ val
+real_sph_five64 =
+    let hv : val sph_five64 ≡ (5 // 1) = grind in
+    ap rat hv
+
+mod _ where
+  unfolding rfollows
+
+  near_one64 : Near 𝟙ℝ 𝟘ℝ one64 𝟙ℝ
+  near_one64 =
+      let f1 : IsFinite one64 = grind in
+      let h = Near-self 𝟙ℝ one64 f1 (linear (of_≡ real_one64) (reify ratom)) in
+      subst (λ v. Near 𝟙ℝ 𝟘ℝ one64 v) real_one64 h
+
+  near_five64 : Near (whole 5) 𝟘ℝ sph_five64 (whole 5)
+  near_five64 =
+      let f5 : IsFinite sph_five64 = grind in
+      let h = Near-self (whole 5) sph_five64 f5 (linear (of_≡ real_sph_five64) (reify ratom)) in
+      subst (λ v. Near (whole 5) 𝟘ℝ sph_five64 v) real_sph_five64 h
+
+  std3_u_near :
+      (d inv_h2 : Float) (h_r inv_s : ℝ)
+      → IsFinite d → (real d ≤± h_r)
+      → Near inv_s (ulp binary64 *ℝ inv_s) inv_h2 inv_s
+      → ((h_r *ℝ h_r) *ℝ inv_s ≡ 𝟙ℝ)
+      → (tiny ≤ℝ h_r *ℝ h_r) × (h_r *ℝ h_r ≤ℝ huge)
+      → Near 𝟙ℝ (rat (25 // 8) *ℝ ulp binary64)
+          (mul binary64 (mul binary64 d d) inv_h2)
+          ((real d *ℝ real d) *ℝ inv_s)
+  std3_u_near d inv_h2 h_r inv_s fd bd hinv hrec range =
+      let ed = given (Near-self h_r d fd bd) in
+      let ed2 = est_mul binary64 ed ed in
+      let eu = est_mul binary64 ed2 (given hinv) in
+      let e0 = of_≡ hrec in
+      let e1 = rmultiple (ulp binary64) e0 in
+      let e2 = rmultiple (ulp binary64 *ℝ ulp binary64) e0 in
+      check eu (linear (bd &ℝ hinv.1 &ℝ e0 &ℝ e1 &ℝ e2 &ℝ range.0 &ℝ range.1) (reify ratom))
+
+  spiky3_u_near :
+      (d inv_h : Float) (h_r inv_s : ℝ)
+      → IsFinite d → (real d ≤± h_r)
+      → Near inv_s (ulp binary64 *ℝ inv_s) inv_h inv_s
+      → (h_r *ℝ inv_s ≡ 𝟙ℝ)
+      → Near 𝟙ℝ (whole 2 *ℝ ulp binary64)
+          (mul binary64 d inv_h)
+          (real d *ℝ inv_s)
+  spiky3_u_near d inv_h h_r inv_s fd bd hinv hrec =
+      let ed = given (Near-self h_r d fd bd) in
+      let eu = est_mul binary64 ed (given hinv) in
+      let e0 = of_≡ hrec in
+      let e1 = rmultiple (ulp binary64) e0 in
+      check eu (linear (bd &ℝ hinv.1 &ℝ e0 &ℝ e1) (reify ratom))
+
+  pub std3_value_core64_near :
+      (d inv_h2 coeff : Float) (h_r inv_s sc : ℝ)
+      → IsFinite d → IsFinite coeff
+      → (real d ≤± h_r) → (real coeff ≤± sc)
+      → Near inv_s (ulp binary64 *ℝ inv_s) inv_h2 inv_s
+      → ((h_r *ℝ h_r) *ℝ inv_s ≡ 𝟙ℝ)
+      → (tiny ≤ℝ h_r *ℝ h_r) × (h_r *ℝ h_r ≤ℝ huge)
+        × (whole 2 *ℝ tiny ≤ℝ sc) × (whole 8 *ℝ sc ≤ℝ huge)
+      → Near (whole 8 *ℝ sc) (whole 104 *ℝ ulp binary64 *ℝ sc)
+          (std3_value_core64 d inv_h2 coeff)
+          (((real coeff *ℝ (𝟙ℝ -ℝ (real d *ℝ real d) *ℝ inv_s))
+            *ℝ (𝟙ℝ -ℝ (real d *ℝ real d) *ℝ inv_s))
+            *ℝ (𝟙ℝ -ℝ (real d *ℝ real d) *ℝ inv_s))
+  std3_value_core64_near d inv_h2 coeff h_r inv_s sc fd fc bd bc hinv hrec range =
+      let hu = std3_u_near d inv_h2 h_r inv_s fd bd hinv hrec (range.0, range.1) in
+      let ex = est_sub binary64 (given near_one64) (given hu) in
+      let ec = given (Near-self sc coeff fc bc) in
+      let est = est_mul binary64 (est_mul binary64 (est_mul binary64 ec ex) ex) ex in
+      check est (linear (bc &ℝ hu.1 &ℝ range.2 &ℝ range.3) (reify ratom))
+
+  pub std3_d1_core64_near :
+      (d inv_h2 coeff : Float) (h_r inv_s sc : ℝ)
+      → IsFinite d → IsFinite coeff
+      → (real d ≤± h_r) → (real coeff ≤± sc)
+      → Near inv_s (ulp binary64 *ℝ inv_s) inv_h2 inv_s
+      → ((h_r *ℝ h_r) *ℝ inv_s ≡ 𝟙ℝ)
+      → (tiny ≤ℝ h_r *ℝ h_r) × (h_r *ℝ h_r ≤ℝ huge)
+        × (whole 2 *ℝ tiny ≤ℝ sc *ℝ h_r) × (whole 4 *ℝ (sc *ℝ h_r) ≤ℝ huge)
+      → Near (whole 4 *ℝ (sc *ℝ h_r)) (whole 48 *ℝ ulp binary64 *ℝ (sc *ℝ h_r))
+          (std3_d1_core64 d inv_h2 coeff)
+          (((real coeff *ℝ real d) *ℝ (𝟙ℝ -ℝ (real d *ℝ real d) *ℝ inv_s))
+            *ℝ (𝟙ℝ -ℝ (real d *ℝ real d) *ℝ inv_s))
+  std3_d1_core64_near d inv_h2 coeff h_r inv_s sc fd fc bd bc hinv hrec range =
+      let hu = std3_u_near d inv_h2 h_r inv_s fd bd hinv hrec (range.0, range.1) in
+      let ed = given (Near-self h_r d fd bd) in
+      let ex = est_sub binary64 (given near_one64) (given hu) in
+      let ec = given (Near-self sc coeff fc bc) in
+      let est = est_mul binary64 (est_mul binary64 (est_mul binary64 ec ed) ex) ex in
+      check est (linear (bd &ℝ bc &ℝ hu.1 &ℝ range.2 &ℝ range.3) (reify ratom))
+
+  pub std3_d2_core64_near :
+      (d inv_h2 coeff : Float) (h_r inv_s sc : ℝ)
+      → IsFinite d → IsFinite coeff
+      → (real d ≤± h_r) → (real coeff ≤± sc)
+      → Near inv_s (ulp binary64 *ℝ inv_s) inv_h2 inv_s
+      → ((h_r *ℝ h_r) *ℝ inv_s ≡ 𝟙ℝ)
+      → (tiny ≤ℝ h_r *ℝ h_r) × (h_r *ℝ h_r ≤ℝ huge)
+        × (whole 2 *ℝ tiny ≤ℝ sc) × (whole 12 *ℝ sc ≤ℝ huge)
+      → Near (whole 12 *ℝ sc) (whole 120 *ℝ ulp binary64 *ℝ sc)
+          (std3_d2_core64 d inv_h2 coeff)
+          ((real coeff *ℝ (𝟙ℝ -ℝ (real d *ℝ real d) *ℝ inv_s))
+            *ℝ (whole 5 *ℝ ((real d *ℝ real d) *ℝ inv_s) -ℝ 𝟙ℝ))
+  std3_d2_core64_near d inv_h2 coeff h_r inv_s sc fd fc bd bc hinv hrec range =
+      let hu = std3_u_near d inv_h2 h_r inv_s fd bd hinv hrec (range.0, range.1) in
+      let e1mx = est_sub binary64 (given near_one64) (given hu) in
+      let e5xm1 = est_sub binary64 (est_mul binary64 (given near_five64) (given hu)) (given near_one64) in
+      let ec = given (Near-self sc coeff fc bc) in
+      let est = est_mul binary64 (est_mul binary64 ec e1mx) e5xm1 in
+      check est (linear (bc &ℝ hu.1 &ℝ range.2 &ℝ range.3) (reify ratom))
+
+  pub spiky3_value_core64_near :
+      (d inv_h coeff : Float) (h_r inv_s sc : ℝ)
+      → IsFinite d → IsFinite coeff
+      → (real d ≤± h_r) → (real coeff ≤± sc)
+      → Near inv_s (ulp binary64 *ℝ inv_s) inv_h inv_s
+      → (h_r *ℝ inv_s ≡ 𝟙ℝ)
+      → (whole 2 *ℝ tiny ≤ℝ sc) × (whole 8 *ℝ sc ≤ℝ huge)
+      → Near (whole 8 *ℝ sc) (whole 80 *ℝ ulp binary64 *ℝ sc)
+          (spiky3_value_core64 d inv_h coeff)
+          (((real coeff *ℝ (𝟙ℝ -ℝ real d *ℝ inv_s))
+            *ℝ (𝟙ℝ -ℝ real d *ℝ inv_s))
+            *ℝ (𝟙ℝ -ℝ real d *ℝ inv_s))
+  spiky3_value_core64_near d inv_h coeff h_r inv_s sc fd fc bd bc hinv hrec range =
+      let hu = spiky3_u_near d inv_h h_r inv_s fd bd hinv hrec in
+      let ex = est_sub binary64 (given near_one64) (given hu) in
+      let ec = given (Near-self sc coeff fc bc) in
+      let est = est_mul binary64 (est_mul binary64 (est_mul binary64 ec ex) ex) ex in
+      check est (linear (bc &ℝ hu.1 &ℝ range.0 &ℝ range.1) (reify ratom))
+
+  pub spiky3_d1_core64_near :
+      (d inv_h coeff : Float) (h_r inv_s sc : ℝ)
+      → IsFinite d → IsFinite coeff
+      → (real d ≤± h_r) → (real coeff ≤± sc)
+      → Near inv_s (ulp binary64 *ℝ inv_s) inv_h inv_s
+      → (h_r *ℝ inv_s ≡ 𝟙ℝ)
+      → (whole 2 *ℝ tiny ≤ℝ sc) × (whole 4 *ℝ sc ≤ℝ huge)
+      → Near (whole 4 *ℝ sc) (whole 28 *ℝ ulp binary64 *ℝ sc)
+          (spiky3_d1_core64 d inv_h coeff)
+          ((real coeff *ℝ (𝟙ℝ -ℝ real d *ℝ inv_s)) *ℝ (𝟙ℝ -ℝ real d *ℝ inv_s))
+  spiky3_d1_core64_near d inv_h coeff h_r inv_s sc fd fc bd bc hinv hrec range =
+      let hu = spiky3_u_near d inv_h h_r inv_s fd bd hinv hrec in
+      let ex = est_sub binary64 (given near_one64) (given hu) in
+      let ec = given (Near-self sc coeff fc bc) in
+      let est = est_mul binary64 (est_mul binary64 ec ex) ex in
+      check est (linear (bc &ℝ hu.1 &ℝ range.0 &ℝ range.1) (reify ratom))
+
+  pub spiky3_d2_core64_near :
+      (d inv_h coeff : Float) (h_r inv_s sc : ℝ)
+      → IsFinite d → IsFinite coeff
+      → (real d ≤± h_r) → (real coeff ≤± sc)
+      → Near inv_s (ulp binary64 *ℝ inv_s) inv_h inv_s
+      → (h_r *ℝ inv_s ≡ 𝟙ℝ)
+      → (whole 2 *ℝ tiny ≤ℝ sc) × (whole 2 *ℝ sc ≤ℝ huge)
+      → Near (whole 2 *ℝ sc) (whole 8 *ℝ ulp binary64 *ℝ sc)
+          (spiky3_d2_core64 d inv_h coeff)
+          (real coeff *ℝ (𝟙ℝ -ℝ real d *ℝ inv_s))
+  spiky3_d2_core64_near d inv_h coeff h_r inv_s sc fd fc bd bc hinv hrec range =
+      let hu = spiky3_u_near d inv_h h_r inv_s fd bd hinv hrec in
+      let ex = est_sub binary64 (given near_one64) (given hu) in
+      let ec = given (Near-self sc coeff fc bc) in
+      let est = est_mul binary64 ec ex in
+      check est (linear (bc &ℝ hu.1 &ℝ range.0 &ℝ range.1) (reify ratom))
+
+-- ============================================================================
+-- 4. Format-generic IEEE-754 `add_comm` & 0-ULP RGB -> Hue factoring theorem
+-- ============================================================================
+
+sum_comm : (f : Format) (s : Bool) (a : ℕ) (t : Bool) (b c : ℕ) → sum f s a t b c ≡ sum f t b s a c
+sum_comm f false a false b c = ap (λ k. round f false k c) omega
+sum_comm f true a true b c = ap (λ k. round f true k c) omega
+sum_comm f false a true b c =
+    let tri : (a < b) ⊎ (b < a) ⊎ (a ≡ b) = omega in
+    elim tri [
+      | inl ab ↦ grind_qf only ab
+      | inr rest ↦ elim rest [
+          | inl ba ↦ grind_qf only ba
+          | inr eq_ab ↦ grind_qf only eq_ab
+        ]
+    ]
+sum_comm f true a false b c =
+    let tri : (a < b) ⊎ (b < a) ⊎ (a ≡ b) = omega in
+    elim tri [
+      | inl ab ↦ grind_qf only ab
+      | inr rest ↦ elim rest [
+          | inl ba ↦ grind_qf only ba
+          | inr eq_ab ↦ grind_qf only eq_ab
+        ]
+    ]
+
+-- Exact IEEE-754 commutativity of `add` for ALL floats (finite, subnormal, +-0, +-inf, NaN).
+pub add_comm : (f : Format) (x y : Float) → add f x y ≡ add f y x
+add_comm _ (nan _ _ _) (nan _ _ _) = refl
+add_comm _ (nan _ _ _) (inf _) = refl
+add_comm _ (nan _ _ _) (fin _ _ _) = refl
+add_comm _ (inf _) (nan _ _ _) = refl
+add_comm _ (inf false) (inf false) = refl
+add_comm _ (inf false) (inf true) = refl
+add_comm _ (inf true) (inf false) = refl
+add_comm _ (inf true) (inf true) = refl
+add_comm _ (inf _) (fin _ _ _) = refl
+add_comm _ (fin _ _ _) (nan _ _ _) = refl
+add_comm _ (fin _ _ _) (inf _) = refl
+add_comm f (fin s m e) (fin t n d) =
+    sum_comm f s (m * up e * down d) t (n * up d * down e) (down e * down d)
+    ∙ ap (sum f t (n * up d * down e) s (m * up e * down d)) (mul_comm (down e) (down d))
+
+pub fits_signed_zero : (f : Format) (s : Bool) → T (fits f (fin s 0 (pos 0)))
+unfolding fits
+fits_signed_zero binary32 false = tt
+fits_signed_zero binary32 true = tt
+fits_signed_zero binary64 false = tt
+fits_signed_zero binary64 true = tt
+
+pub round_zero : (f : Format) (s : Bool) (c : ℕ) → 0 < c → round f s 0 c ≡ fin s 0 (pos 0)
+round_zero f s c c_pos =
+    round_snaps f s 0 (pos 0) 0 c (fits_signed_zero f s) c_pos (omega, omega)
+
+wrap_zeros_eq : (f : Format) → wrap_hue_spec f (fin false 0 (pos 0)) ≡ wrap_hue_spec f (fin true 0 (pos 0))
+wrap_zeros_eq binary32 = refl
+wrap_zeros_eq binary64 = refl
+
+mul_zero_signed :
+    (f : Format) (s : Bool) (e : ℤ) (sm : ℕ) (se : ℤ)
+    → mul f (fin s 0 e) (fin false sm se) ≡ fin s 0 (pos 0)
+mul_zero_signed f false e sm se =
+    ap (λ n. round f false n (down e * down se)) omega
+    ∙ round_zero f false (down e * down se) (mul-pos (down_pos e) (down_pos se))
+mul_zero_signed f true e sm se =
+    ap (λ n. round f true n (down e * down se)) omega
+    ∙ round_zero f true (down e * down se) (mul-pos (down_pos e) (down_pos se))
+
+pub wrap_mul_add_zero :
+    (f : Format) (sm : ℕ) (se : ℤ) (q : Float)
+    → T (fits f q)
+    → wrap_hue_spec f (mul f (add f q zero_f) (fin false sm se))
+      ≡ wrap_hue_spec f (mul f q (fin false sm se))
+wrap_mul_add_zero _ _ _ (nan _ _ _) _ = refl
+wrap_mul_add_zero _ _ _ (inf _) _ = refl
+wrap_mul_add_zero f sm se (fin false m e) held =
+    let h_add : add f (fin false m e) zero_f ≡ fin false m e =
+        ap (λ x. round f false x (down e * 1)) omega
+        ∙ ap (round f false (m * up e)) omega
+        ∙ round_snaps f false m e (m * up e) (down e) held (down_pos e) (omega, omega) in
+    ap (λ x. wrap_hue_spec f (mul f x (fin false sm se))) h_add
+wrap_mul_add_zero f sm se (fin true (suc m) e) held =
+    let pos_num : 0 < suc m * up e * 1 = omega only (mul-pos {m = suc m} {n = up e} omega (up_pos e)) in
+    let h_lt1 : ltb (suc m * up e * 1) 0 ≡ false = grind_qf in
+    let h_lt2 : ltb 0 (suc m * up e * 1) ≡ true = grind_qf only pos_num in
+    let h_sum : sum f true (suc m * up e * 1) false (0 * 1 * down e) (down e * 1)
+                ≡ round f true (suc m * up e) (down e) =
+        let w : 0 * 1 * down e ≡ 0 = omega in
+        let u : suc m * up e * 1 ≡ suc m * up e = omega in
+        let d : down e * 1 ≡ down e = omega in
+        let reduce : sum f true (suc m * up e * 1) false 0 (down e * 1)
+                     ≡ round f true (suc m * up e * 1) (down e * 1) =
+              grind_qf only (h_lt1, h_lt2) in
+        ap (λ y. sum f true (suc m * up e * 1) false y (down e * 1)) w
+        ∙ reduce ∙ ap (λ x. round f true x (down e * 1)) u ∙ ap (round f true (suc m * up e)) d in
+    let h_add : add f (fin true (suc m) e) zero_f ≡ fin true (suc m) e =
+        h_sum ∙ round_snaps f true (suc m) e (suc m * up e) (down e) held (down_pos e) (omega, omega) in
+    ap (λ x. wrap_hue_spec f (mul f x (fin false sm se))) h_add
+wrap_mul_add_zero f sm se (fin true zero e) _ =
+    let h_add : add f (fin true zero e) zero_f ≡ fin false 0 (pos 0) =
+        let z : 0 * up e * 1 ≡ 0 = omega in
+        let w : 0 * 1 * down e ≡ 0 = omega in
+        ap (λ x. sum f true x false (0 * 1 * down e) (down e * 1)) z
+        ∙ ap (λ y. sum f true 0 false y (down e * 1)) w
+        ∙ round_zero f false (down e * 1) (omega only (down_pos e)) in
+    ap (λ x. wrap_hue_spec f (mul f x (fin false sm se))) h_add
+    ∙ ap (wrap_hue_spec f) (mul_zero_signed f false (pos 0) sm se)
+    ∙ wrap_zeros_eq f
+    ∙ sym (ap (wrap_hue_spec f) (mul_zero_signed f true e sm se))
+
+hue_branch_equiv :
+    (f : Format) (sm : ℕ) (se : ℤ) (r g b ds : Float) (nz is_r is_g : Bool)
+    → let num = cond is_r (sub f g b) (cond is_g (sub f b r) (sub f r g)) in
+      let off = cond is_r zero_f (cond is_g two_f four_f) in
+      let h_base =
+        cond is_r (div f (sub f g b) ds)
+          (cond is_g (add f two_f (div f (sub f b r) ds))
+            (add f four_f (div f (sub f r g) ds))) in
+      wrap_hue_spec f (cond nz (mul f (add f (div f num ds) off) (fin false sm se)) zero_f)
+      ≡ wrap_hue_spec f (cond nz (mul f h_base (fin false sm se)) zero_f)
+hue_branch_equiv _ _ _ _ _ _ _ false _ _ = refl
+hue_branch_equiv f sm se r g b ds true true _ =
+    wrap_mul_add_zero f sm se (div f (sub f g b) ds) (div-fits f (sub f g b) ds)
+hue_branch_equiv f sm se r g b ds true false true =
+    ap (λ x. wrap_hue_spec f (mul f x (fin false sm se))) (add_comm f (div f (sub f b r) ds) two_f)
+hue_branch_equiv f sm se r g b ds true false false =
+    ap (λ x. wrap_hue_spec f (mul f x (fin false sm se))) (add_comm f (div f (sub f r g) ds) four_f)
+
+pub rgb_to_hue_factored_eq_base :
+    (f : Format) (sm : ℕ) (se : ℤ) (r g b : Float)
+    → rgb_to_hue_factored_spec f (fin false sm se) r g b
+      ≡ rgb_to_hue_base_spec f (fin false sm se) r g b
+rgb_to_hue_factored_eq_base f sm se r g b =
+    let cmax = cmax3_spec r g b in
+    let cmin = cmin3_spec r g b in
+    let delta = sub f cmax cmin in
+    let nz = lt zero_f delta in
+    let ds = cond nz delta one_f in
+    hue_branch_equiv f sm se r g b ds nz (eq cmax r) (eq cmax g)

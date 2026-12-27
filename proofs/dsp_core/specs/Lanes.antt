@@ -11,8 +11,23 @@ from std.List use List
 abbrev pub zero32 : Float
 zero32 = of_bits binary32 0
 
+abbrev pub one32 : Float
+one32 = of_bits binary32 1065353216
+
+abbrev pub neg_one32 : Float
+neg_one32 = of_bits binary32 3212836864
+
+abbrev pub half32 : Float
+half32 = of_bits binary32 1056964608
+
 abbrev pub zero64 : Float
 zero64 = of_bits binary64 0
+
+abbrev pub one64 : Float
+one64 = of_bits binary64 4607182418800017408
+
+abbrev pub two64 : Float
+two64 = of_bits binary64 4611686018427387904
 
 abbrev pub U32_MOD : ℕ
 U32_MOD = 2 ^ 32

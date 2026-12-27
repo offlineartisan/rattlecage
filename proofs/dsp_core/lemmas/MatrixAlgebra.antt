@@ -1,0 +1,233 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom exact algebraic proofs over ℚ for 4x4 block-Laplace adjugates & determinants
+-- and 3x3 symmetric adjugate/Cramer/quadric stationarity.
+-- Promoted from permissive GPU-stream proofs (`ultraviolet` MIT/Apache-2.0/Zlib,
+-- `geometry-central` MIT).
+
+from Rattle.dsp_core.specs.Dot use dot3_q
+from Rattle.dsp_core.specs.MatrixAlgebra use
+    adj_cof00_q, adj_cof01_q, adj_cof02_q, adj_cof03_q,
+    adj_cof10_q, adj_cof11_q, adj_cof12_q, adj_cof13_q,
+    adj_cof20_q, adj_cof21_q, adj_cof22_q, adj_cof23_q,
+    adj_cof30_q, adj_cof31_q, adj_cof32_q, adj_cof33_q,
+    adj_split00_q, adj_split01_q, adj_split02_q, adj_split03_q,
+    adj_split10_q, adj_split11_q, adj_split12_q, adj_split13_q,
+    adj_split20_q, adj_split21_q, adj_split22_q, adj_split23_q,
+    adj_split30_q, adj_split31_q, adj_split32_q, adj_split33_q,
+    cramer_num0_q, cramer_num1_q, cramer_num2_q,
+    det3_sym_q, det_laplace_2x2_q, det_mat4_q, det_split_q,
+    quadric_cost_full_q, quadric_cost_sym_q,
+    sym3_cof00_q, sym3_cof01_q, sym3_cof02_q, sym3_cof11_q, sym3_cof12_q, sym3_cof22_q
+from RattleFloats.Solve.Rat use alike, atom, ring
+from reals.Rational.Rat use neg as negℚ, ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Path use ◌≡◌
+
+-- ============================================================================
+-- 1. 4x4 split-half 2x2 block Laplace adjugate ≡ 18-cofactor adjugate over ℚ
+-- ============================================================================
+
+pub adj_split_eq_cof00_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split00_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof00_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof00_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof01_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split01_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof01_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof01_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof02_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split02_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof02_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof02_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof03_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split03_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof03_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof03_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof10_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split10_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof10_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof10_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof11_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split11_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof11_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof11_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof12_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split12_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof12_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof12_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof13_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split13_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof13_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof13_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof20_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split20_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof20_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof20_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof21_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split21_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof21_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof21_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof22_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split22_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof22_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof22_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof23_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split23_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof23_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof23_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof30_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split30_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof30_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof30_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof31_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split31_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof31_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof31_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof32_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split32_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof32_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof32_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub adj_split_eq_cof33_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → adj_split33_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ adj_cof33_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+adj_split_eq_cof33_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+-- 4x4 Determinant equivalence: row-0 dot product ≡ 2x2 block Laplace ≡ cofactor det.
+pub det_split_eq_det_mat4_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → det_split_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ det_mat4_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+det_split_eq_det_mat4_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub det_laplace_eq_det_mat4_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → det_laplace_2x2_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ det_mat4_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+det_laplace_eq_det_mat4_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+-- Fundamental 4x4 adjugate identity: M * adj_split(M) ≡ det_mat4(M) * I (all 16 entries).
+pub mat4_mul_adj_00_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m00 *ℚ adj_split00_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m10 *ℚ adj_split01_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m20 *ℚ adj_split02_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m30 *ℚ adj_split03_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ det_mat4_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+mat4_mul_adj_00_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_01_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m01 *ℚ adj_split00_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m11 *ℚ adj_split01_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m21 *ℚ adj_split02_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m31 *ℚ adj_split03_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_01_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_02_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m02 *ℚ adj_split00_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m12 *ℚ adj_split01_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m22 *ℚ adj_split02_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m32 *ℚ adj_split03_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_02_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_03_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m03 *ℚ adj_split00_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m13 *ℚ adj_split01_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m23 *ℚ adj_split02_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m33 *ℚ adj_split03_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_03_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_10_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m00 *ℚ adj_split10_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m10 *ℚ adj_split11_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m20 *ℚ adj_split12_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m30 *ℚ adj_split13_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_10_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_11_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m01 *ℚ adj_split10_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m11 *ℚ adj_split11_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m21 *ℚ adj_split12_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m31 *ℚ adj_split13_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ det_mat4_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+mat4_mul_adj_11_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_12_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m02 *ℚ adj_split10_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m12 *ℚ adj_split11_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m22 *ℚ adj_split12_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m32 *ℚ adj_split13_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_12_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_13_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m03 *ℚ adj_split10_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m13 *ℚ adj_split11_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m23 *ℚ adj_split12_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m33 *ℚ adj_split13_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_13_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_20_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m00 *ℚ adj_split20_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m10 *ℚ adj_split21_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m20 *ℚ adj_split22_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m30 *ℚ adj_split23_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_20_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_21_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m01 *ℚ adj_split20_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m11 *ℚ adj_split21_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m21 *ℚ adj_split22_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m31 *ℚ adj_split23_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_21_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_22_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m02 *ℚ adj_split20_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m12 *ℚ adj_split21_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m22 *ℚ adj_split22_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m32 *ℚ adj_split23_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ det_mat4_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+mat4_mul_adj_22_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_23_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m03 *ℚ adj_split20_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m13 *ℚ adj_split21_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m23 *ℚ adj_split22_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m33 *ℚ adj_split23_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_23_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_30_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m00 *ℚ adj_split30_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m10 *ℚ adj_split31_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m20 *ℚ adj_split32_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m30 *ℚ adj_split33_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_30_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_31_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m01 *ℚ adj_split30_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m11 *ℚ adj_split31_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m21 *ℚ adj_split32_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m31 *ℚ adj_split33_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_31_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_32_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m02 *ℚ adj_split30_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m12 *ℚ adj_split31_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m22 *ℚ adj_split32_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m32 *ℚ adj_split33_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ 𝟘
+mat4_mul_adj_32_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+pub mat4_mul_adj_33_q : (m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 : ℚ) → m03 *ℚ adj_split30_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m13 *ℚ adj_split31_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m23 *ℚ adj_split32_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 +ℚ m33 *ℚ adj_split33_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33 ≡ det_mat4_q m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23 m30 m31 m32 m33
+mat4_mul_adj_33_q _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = ring (reify atom) unfold alike in tt
+
+-- ============================================================================
+-- 2. Symmetric 3x3 adjugate, Cramer solution, and Garland-Heckbert stationarity
+-- ============================================================================
+
+pub sym_quad_cost_eq_full_q :
+    (a00 a01 a02 a11 a12 a22 bx by bz c vx vy vz : ℚ)
+    → quadric_cost_sym_q a00 a01 a02 a11 a12 a22 bx by bz c vx vy vz
+      ≡ quadric_cost_full_q a00 a01 a02 a11 a12 a22 bx by bz c vx vy vz
+sym_quad_cost_eq_full_q a00 a01 a02 a11 a12 a22 bx by bz c vx vy vz =
+    ring (reify atom) unfold alike in tt
+
+pub adj_mul_sym3_00_q :
+    (a00 a01 a02 a11 a12 a22 : ℚ)
+    → dot3_q a00 a01 a02 (sym3_cof00_q a11 a12 a22) (sym3_cof01_q a01 a02 a12 a22) (sym3_cof02_q a01 a02 a11 a12)
+      ≡ det3_sym_q a00 a01 a02 a11 a12 a22
+adj_mul_sym3_00_q a00 a01 a02 a11 a12 a22 = ring (reify atom) unfold alike in tt
+
+pub adj_mul_sym3_01_q :
+    (a00 a01 a02 a11 a12 a22 : ℚ)
+    → dot3_q a00 a01 a02 (sym3_cof01_q a01 a02 a12 a22) (sym3_cof11_q a00 a02 a22) (sym3_cof12_q a00 a01 a02 a12) ≡ 𝟘
+adj_mul_sym3_01_q a00 a01 a02 a11 a12 a22 = ring (reify atom) unfold alike in tt
+
+pub adj_mul_sym3_02_q :
+    (a00 a01 a02 a11 a12 a22 : ℚ)
+    → dot3_q a00 a01 a02 (sym3_cof02_q a01 a02 a11 a12) (sym3_cof12_q a00 a01 a02 a12) (sym3_cof22_q a00 a01 a11) ≡ 𝟘
+adj_mul_sym3_02_q a00 a01 a02 a11 a12 a22 = ring (reify atom) unfold alike in tt
+
+pub adj_mul_sym3_10_q :
+    (a00 a01 a02 a11 a12 a22 : ℚ)
+    → dot3_q a01 a11 a12 (sym3_cof00_q a11 a12 a22) (sym3_cof01_q a01 a02 a12 a22) (sym3_cof02_q a01 a02 a11 a12) ≡ 𝟘
+adj_mul_sym3_10_q a00 a01 a02 a11 a12 a22 = ring (reify atom) unfold alike in tt
+
+pub adj_mul_sym3_11_q :
+    (a00 a01 a02 a11 a12 a22 : ℚ)
+    → dot3_q a01 a11 a12 (sym3_cof01_q a01 a02 a12 a22) (sym3_cof11_q a00 a02 a22) (sym3_cof12_q a00 a01 a02 a12)
+      ≡ det3_sym_q a00 a01 a02 a11 a12 a22
+adj_mul_sym3_11_q a00 a01 a02 a11 a12 a22 = ring (reify atom) unfold alike in tt
+
+pub adj_mul_sym3_12_q :
+    (a00 a01 a02 a11 a12 a22 : ℚ)
+    → dot3_q a01 a11 a12 (sym3_cof02_q a01 a02 a11 a12) (sym3_cof12_q a00 a01 a02 a12) (sym3_cof22_q a00 a01 a11) ≡ 𝟘
+adj_mul_sym3_12_q a00 a01 a02 a11 a12 a22 = ring (reify atom) unfold alike in tt
+
+pub adj_mul_sym3_20_q :
+    (a00 a01 a02 a11 a12 a22 : ℚ)
+    → dot3_q a02 a12 a22 (sym3_cof00_q a11 a12 a22) (sym3_cof01_q a01 a02 a12 a22) (sym3_cof02_q a01 a02 a11 a12) ≡ 𝟘
+adj_mul_sym3_20_q a00 a01 a02 a11 a12 a22 = ring (reify atom) unfold alike in tt
+
+pub adj_mul_sym3_21_q :
+    (a00 a01 a02 a11 a12 a22 : ℚ)
+    → dot3_q a02 a12 a22 (sym3_cof01_q a01 a02 a12 a22) (sym3_cof11_q a00 a02 a22) (sym3_cof12_q a00 a01 a02 a12) ≡ 𝟘
+adj_mul_sym3_21_q a00 a01 a02 a11 a12 a22 = ring (reify atom) unfold alike in tt
+
+pub adj_mul_sym3_22_q :
+    (a00 a01 a02 a11 a12 a22 : ℚ)
+    → dot3_q a02 a12 a22 (sym3_cof02_q a01 a02 a11 a12) (sym3_cof12_q a00 a01 a02 a12) (sym3_cof22_q a00 a01 a11)
+      ≡ det3_sym_q a00 a01 a02 a11 a12 a22
+adj_mul_sym3_22_q a00 a01 a02 a11 a12 a22 = ring (reify atom) unfold alike in tt
+
+-- Cleared-denominator Cramer solution identity: A * (adj(A) * (-b)) = det(A) * (-b).
+pub cramer_sym3_solves_0_q :
+    (a00 a01 a02 a11 a12 a22 bx by bz : ℚ)
+    → dot3_q a00 a01 a02
+        (cramer_num0_q a00 a01 a02 a11 a12 a22 bx by bz)
+        (cramer_num1_q a00 a01 a02 a11 a12 a22 bx by bz)
+        (cramer_num2_q a00 a01 a02 a11 a12 a22 bx by bz)
+      ≡ det3_sym_q a00 a01 a02 a11 a12 a22 *ℚ negℚ bx
+cramer_sym3_solves_0_q a00 a01 a02 a11 a12 a22 bx by bz =
+    ring (reify atom) unfold alike in tt
+
+pub cramer_sym3_solves_1_q :
+    (a00 a01 a02 a11 a12 a22 bx by bz : ℚ)
+    → dot3_q a01 a11 a12
+        (cramer_num0_q a00 a01 a02 a11 a12 a22 bx by bz)
+        (cramer_num1_q a00 a01 a02 a11 a12 a22 bx by bz)
+        (cramer_num2_q a00 a01 a02 a11 a12 a22 bx by bz)
+      ≡ det3_sym_q a00 a01 a02 a11 a12 a22 *ℚ negℚ by
+cramer_sym3_solves_1_q a00 a01 a02 a11 a12 a22 bx by bz =
+    ring (reify atom) unfold alike in tt
+
+pub cramer_sym3_solves_2_q :
+    (a00 a01 a02 a11 a12 a22 bx by bz : ℚ)
+    → dot3_q a02 a12 a22
+        (cramer_num0_q a00 a01 a02 a11 a12 a22 bx by bz)
+        (cramer_num1_q a00 a01 a02 a11 a12 a22 bx by bz)
+        (cramer_num2_q a00 a01 a02 a11 a12 a22 bx by bz)
+      ≡ det3_sym_q a00 a01 a02 a11 a12 a22 *ℚ negℚ bz
+cramer_sym3_solves_2_q a00 a01 a02 a11 a12 a22 bx by bz =
+    ring (reify atom) unfold alike in tt
+
+-- Garland-Heckbert quadric stationarity: when A x = -b, Q(v) - Q(x) = (v - x)^T A (v - x).
+pub sym_quad_stationary_q :
+    (a00 a01 a02 a11 a12 a22 c xx xy xz vx vy vz : ℚ)
+    → let bx = negℚ (dot3_q a00 a01 a02 xx xy xz) in
+      let by = negℚ (dot3_q a01 a11 a12 xx xy xz) in
+      let bz = negℚ (dot3_q a02 a12 a22 xx xy xz) in
+      quadric_cost_sym_q a00 a01 a02 a11 a12 a22 bx by bz c vx vy vz
+      ≡ quadric_cost_sym_q a00 a01 a02 a11 a12 a22 bx by bz c xx xy xz
+        +ℚ quadric_cost_sym_q a00 a01 a02 a11 a12 a22 𝟘 𝟘 𝟘 𝟘 (vx -ℚ xx) (vy -ℚ xy) (vz -ℚ xz)
+sym_quad_stationary_q a00 a01 a02 a11 a12 a22 c xx xy xz vx vy vz =
+    ring (reify atom) unfold alike in tt

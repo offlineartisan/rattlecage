@@ -1,0 +1,691 @@
+-- Zero-axiom exact integer division, ceiling-reciprocal multiplication (64-bit & 128-bit),
+-- restoring 2^w/d division, modular multiply-subtract remainder, power-of-2 alignment,
+-- 32-bit masked rotation, and branchless Mersenne mod-31 lemmas.
+-- Promoted from uxlfoundation/oneDPL (`Apache-2.0 WITH LLVM-exception`),
+-- NVIDIA/cccl (`Apache-2.0 WITH LLVM-exception`), AdaptiveCpp/AdaptiveCpp (`BSD-2-Clause`),
+-- and GpuZelenograd/memtest_vulkan (`Zlib`).
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from Rattle.dsp_core.specs.ExactDiv use
+    U128_MOD, align_up_div_spec, bin_exact, bin_wide_nat, mersenne_mod31_spec, pow2_prefix,
+    rot31_guarded, rot31_masked, rot31_spec, rshift_masked
+from Rattle.dsp_core.specs.Lanes use U32_MOD, U64_MOD
+from Rattle.dsp_core.specs.Lemmas.Fixed24 use bit_and_clear_low_bits
+from Rattle.dsp_core.specs.Lemmas.ScheduleAlgebra use bit_and_two_pow_sub_one
+from native.Bits use
+    bit_or-zero, bit_or_self, bit_or_step, mul-two-pow-bit_or, two-pow-le-two-pow,
+    two-pow-lt-two-pow, two-pow-pos
+from native.Bool use leb, leb-eq-false_iff, leb-eq-true_iff
+from native.Nat use
+    add-mod_right, add-mul, add-mul-mod_self_right, div-add-mod', div-eq_of_lt-le,
+    div-lt_iff_lt-mul, div-mul-le_self, le-div_iff_mul-le, le_of_mul-le-mul_right,
+    lt-div-mul-add, lt_of_mul-lt-mul_right, mod-eq-sub-mod, mod-eq_of_lt, mod-lt, mul-add,
+    mul-add-mod_self_right, mul-le-mul, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-mod_left,
+    mul-one, mul_assoc, mul_comm, mul_right_comm, one-mul, pow-add, pow-suc
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Ceiling-reciprocal exact division & 128-bit split multiply-high (oneDPL)
+-- ============================================================================
+
+pub div_unique_nat : (a b q : ℕ) → 0 < b → q * b ≤ a → a < (q + 1) * b → a / b ≡ q
+div_unique_nat a b q hb hlo hhi =
+    let h1 : q ≤ a / b = (le-div_iff_mul-le hb).1 hlo in
+    let h2 : a / b < q + 1 = (div-lt_iff_lt-mul hb).1 hhi in
+    omega only (h1, h2)
+
+pub ceil_div_bracket :
+    (N r : ℕ) → 0 < r →
+    let F = (N + (r - 1)) / r in
+    (N ≤ F * r) × (F * r ≤ N + (r - 1))
+ceil_div_bracket N r hr =
+    let F = (N + (r - 1)) / r in
+    let h1 : F * r ≤ N + (r - 1) = div-mul-le_self (N + (r - 1)) r in
+    let h2 : N + (r - 1) < F * r + r = lt-div-mul-add hr in
+    (omega only (hr, h2), h1)
+
+pub two_step_ceil_div_eq :
+    (a B r : ℕ) → 0 < r →
+    (a / r) * B + ((a % r) * B + (r - 1)) / r ≡ (a * B + (r - 1)) / r
+two_step_ceil_div_eq a B r hr =
+    let hi = a / r in
+    let r1 = a % r in
+    let n2 = r1 * B + (r - 1) in
+    let lo = n2 / r in
+    let r2 = n2 % r in
+    let ha : hi * r + r1 ≡ a = div-add-mod' a r in
+    let hn2 : lo * r + r2 ≡ n2 = div-add-mod' n2 r in
+    let hr2 : r2 < r = mod-lt n2 hr in
+    let step1 : (hi * B + lo) * r + r2 ≡ a * B + (r - 1) =
+        let e1 : (hi * r + r1) * B ≡ hi * r * B + r1 * B = add-mul (hi * r) r1 B in
+        let e2 : (hi * B + lo) * r ≡ hi * B * r + lo * r = add-mul (hi * B) lo r in
+        let e3 : hi * B * r ≡ hi * r * B =
+            mul_assoc hi B r ∙ ap (λ x. hi * x) (mul_comm B r) ∙ sym (mul_assoc hi r B) in
+        let e4 : a * B ≡ hi * r * B + r1 * B = ap (λ x. x * B) (sym ha) ∙ e1 in
+        omega only (e2, e3, e4, hn2) in
+    let hlo : (hi * B + lo) * r ≤ a * B + (r - 1) = omega only (step1) in
+    let hhi : a * B + (r - 1) < (hi * B + lo + 1) * r =
+        let e5 : (hi * B + lo + 1) * r ≡ (hi * B + lo) * r + r =
+            add-mul (hi * B + lo) 1 r ∙ ap (λ x. (hi * B + lo) * r + x) (omega) in
+        omega only (step1, hr2, e5) in
+    sym (div_unique_nat (a * B + (r - 1)) r (hi * B + lo) hr hlo hhi)
+
+pub recip_mul_div_exact :
+    (offset num_bins range S M W F d : ℕ) →
+    0 < range → 0 < W → S * M ≡ W →
+    F * range ≡ num_bins * M + d →
+    offset * S * d < W →
+    ((offset * S) * F) / W ≡ bin_exact offset num_bins range
+recip_mul_div_exact offset num_bins range S M W F d hr hW hSM hF hd =
+    let k = (offset * num_bins) / range in
+    let s = (offset * num_bins) % range in
+    let hdiv : k * range + s ≡ offset * num_bins = div-add-mod' (offset * num_bins) range in
+    let hs : s < range = mod-lt (offset * num_bins) hr in
+    let lhs = (offset * S) * F in
+    let prod_eq : lhs * range ≡ k * W * range + s * W + offset * S * d =
+        let e1 : lhs * range ≡ (offset * S) * (F * range) = mul_assoc (offset * S) F range in
+        let e2 : (offset * S) * (F * range) ≡ (offset * S) * (num_bins * M + d) =
+            ap (λ x. (offset * S) * x) hF in
+        let e3 : (offset * S) * (num_bins * M + d) ≡ (offset * S) * (num_bins * M) + (offset * S) * d =
+            mul-add (offset * S) (num_bins * M) d in
+        let e4 : (offset * S) * (num_bins * M) ≡ (offset * num_bins) * (S * M) =
+            mul_assoc offset S (num_bins * M)
+            ∙ ap (λ x. offset * x) (
+                sym (mul_assoc S num_bins M)
+                ∙ ap (λ y. y * M) (mul_comm S num_bins)
+                ∙ mul_assoc num_bins S M)
+            ∙ sym (mul_assoc offset num_bins (S * M)) in
+        let e5 : (offset * num_bins) * (S * M) ≡ (k * range + s) * W =
+            ap (λ x. x * (S * M)) (sym hdiv) ∙ ap (λ y. (k * range + s) * y) hSM in
+        let e6 : (k * range + s) * W ≡ k * range * W + s * W = add-mul (k * range) s W in
+        let e7 : k * range * W ≡ k * W * range =
+            mul_assoc k range W ∙ ap (λ x. k * x) (mul_comm range W) ∙ sym (mul_assoc k W range) in
+        omega only (e1, e2, e3, e4, e5, e6, e7) in
+    let hlo_r : k * W * range ≤ lhs * range = omega only (prod_eq) in
+    let hlo : k * W ≤ lhs = le_of_mul-le-mul_right hlo_r hr in
+    let hrem_lt : s * W + offset * S * d < range * W =
+        let h1 : (s + 1) * W ≤ range * W = mul-le-mul_right W (omega only (hs)) in
+        let h2 : (s + 1) * W ≡ s * W + W =
+            add-mul s 1 W ∙ ap (λ x. s * W + x) (omega) in
+        omega only (h1, h2, hd) in
+    let hhi_r : lhs * range < (k + 1) * W * range =
+        let e8 : (k + 1) * W * range ≡ k * W * range + W * range =
+            ap (λ x. x * range) (add-mul k 1 W ∙ ap (λ y. k * W + y) (omega))
+            ∙ add-mul (k * W) W range in
+        let e9 : W * range ≡ range * W = mul_comm W range in
+        omega only (prod_eq, hrem_lt, e8, e9) in
+    let hhi : lhs < (k + 1) * W = lt_of_mul-lt-mul_right range hhi_r in
+    div_unique_nat lhs W k hW hlo hhi
+
+pub mul_u128_hi_split :
+    (offset frac frac2 : ℕ) →
+    offset < U64_MOD → frac < U64_MOD → frac2 < U64_MOD →
+    bin_wide_nat offset frac frac2 ≡ (offset * (frac * U64_MOD + frac2)) / U128_MOD
+mul_u128_hi_split offset frac frac2 hoff hfrac hfrac2 =
+    let B = U64_MOD in
+    let W = U128_MOD in
+    let hB : 0 < B = omega in
+    let hW : 0 < W = omega in
+    let hBB : B * B ≡ W = refl in
+    let p1_hi = (offset * frac) / B in
+    let p1_lo = (offset * frac) % B in
+    let p2_hi = (offset * frac2) / B in
+    let p2_lo = (offset * frac2) % B in
+    let hp1 : p1_hi * B + p1_lo ≡ offset * frac = div-add-mod' (offset * frac) B in
+    let hp2 : p2_hi * B + p2_lo ≡ offset * frac2 = div-add-mod' (offset * frac2) B in
+    let hp1_lo_lt : p1_lo < B = mod-lt (offset * frac) hB in
+    let hp2_lo_lt : p2_lo < B = mod-lt (offset * frac2) hB in
+    let hp2_hi_lt : p2_hi < B =
+        let hmul : offset * frac2 < B * B =
+            let t1 : offset * frac2 ≤ (B - 1) * (B - 1) =
+                mul-le-mul {n₁ = offset} {m₁ = frac2} {n₂ = B - 1} {m₂ = B - 1} (omega only (hoff)) (omega only (hfrac2)) in
+            omega only (t1) in
+        (div-lt_iff_lt-mul hB).1 hmul in
+    let expand : offset * (frac * B + frac2) ≡ p1_hi * W + (p1_lo + p2_hi) * B + p2_lo =
+        let e1 : offset * (frac * B + frac2) ≡ offset * (frac * B) + offset * frac2 =
+            mul-add offset (frac * B) frac2 in
+        let e2 : offset * (frac * B) ≡ (offset * frac) * B = sym (mul_assoc offset frac B) in
+        let e3 : (offset * frac) * B ≡ (p1_hi * B + p1_lo) * B = ap (λ x. x * B) (sym hp1) in
+        let e4 : (p1_hi * B + p1_lo) * B ≡ p1_hi * B * B + p1_lo * B = add-mul (p1_hi * B) p1_lo B in
+        let e5 : p1_hi * B * B ≡ p1_hi * W = mul_assoc p1_hi B B ∙ ap (λ x. p1_hi * x) hBB in
+        let e6 : (p1_lo + p2_hi) * B ≡ p1_lo * B + p2_hi * B = add-mul p1_lo p2_hi B in
+        omega only (e1, e2, e3, e4, e5, e6, hp2) in
+    let cases : (p1_lo + p2_hi < B) ⊎ (B ≤ p1_lo + p2_hi) = omega in
+    elim cases [
+      inl lt_carry ↦
+        let hrem : (p1_lo + p2_hi) * B + p2_lo < W =
+            let t1 : (p1_lo + p2_hi) * B ≤ (B - 1) * B = mul-le-mul_right {m = p1_lo + p2_hi} {n = B - 1} B (omega only (lt_carry)) in
+            omega only (t1, hp2_lo_lt) in
+        let hlo : p1_hi * W ≤ offset * (frac * B + frac2) = omega only (expand) in
+        let hhi : offset * (frac * B + frac2) < (p1_hi + 1) * W =
+            let e7 : (p1_hi + 1) * W ≡ p1_hi * W + W =
+                add-mul p1_hi 1 W ∙ ap (λ x. p1_hi * W + x) (omega) in
+            omega only (expand, hrem, e7) in
+        let hdiv : (offset * (frac * B + frac2)) / W ≡ p1_hi =
+            div_unique_nat (offset * (frac * B + frac2)) W p1_hi hW hlo hhi in
+        let hcond : cond {A = ℕ} (leb B (p1_lo + p2_hi)) 1 0 ≡ 0 = ap (λ b. cond {A = ℕ} b 1 0) ((leb-eq-false_iff B (p1_lo + p2_hi)).1 lt_carry) in
+        omega only (hdiv, hcond)
+    | inr ge_carry ↦
+        let hrem_lo : W ≤ (p1_lo + p2_hi) * B + p2_lo =
+            let t1 : B * B ≤ (p1_lo + p2_hi) * B = mul-le-mul_right B ge_carry in
+            omega only (t1, hBB) in
+        let hrem_hi : (p1_lo + p2_hi) * B + p2_lo < 2 * W =
+            let t1 : (p1_lo + p2_hi) * B ≤ (2 * B - 2) * B =
+                mul-le-mul_right {m = p1_lo + p2_hi} {n = 2 * B - 2} B (omega only (hp1_lo_lt, hp2_hi_lt)) in
+            omega only (t1, hp2_lo_lt) in
+        let e7 : (p1_hi + 1) * W ≡ p1_hi * W + W =
+            add-mul p1_hi 1 W ∙ ap (λ x. p1_hi * W + x) (omega) in
+        let e8 : (p1_hi + 1 + 1) * W ≡ p1_hi * W + 2 * W =
+            omega only (e7) in
+        let hlo : (p1_hi + 1) * W ≤ offset * (frac * B + frac2) = omega only (expand, hrem_lo, e7) in
+        let hhi : offset * (frac * B + frac2) < (p1_hi + 1 + 1) * W = omega only (expand, hrem_hi, e8) in
+        let hdiv : (offset * (frac * B + frac2)) / W ≡ p1_hi + 1 =
+            div_unique_nat (offset * (frac * B + frac2)) W (p1_hi + 1) hW hlo hhi in
+        let hcond : cond {A = ℕ} (leb B (p1_lo + p2_hi)) 1 0 ≡ 1 = ap (λ b. cond {A = ℕ} b 1 0) ((leb-eq-true_iff B (p1_lo + p2_hi)).1 ge_carry) in
+        omega only (hdiv, hcond)
+    ]
+
+pub narrow_recip_exact :
+    (range num_bins shift offset : ℕ) →
+    1 ≤ range → range < U32_MOD → 1 ≤ num_bins → num_bins < 2147483648 →
+    shift ≤ 31 →
+    (shift ≡ 0 → num_bins < range) →
+    (1 ≤ shift → (2 ^ (shift - 1) ≤ num_bins / range) × (num_bins / range < 2 ^ shift)) →
+    offset < range →
+    let F = (num_bins * 2 ^ (64 - shift) + (range - 1)) / range in
+    (F < U64_MOD) × (offset * 2 ^ shift < U32_MOD) ×
+    (((offset * 2 ^ shift) * F) / U64_MOD ≡ bin_exact offset num_bins range)
+narrow_recip_exact range num_bins shift offset hr1 hr32 hnb1 hnb31 hs31 hs0 hs1 hoff =
+    let M = 2 ^ (64 - shift) in
+    let S = 2 ^ shift in
+    let F = (num_bins * M + (range - 1)) / range in
+    let hSM : S * M ≡ U64_MOD =
+        let e : shift + (64 - shift) ≡ 64 = omega only (hs31) in
+        sym (pow-add 2 shift (64 - shift)) ∙ ap (λ x. 2 ^ x) e in
+    let hM_ge : 2 ^ 33 ≤ M = two-pow-le-two-pow 33 (64 - shift) (omega only (hs31)) in
+    let hnb_lt : num_bins < S * range =
+        let cases : (shift ≡ 0) ⊎ (1 ≤ shift) = omega in
+        elim cases [
+          inl z ↦
+            let hlt = hs0 z in
+            let hS1 : S ≡ 1 = ap (λ e. 2 ^ e) z in
+            let e : S * range ≡ range = ap (λ x. x * range) hS1 ∙ one-mul range in
+            omega only (hlt, e)
+        | inr p ↦
+            let hq = (hs1 p).1 in
+            (div-lt_iff_lt-mul (omega only (hr1))).0 hq
+        ] in
+    let hF_lt : F < U64_MOD =
+        let hnum : num_bins * M + (range - 1) < U64_MOD * range =
+            let h1 : num_bins + 1 ≤ S * range = omega only (hnb_lt) in
+            let h2 : (num_bins + 1) * M ≤ S * range * M = mul-le-mul_right M h1 in
+            let h3 : (num_bins + 1) * M ≡ num_bins * M + M =
+                add-mul num_bins 1 M ∙ ap (λ x. num_bins * M + x) (omega) in
+            let h4 : S * range * M ≡ U64_MOD * range =
+                mul_assoc S range M
+                ∙ ap (λ x. S * x) (mul_comm range M)
+                ∙ sym (mul_assoc S M range)
+                ∙ ap (λ x. x * range) hSM in
+            omega only (h2, h3, h4, hM_ge, hr32) in
+        (div-lt_iff_lt-mul (omega only (hr1))).1 hnum in
+    let hoffS_lt : offset * S < U32_MOD =
+        let cases : (shift ≡ 0) ⊎ (1 ≤ shift) = omega in
+        elim cases [
+          inl z ↦
+            let hS1 : S ≡ 1 = ap (λ e. 2 ^ e) z in
+            let e : offset * S ≡ offset = ap (λ x. offset * x) hS1 ∙ mul-one offset in
+            omega only (hoff, hr32, e)
+        | inr p ↦
+            let hq = (hs1 p).0 in
+            let h1 : 2 ^ (shift - 1) * range ≤ num_bins =
+                (le-div_iff_mul-le (omega only (hr1))).0 hq in
+            let hS2 : S ≡ 2 * 2 ^ (shift - 1) =
+                let ex : shift ≡ 1 + (shift - 1) = omega only (p) in
+                ap (λ e. 2 ^ e) ex ∙ pow-add 2 1 (shift - 1) in
+            let h2 : S * range < U32_MOD =
+                let e1 : S * range ≡ 2 * (2 ^ (shift - 1) * range) =
+                    ap (λ x. x * range) hS2 ∙ mul_assoc 2 (2 ^ (shift - 1)) range in
+                omega only (e1, h1, hnb31) in
+            let h3 : offset * S < range * S = mul-lt-mul_of_pos_right hoff (two-pow-pos shift) in
+            let e2 : range * S ≡ S * range = mul_comm range S in
+            omega only (h3, e2, h2)
+        ] in
+    let hbr = ceil_div_bracket (num_bins * M) range (omega only (hr1)) in
+    let d = F * range - num_bins * M in
+    let hFd : F * range ≡ num_bins * M + d = omega only (hbr.0) in
+    let hd_lt_r : d < range = omega only (hr1, hbr.0, hbr.1) in
+    let hd_prod : offset * S * d < U64_MOD =
+        let h1 : offset * S * d ≤ (U32_MOD - 1) * (U32_MOD - 1) =
+            mul-le-mul {n₁ = offset * S} {m₁ = d} {n₂ = U32_MOD - 1} {m₂ = U32_MOD - 1} (omega only (hoffS_lt)) (omega only (hd_lt_r, hr32)) in
+        omega only (h1) in
+    let hexact = recip_mul_div_exact offset num_bins range S M U64_MOD F d
+        (omega only (hr1)) (omega) hSM hFd hd_prod in
+    (hF_lt, hoffS_lt, hexact)
+
+pub wide_recip_exact :
+    (range num_bins offset : ℕ) →
+    U32_MOD ≤ range → range < U64_MOD → 1 ≤ num_bins → num_bins < 2147483648 →
+    offset < range →
+    let n1 = num_bins * U64_MOD in
+    let frac = n1 / range in
+    let r1 = n1 % range in
+    let frac2 = (r1 * U64_MOD + (range - 1)) / range in
+    (frac < U64_MOD) × (frac2 < U64_MOD) ×
+    (bin_wide_nat offset frac frac2 ≡ bin_exact offset num_bins range)
+wide_recip_exact range num_bins offset hr32 hr64 hnb1 hnb31 hoff =
+    let B = U64_MOD in
+    let W = U128_MOD in
+    let hr : 0 < range = omega only (hr32) in
+    let n1 = num_bins * B in
+    let frac = n1 / range in
+    let r1 = n1 % range in
+    let frac2 = (r1 * B + (range - 1)) / range in
+    let hfrac_lt : frac < B =
+        let hlt : num_bins * B < B * range =
+            let e1 : num_bins * B < range * B =
+                mul-lt-mul_of_pos_right (omega only (hnb31, hr32)) (omega) in
+            let e2 : range * B ≡ B * range = mul_comm range B in
+            omega only (e1, e2) in
+        (div-lt_iff_lt-mul hr).1 hlt in
+    let hr1_lt : r1 < range = mod-lt n1 hr in
+    let hfrac2_lt : frac2 < B =
+        let hlt : r1 * B + (range - 1) < B * range =
+            let h1 : r1 + 1 ≤ range = omega only (hr1_lt) in
+            let h2 : (r1 + 1) * B ≤ range * B = mul-le-mul_right B h1 in
+            let h3 : (r1 + 1) * B ≡ r1 * B + B =
+                add-mul r1 1 B ∙ ap (λ x. r1 * B + x) (omega) in
+            let h4 : range * B ≡ B * range = mul_comm range B in
+            omega only (h2, h3, h4, hr64) in
+        (div-lt_iff_lt-mul hr).1 hlt in
+    let hF_eq : frac * B + frac2 ≡ (num_bins * W + (range - 1)) / range =
+        let h2s = two_step_ceil_div_eq n1 B range hr in
+        let eW : n1 * B ≡ num_bins * W = mul_assoc num_bins B B in
+        h2s ∙ ap (λ x. (x + (range - 1)) / range) eW in
+    let F = frac * B + frac2 in
+    let hbr = ceil_div_bracket (num_bins * W) range hr in
+    let hprod = ap (λ x. x * range) hF_eq in
+    let hbrF : (num_bins * W ≤ F * range) × (F * range ≤ num_bins * W + (range - 1)) =
+        (omega only (hbr.0, hprod), omega only (hbr.1, hprod)) in
+    let d = F * range - num_bins * W in
+    let hFd : F * range ≡ num_bins * W + d = omega only (hbrF.0) in
+    let hd_lt : d < range = omega only (hr, hbrF.0, hbrF.1) in
+    let hd_prod : offset * 1 * d < W =
+        let h1 : offset * 1 ≡ offset = omega in
+        let h2 : offset * d ≤ (B - 1) * (B - 1) =
+            mul-le-mul {n₁ = offset} {m₁ = d} {n₂ = B - 1} {m₂ = B - 1} (omega only (hoff, hr64)) (omega only (hd_lt, hr64)) in
+        omega only (h1, h2) in
+    let hrec : ((offset * 1) * F) / W ≡ bin_exact offset num_bins range =
+        recip_mul_div_exact offset num_bins range 1 W W F d hr (omega) (omega) hFd hd_prod in
+    let hsplit : bin_wide_nat offset frac frac2 ≡ (offset * F) / W =
+        mul_u128_hi_split offset frac frac2 (omega only (hoff, hr64)) hfrac_lt hfrac2_lt in
+    let e1 : offset * 1 ≡ offset = omega in
+    (hfrac_lt, hfrac2_lt, hsplit ∙ ap (λ x. (x * F) / W) (sym e1) ∙ hrec)
+
+-- ============================================================================
+-- 2. Restoring division of 2^power & modular multiply-subtract remainder (cccl)
+-- ============================================================================
+
+pub bit_or_even_one : (a : ℕ) → a % 2 ≡ 0 → bit_or a 1 ≡ a + 1
+bit_or_even_one a hev =
+    let s = bit_or_step a 1 in
+    let z = bit_or-zero (a / 2) in
+    grind only (s, z, hev)
+
+pub pow2_prefix_step_zero : pow2_prefix (0 + 1) ≡ 2 * pow2_prefix 0 + 1
+pow2_prefix_step_zero = refl
+
+pub pow2_prefix_step_pos : (s : ℕ) → 0 < s → pow2_prefix (s + 1) ≡ 2 * pow2_prefix s
+pow2_prefix_step_pos zero h = absurd (omega only (h))
+pow2_prefix_step_pos (suc k) _ =
+    let e1 : suc k + 1 ≡ suc (suc k) = omega in
+    let p1 : pow2_prefix (suc k + 1) ≡ 2 ^ suc k = ap pow2_prefix e1 in
+    let p2 : 2 ^ suc k ≡ 2 ^ k * 2 = pow-suc 2 k in
+    grind only (p1, p2)
+
+pub div_step_lt : (P d b : ℕ) → 0 < d → 2 * (P % d) + b < d → (2 * P + b) / d ≡ 2 * (P / d)
+div_step_lt P d b _ hlt =
+    let eqP : P / d * d + P % d ≡ P = div-add-mod' P d in
+    let lo : (2 * (P / d)) * d ≤ 2 * P + b = omega only (eqP) in
+    let hi : 2 * P + b < (2 * (P / d) + 1) * d = omega only (eqP, hlt) in
+    div-eq_of_lt-le d lo hi
+
+pub mod_step_lt : (P d b : ℕ) → 0 < d → 2 * (P % d) + b < d → (2 * P + b) % d ≡ 2 * (P % d) + b
+mod_step_lt P d b _ hlt =
+    let eqP : P / d * d + P % d ≡ P = div-add-mod' P d in
+    let eq1 : 2 * P + b ≡ (2 * (P / d)) * d + (2 * (P % d) + b) = omega only (eqP) in
+    let h1 : ((2 * (P / d)) * d + (2 * (P % d) + b)) % d ≡ (2 * (P % d) + b) % d =
+        mul-add-mod_self_right (2 * (P / d)) d (2 * (P % d) + b) in
+    let h2 : (2 * (P % d) + b) % d ≡ 2 * (P % d) + b = mod-eq_of_lt hlt in
+    ap (λ x. x % d) eq1 ∙ h1 ∙ h2
+
+pub div_step_ge :
+    (P d b : ℕ) → 0 < d → d ≤ 2 * (P % d) + b → 2 * (P % d) + b < 2 * d
+    → (2 * P + b) / d ≡ 2 * (P / d) + 1
+div_step_ge P d b _ hge hlt =
+    let eqP : P / d * d + P % d ≡ P = div-add-mod' P d in
+    let lo : (2 * (P / d) + 1) * d ≤ 2 * P + b = omega only (eqP, hge) in
+    let hi : 2 * P + b < (2 * (P / d) + 1 + 1) * d = omega only (eqP, hlt) in
+    div-eq_of_lt-le d lo hi
+
+pub mod_step_ge :
+    (P d b : ℕ) → 0 < d → d ≤ 2 * (P % d) + b → 2 * (P % d) + b < 2 * d
+    → (2 * P + b) % d ≡ 2 * (P % d) + b - d
+mod_step_ge P d b _ hge hlt =
+    let eqP : P / d * d + P % d ≡ P = div-add-mod' P d in
+    let eq1 : 2 * P + b ≡ (2 * (P / d) + 1) * d + (2 * (P % d) + b - d) = omega only (eqP, hge) in
+    let h1 : ((2 * (P / d) + 1) * d + (2 * (P % d) + b - d)) % d ≡ (2 * (P % d) + b - d) % d =
+        mul-add-mod_self_right (2 * (P / d) + 1) d (2 * (P % d) + b - d) in
+    let h2 : (2 * (P % d) + b - d) % d ≡ 2 * (P % d) + b - d = mod-eq_of_lt (omega only (hge, hlt)) in
+    ap (λ x. x % d) eq1 ∙ h1 ∙ h2
+
+pub shl1_even : (x half : ℕ) → 0 < half → ((x * 2) % (2 * half)) % 2 ≡ 0
+shl1_even x half hh =
+    let eq : (x * 2) / (2 * half) * (2 * half) + (x * 2) % (2 * half) ≡ x * 2 =
+        div-add-mod' (x * 2) (2 * half) in
+    omega only (eq, hh)
+
+pub shl1_quot_zero :
+    (q half : ℕ) → 0 < half → ((q % (2 * half)) * 2) % (2 * half) ≡ (2 * q) % (2 * half)
+shl1_quot_zero q half _ =
+    let M : ℕ = 2 * half in
+    let eqq : q / M * M + q % M ≡ q = div-add-mod' q M in
+    let eq1 : 2 * q ≡ (2 * (q / M)) * M + (q % M * 2) = omega only (eqq) in
+    sym (ap (λ z. z % M) eq1 ∙ mul-add-mod_self_right (2 * (q / M)) M (q % M * 2))
+
+pub shl1_quot_one :
+    (q half : ℕ) → 0 < half → bit_or (((q % (2 * half)) * 2) % (2 * half)) 1 ≡ (2 * q + 1) % (2 * half)
+shl1_quot_one q half hh =
+    let M : ℕ = 2 * half in
+    let ev : ((q % M * 2) % M) % 2 ≡ 0 = shl1_even (q % M) half hh in
+    let bo : bit_or ((q % M * 2) % M) 1 ≡ (q % M * 2) % M + 1 = bit_or_even_one ((q % M * 2) % M) ev in
+    let lt1 : (q % M * 2) % M + 1 < M = omega only (ev, hh) in
+    let eqq : q / M * M + q % M ≡ q = div-add-mod' q M in
+    let eq2 : (q % M * 2) / M * M + (q % M * 2) % M ≡ q % M * 2 = div-add-mod' (q % M * 2) M in
+    let eq3 : 2 * q + 1 ≡ (2 * (q / M) + (q % M * 2) / M) * M + ((q % M * 2) % M + 1) =
+        omega only (eqq, eq2) in
+    let hm : (2 * q + 1) % M ≡ ((q % M * 2) % M + 1) % M =
+        ap (λ z. z % M) eq3 ∙ mul-add-mod_self_right (2 * (q / M) + (q % M * 2) / M) M ((q % M * 2) % M + 1) in
+    bo ∙ sym (hm ∙ mod-eq_of_lt lt1)
+
+pub restoring_step_carry :
+    (half P P' d b r1 : ℕ)
+    → 0 < half → 0 < d → d < 2 * half → b ≤ 1 → P' ≡ 2 * P + b
+    → P % d < d → half ≤ P % d → r1 ≡ (P % d * 2) % (2 * half) + b
+    → (bit_or (((P / d % (2 * half)) * 2) % (2 * half)) 1 ≡ (P' / d) % (2 * half))
+      × ((r1 + 2 * half - d) % (2 * half) ≡ P' % d)
+      × ((r1 + 2 * half - d) % (2 * half) < d)
+restoring_step_carry half P P' d b r1 hh hd hdM hb eqP' hrd hcarry eqr1 =
+    let M : ℕ = 2 * half in
+    let hval_ge : d ≤ 2 * (P % d) + b = omega only (hdM, hcarry) in
+    let hval_lt : 2 * (P % d) + b < 2 * d = omega only (hrd, hb) in
+    let hq : (2 * P + b) / d ≡ 2 * (P / d) + 1 = div_step_ge P d b hd hval_ge hval_lt in
+    let hr : (2 * P + b) % d ≡ 2 * (P % d) + b - d = mod_step_ge P d b hd hval_ge hval_lt in
+    let hshl : (P % d * 2) % M ≡ P % d * 2 - M =
+        let lo : 1 * M ≤ P % d * 2 = omega only (hcarry) in
+        let hi : P % d * 2 - M < M = omega only (hrd, hdM) in
+        let eq : P % d * 2 ≡ 1 * M + (P % d * 2 - M) = omega only (lo) in
+        ap (λ z. z % M) eq ∙ mul-add-mod_self_right 1 M (P % d * 2 - M) ∙ mod-eq_of_lt hi in
+    let hsub_eq : r1 + M - d ≡ 2 * (P % d) + b - d = omega only (eqr1, hshl, hcarry, hdM) in
+    let hsub_lt : r1 + M - d < d = omega only (hsub_eq, hval_lt) in
+    let hsub_mod : (r1 + M - d) % M ≡ 2 * (P % d) + b - d =
+        mod-eq_of_lt (omega only (hsub_lt, hdM)) ∙ hsub_eq in
+    let q_goal : bit_or (((P / d % M) * 2) % M) 1 ≡ (P' / d) % M =
+        shl1_quot_one (P / d) half hh ∙ sym (ap (λ z. (z / d) % M) eqP' ∙ ap (λ z. z % M) hq) in
+    let r_goal : (r1 + M - d) % M ≡ P' % d =
+        hsub_mod ∙ sym (ap (λ z. z % d) eqP' ∙ hr) in
+    let r_lt : (r1 + M - d) % M < d = omega only (hsub_mod, hval_lt) in
+    (q_goal, r_goal, r_lt)
+
+pub restoring_step_nocarry_ge :
+    (half P P' d b r1 : ℕ)
+    → 0 < half → 0 < d → d < 2 * half → b ≤ 1 → P' ≡ 2 * P + b
+    → P % d < d → P % d < half → r1 ≡ (P % d * 2) % (2 * half) + b → d ≤ r1
+    → (bit_or (((P / d % (2 * half)) * 2) % (2 * half)) 1 ≡ (P' / d) % (2 * half))
+      × ((r1 + 2 * half - d) % (2 * half) ≡ P' % d)
+      × ((r1 + 2 * half - d) % (2 * half) < d)
+restoring_step_nocarry_ge half P P' d b r1 hh hd hdM hb eqP' hrd hnc eqr1 hge =
+    let M : ℕ = 2 * half in
+    let hshl : (P % d * 2) % M ≡ P % d * 2 = mod-eq_of_lt (omega only (hnc)) in
+    let hr1_val : r1 ≡ 2 * (P % d) + b = omega only (eqr1, hshl) in
+    let hval_ge : d ≤ 2 * (P % d) + b = omega only (hr1_val, hge) in
+    let hval_lt : 2 * (P % d) + b < 2 * d = omega only (hrd, hb) in
+    let hq : (2 * P + b) / d ≡ 2 * (P / d) + 1 = div_step_ge P d b hd hval_ge hval_lt in
+    let hr : (2 * P + b) % d ≡ 2 * (P % d) + b - d = mod_step_ge P d b hd hval_ge hval_lt in
+    let hsub_eq : r1 + M - d ≡ (2 * (P % d) + b - d) + M = omega only (hr1_val, hval_ge) in
+    let hsub_mod : (r1 + M - d) % M ≡ 2 * (P % d) + b - d =
+        ap (λ z. z % M) hsub_eq
+        ∙ add-mod_right (2 * (P % d) + b - d) M
+        ∙ mod-eq_of_lt (omega only (hval_lt, hdM)) in
+    let q_goal : bit_or (((P / d % M) * 2) % M) 1 ≡ (P' / d) % M =
+        shl1_quot_one (P / d) half hh ∙ sym (ap (λ z. (z / d) % M) eqP' ∙ ap (λ z. z % M) hq) in
+    let r_goal : (r1 + M - d) % M ≡ P' % d =
+        hsub_mod ∙ sym (ap (λ z. z % d) eqP' ∙ hr) in
+    let r_lt : (r1 + M - d) % M < d = omega only (hsub_mod, hval_lt) in
+    (q_goal, r_goal, r_lt)
+
+pub restoring_step_nocarry_lt :
+    (half P P' d b r1 : ℕ)
+    → 0 < half → 0 < d → d < 2 * half → b ≤ 1 → P' ≡ 2 * P + b
+    → P % d < d → P % d < half → r1 ≡ (P % d * 2) % (2 * half) + b → r1 < d
+    → ((((P / d % (2 * half)) * 2) % (2 * half)) ≡ (P' / d) % (2 * half))
+      × (r1 ≡ P' % d)
+      × (r1 < d)
+restoring_step_nocarry_lt half P P' d b r1 hh hd _ _ eqP' _ hnc eqr1 hlt =
+    let M : ℕ = 2 * half in
+    let hshl : (P % d * 2) % M ≡ P % d * 2 = mod-eq_of_lt (omega only (hnc)) in
+    let hr1_val : r1 ≡ 2 * (P % d) + b = omega only (eqr1, hshl) in
+    let hval_lt : 2 * (P % d) + b < d = omega only (hr1_val, hlt) in
+    let hq : (2 * P + b) / d ≡ 2 * (P / d) = div_step_lt P d b hd hval_lt in
+    let hr : (2 * P + b) % d ≡ 2 * (P % d) + b = mod_step_lt P d b hd hval_lt in
+    let q_goal : ((P / d % M) * 2) % M ≡ (P' / d) % M =
+        shl1_quot_zero (P / d) half hh ∙ sym (ap (λ z. (z / d) % M) eqP' ∙ ap (λ z. z % M) hq) in
+    let r_goal : r1 ≡ P' % d =
+        hr1_val ∙ sym (ap (λ z. z % d) eqP' ∙ hr) in
+    (q_goal, r_goal, hlt)
+
+pub shift_one_exact : (k w : ℕ) → k < w → (1 * 2 ^ k) % (2 ^ w) ≡ 2 ^ k
+shift_one_exact k w hlt =
+    let h1 : 2 ^ k < 2 ^ w = two-pow-lt-two-pow k w hlt in
+    let h2 : 1 * 2 ^ k ≡ 2 ^ k = omega in
+    ap (λ x. x % (2 ^ w)) h2 ∙ mod-eq_of_lt h1
+
+pub mulsub_rem_exact :
+    (M D d : ℕ) → 0 < d → d < M → 0 < M
+    → (D % M + M - ((D / d) % M * d) % M) % M ≡ D % d
+mulsub_rem_exact M D d hd hdM hM =
+    let q : ℕ = D / d in
+    let r : ℕ = D % d in
+    let p : ℕ = (q % M * d) % M in
+    let hr : r < d = mod-lt D hd in
+    let hp : p < M = mod-lt (q % M * d) hM in
+    let eqD : q * d + r ≡ D = div-add-mod' D d in
+    let eqQ : q / M * M + q % M ≡ q = div-add-mod' q M in
+    let eqP : (q % M * d) / M * M + p ≡ q % M * d = div-add-mod' (q % M * d) M in
+    let e1 : q * d ≡ (q / M * M + q % M) * d = ap (λ x. x * d) (sym eqQ) in
+    let e2 : (q / M * M + q % M) * d ≡ q / M * M * d + q % M * d = add-mul (q / M * M) (q % M) d in
+    let e3 : q / M * M * d ≡ q / M * d * M = mul_right_comm (q / M) M d in
+    let e4 : (q / M * d + (q % M * d) / M) * M ≡ q / M * d * M + (q % M * d) / M * M =
+        add-mul (q / M * d) ((q % M * d) / M) M in
+    let decomp : D ≡ (q / M * d + (q % M * d) / M) * M + (p + r) = omega only (eqD, eqP, e1, e2, e3, e4) in
+    let hmodD : D % M ≡ (p + r) % M =
+        ap (λ x. x % M) decomp ∙ mul-add-mod_self_right (q / M * d + (q % M * d) / M) M (p + r) in
+    let cases : (p + r < M) ⊎ (M ≤ p + r) = omega in
+    elim cases [
+      inl hlt ↦
+        let hDm : D % M ≡ p + r = hmodD ∙ mod-eq_of_lt hlt in
+        let eqSub : D % M + M - p ≡ r + M = omega only (hDm) in
+        ap (λ x. x % M) eqSub ∙ add-mod_right r M ∙ mod-eq_of_lt (omega only (hr, hdM))
+    | inr hge ↦
+        let hsublt : p + r - M < M = omega only (hp, hr, hdM, hge) in
+        let hDm : D % M ≡ p + r - M =
+            hmodD ∙ mod-eq-sub-mod hge ∙ mod-eq_of_lt hsublt in
+        let eqSub : D % M + M - p ≡ r = omega only (hDm, hge) in
+        ap (λ x. x % M) eqSub ∙ mod-eq_of_lt (omega only (hr, hdM))
+    ]
+
+-- ============================================================================
+-- 3. Power-of-2 alignment mask == division & idempotence (AdaptiveCpp)
+-- ============================================================================
+
+pub pow2_le_128 : (s : ℕ) → s ≤ 7 → (0 < 2 ^ s) × (2 ^ s ≤ 128)
+pow2_le_128 s hs = (two-pow-pos s, omega (two-pow-le-two-pow s 7 hs))
+
+pub align_up_div_props :
+    (off s : ℕ) → s ≤ 7
+    → (off ≤ align_up_div_spec off s)
+      × (align_up_div_spec off s % 2 ^ s ≡ 0)
+      × (align_up_div_spec off s < off + 2 ^ s)
+align_up_div_props off s hs =
+    let a = 2 ^ s in
+    let ha_pos : 0 < a = (pow2_le_128 s hs).0 in
+    let num = off + a - 1 in
+    let dm : (num / a) * a + num % a ≡ num = div-add-mod' num a in
+    let hr_lt : num % a < a = mod-lt num ha_pos in
+    (omega (ha_pos, dm, hr_lt), mul-mod_left (num / a) a, omega (ha_pos, dm, hr_lt))
+
+pub align_up_mask_eq_div :
+    (off s : ℕ) → s ≤ 7 → off + 2 ^ s < U64_MOD
+    → bit_and (off + 2 ^ s - 1) (U64_MOD - 2 ^ s) ≡ align_up_div_spec off s
+align_up_mask_eq_div off s hs hbound =
+    bit_and_clear_low_bits 64 s (off + 2 ^ s - 1) (omega hs) (omega (hbound, (pow2_le_128 s hs).0))
+
+pub align_up_div_idempotent :
+    (off s : ℕ) → s ≤ 7
+    → align_up_div_spec (align_up_div_spec off s) s ≡ align_up_div_spec off s
+align_up_div_idempotent off s hs =
+    let pr = align_up_div_props off s hs in
+    let ha_pos = (pow2_le_128 s hs).0 in
+    let pr2 = align_up_div_props (align_up_div_spec off s) s hs in
+    let a = 2 ^ s in
+    let y = align_up_div_spec off s in
+    let y2 = align_up_div_spec y s in
+    let dm1 : (y / a) * a + y % a ≡ y = div-add-mod' y a in
+    let dm2 : (y2 / a) * a + y2 % a ≡ y2 = div-add-mod' y2 a in
+    let e1 : (y / a) * a ≡ y = omega (pr.1, dm1) in
+    let e2 : (y2 / a) * a ≡ y2 = omega (pr2.1, dm2) in
+    let hle_q : y / a ≤ y2 / a = (le-div_iff_mul-le ha_pos).1 (omega (e1, pr2.0)) in
+    let hlt_q : y2 / a < y / a + 1 = (div-lt_iff_lt-mul ha_pos).1 (omega (e1, pr2.2, ha_pos)) in
+    let heq_q : y2 / a ≡ y / a = omega (hle_q, hlt_q) in
+    sym e2 ∙ ap (λ q. q * a) heq_q ∙ e1
+
+-- ============================================================================
+-- 4. 32-bit masked rotation & 4-fold branchless Mersenne mod-31 (memtest_vulkan)
+-- ============================================================================
+
+pub masked_rshift_eq_mod32 : (s : ℕ) → rshift_masked s ≡ (32 - s) % 32
+masked_rshift_eq_mod32 s = bit_and_two_pow_sub_one 5 (32 - s)
+
+pub masked_rshift_lt_32 : (s : ℕ) → rshift_masked s < 32
+masked_rshift_lt_32 s = omega only (masked_rshift_eq_mod32 s)
+
+pub masked_rshift_zero : rshift_masked 0 ≡ 0
+masked_rshift_zero = refl
+
+pub masked_rshift_pos : (s : ℕ) → 0 < s → s < 32 → rshift_masked s ≡ 32 - s
+masked_rshift_pos s hpos hlt = omega only (masked_rshift_eq_mod32 s, hpos, hlt)
+
+pub rot32_bit_or_eq_rotate_left :
+    (x s : ℕ) → x < U32_MOD → 0 < s → s < 32
+    → bit_or ((x * 2 ^ s) % U32_MOD) (x / 2 ^ (32 - s)) ≡ rotate_left 32 x s
+rot32_bit_or_eq_rotate_left x s hx hpos hlt =
+    let r = 32 - s in
+    let hsum : r + s ≡ 32 = omega only (hlt) in
+    let hpow : 2 ^ r * 2 ^ s ≡ U32_MOD = sym (pow-add 2 r s) ∙ ap (λ e. 2 ^ e) hsum in
+    let hps : 0 < 2 ^ s = two-pow-pos s in
+    let hpr : 0 < 2 ^ r = two-pow-pos r in
+    let q = x / 2 ^ r in
+    let m = x % 2 ^ r in
+    let hdm : q * 2 ^ r + m ≡ x = div-add-mod' x (2 ^ r) in
+    let hm_lt : m < 2 ^ r = mod-lt x hpr in
+    let hq_lt : q < 2 ^ s =
+        let hx' : x < 2 ^ s * 2 ^ r = omega only (hx, hpow) in
+        (div-lt_iff_lt-mul hpr).1 hx' in
+    let hms_lt : m * 2 ^ s < U32_MOD =
+        let h1 : (m + 1) * 2 ^ s ≤ 2 ^ r * 2 ^ s = mul-le-mul_right (2 ^ s) (omega only (hm_lt)) in
+        omega only (h1, hpow, hps) in
+    let hmul_split : x * 2 ^ s ≡ m * 2 ^ s + q * U32_MOD =
+        let e1 : x * 2 ^ s ≡ (q * 2 ^ r + m) * 2 ^ s = ap (λ t. t * 2 ^ s) (sym hdm) in
+        let e2 : (q * 2 ^ r + m) * 2 ^ s ≡ q * (2 ^ r * 2 ^ s) + m * 2 ^ s = omega in
+        let e3 : q * (2 ^ r * 2 ^ s) + m * 2 ^ s ≡ m * 2 ^ s + q * U32_MOD =
+            ap (λ t. q * t + m * 2 ^ s) hpow ∙ omega in
+        e1 ∙ e2 ∙ e3 in
+    let hmod_lhs : (x * 2 ^ s) % U32_MOD ≡ m * 2 ^ s =
+        ap (λ t. t % U32_MOD) hmul_split
+        ∙ add-mul-mod_self_right (m * 2 ^ s) q U32_MOD
+        ∙ mod-eq_of_lt hms_lt in
+    let hor : bit_or ((x * 2 ^ s) % U32_MOD) q ≡ m * 2 ^ s + q =
+        ap (λ t. bit_or t q) hmod_lhs ∙ mul-two-pow-bit_or s m q hq_lt in
+    let htot_lt : m * 2 ^ s + q < U32_MOD =
+        let h1 : (m + 1) * 2 ^ s ≤ 2 ^ r * 2 ^ s = mul-le-mul_right (2 ^ s) (omega only (hm_lt)) in
+        omega only (h1, hpow, hq_lt) in
+    let htot_mod : (x * 2 ^ s + q) % U32_MOD ≡ m * 2 ^ s + q =
+        let e1 : x * 2 ^ s + q ≡ (m * 2 ^ s + q) + q * U32_MOD = omega only (hmul_split) in
+        ap (λ t. t % U32_MOD) e1
+        ∙ add-mul-mod_self_right (m * 2 ^ s + q) q U32_MOD
+        ∙ mod-eq_of_lt htot_lt in
+    let hs_mod : s % 32 ≡ s = omega only (hlt) in
+    let hr_mod : (32 - s) % 32 ≡ r = omega only (hpos, hlt) in
+    let hrr : 32 - (32 - s) % 32 ≡ s = omega only (hr_mod, hlt) in
+    let hrot : rotate_left 32 x s ≡ (x * 2 ^ s + q) % U32_MOD =
+        grind only (hs_mod, hr_mod, hrr) in
+    hor ∙ sym htot_mod ∙ sym hrot
+
+pub rot32_zero_eq_self : (x : ℕ) → x < U32_MOD → rotate_left 32 x 0 ≡ x
+rot32_zero_eq_self x hx = omega only (hx)
+
+pub rot31_guarded_eq_spec : (x : ℕ) → x < U32_MOD → rot31_guarded x ≡ rot31_spec x
+rot31_guarded_eq_spec x hx =
+    let s = x % 31 in
+    let hs_lt : s < 31 = omega in
+    let cases : (s ≡ 0) ⊎ (0 < s) = omega in
+    elim cases [
+      | inl sz ↦
+            let h0 = rot32_zero_eq_self x hx in
+            let hm = mod-eq_of_lt hx in
+            grind only (sz, h0, hm)
+      | inr sp ↦
+            let hr = rot32_bit_or_eq_rotate_left x s hx sp (omega only (hs_lt)) in
+            grind only (sp, hr)
+    ]
+
+pub rot31_masked_eq_guarded : (x : ℕ) → x < U32_MOD → rot31_masked x ≡ rot31_guarded x
+rot31_masked_eq_guarded x hx =
+    let s = x % 31 in
+    let hs_lt : s < 31 = omega in
+    let cases : (s ≡ 0) ⊎ (0 < s) = omega in
+    elim cases [
+      | inl sz ↦
+            let hm : x % U32_MOD ≡ x = mod-eq_of_lt hx in
+            let hr0 : rshift_masked 0 ≡ 0 = refl in
+            let hor : bit_or x x ≡ x = bit_or_self x in
+            grind only (sz, hm, hr0, hor)
+      | inr sp ↦
+            let hrs : rshift_masked s ≡ 32 - s = masked_rshift_pos s sp (omega only (hs_lt)) in
+            grind only (sp, hrs)
+    ]
+
+pub rot31_masked_eq_spec : (x : ℕ) → x < U32_MOD → rot31_masked x ≡ rot31_spec x
+rot31_masked_eq_spec x hx = rot31_masked_eq_guarded x hx ∙ rot31_guarded_eq_spec x hx
+
+pub mersenne_mod31_eq : (x : ℕ) → x < U32_MOD → mersenne_mod31_spec x ≡ x % 31
+mersenne_mod31_eq x hx =
+    let m1 : bit_and x 32767 ≡ x % 32768 = bit_and_two_pow_sub_one 15 x in
+    let s1 = x % 32768 + x / 32768 in
+    let hs1_lt : s1 ≤ 163838 = omega only (hx) in
+    let hs1_mod : s1 % 31 ≡ x % 31 = omega only (hx) in
+    let m2 : bit_and s1 1023 ≡ s1 % 1024 = bit_and_two_pow_sub_one 10 s1 in
+    let s2 = s1 % 1024 + s1 / 1024 in
+    let hs2_lt : s2 ≤ 1182 = omega only (hs1_lt) in
+    let hs2_mod : s2 % 31 ≡ s1 % 31 = omega only (hs1_lt) in
+    let m3 : bit_and s2 31 ≡ s2 % 32 = bit_and_two_pow_sub_one 5 s2 in
+    let s3 = s2 % 32 + s2 / 32 in
+    let hs3_lt : s3 ≤ 67 = omega only (hs2_lt) in
+    let hs3_mod : s3 % 31 ≡ s2 % 31 = omega only (hs2_lt) in
+    let m4 : bit_and s3 31 ≡ s3 % 32 = bit_and_two_pow_sub_one 5 s3 in
+    let s4 = s3 % 32 + s3 / 32 in
+    let hs4_lt : s4 ≤ 33 = omega only (hs3_lt) in
+    let hs4_mod : s4 % 31 ≡ s3 % 31 = omega only (hs3_lt) in
+    grind only (m1, m2, m3, m4, hs1_mod, hs2_mod, hs3_mod, hs4_mod, hs4_lt)

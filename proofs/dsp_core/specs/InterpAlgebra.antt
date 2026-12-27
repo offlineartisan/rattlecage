@@ -1,0 +1,367 @@
+-- SPDX-License-Identifier: MIT
+-- Portable interpolation, 3D LUT (trilinear & tetrahedral), 2D separable bicubic /
+-- Catmull-Rom convolution, SPH Poly6/Spiky radial kernels, and RGB-to-Hue/HSV/HSL specs.
+-- Promoted from permissive GPU-stream proofs (`shapeshift-labs-ink-studio` MIT,
+-- `ds4` MIT, `CubbyFlow` MIT, `drjit` BSD-3-Clause).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌
+from Rattle.dsp_core.specs.Crossfade use crossfade_q
+from Rattle.dsp_core.specs.Dot use dot_seq_q
+from Rattle.dsp_core.specs.Geom use robust_max_spec, robust_min_spec
+from Rattle.dsp_core.specs.Lanes use one64, two64, zero64
+from Rattle.dsp_core.specs.R2cFft use q_half
+from RattleIeee.Arithmetic use add, div, mul, sub, ties_away, to_whole, toward_negative
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Convert use rounded
+from RattleIeee.Float use Float, Format, binary32, binary64, fin, with_sign
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Bool use Bool, cond, false
+
+-- ============================================================================
+-- 1. 3D RGB LUT indexing, trilinear & tetrahedral interpolation
+-- ============================================================================
+
+abbrev pub lut3d_idx : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+lut3d_idx size r g b c = r * 3 + g * (size * 3) + b * (size * (size * 3)) + c
+
+abbrev pub lut3d_linear_idx : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+lut3d_linear_idx size r g b c = ((b * size + g) * size + r) * 3 + c
+
+abbrev pub lerp64 : Float → Float → Float → Float
+lerp64 a b t = add binary64 (mul binary64 a (sub binary64 one64 t)) (mul binary64 b t)
+
+abbrev pub trilinear_eval_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+trilinear_eval_q fx fy fz c000 c100 c010 c110 c001 c101 c011 c111 =
+    crossfade_q
+        (crossfade_q (crossfade_q c000 c100 fx) (crossfade_q c010 c110 fx) fy)
+        (crossfade_q (crossfade_q c001 c101 fx) (crossfade_q c011 c111 fx) fy)
+        fz
+
+abbrev pub trilinear_eval_f64 :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+trilinear_eval_f64 fx fy fz c000 c100 c010 c110 c001 c101 c011 c111 =
+    lerp64
+        (lerp64 (lerp64 c000 c100 fx) (lerp64 c010 c110 fx) fy)
+        (lerp64 (lerp64 c001 c101 fx) (lerp64 c011 c111 fx) fy)
+        fz
+
+abbrev pub tet_eval_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+tet_eval_q u v w c0 c1 c2 c3 =
+    (𝟙 -ℚ u) *ℚ c0 +ℚ (u -ℚ v) *ℚ c1 +ℚ (v -ℚ w) *ℚ c2 +ℚ w *ℚ c3
+
+abbrev pub tet_eval_f64 : Float → Float → Float → Float → Float → Float → Float → Float
+tet_eval_f64 u v w c0 c1 c2 c3 =
+    add binary64
+        (add binary64
+            (add binary64
+                (mul binary64 (sub binary64 one64 u) c0)
+                (mul binary64 (sub binary64 u v) c1))
+            (mul binary64 (sub binary64 v w) c2))
+        (mul binary64 w c3)
+
+abbrev pub tet_select_branch6 {ℓ} : {A : Type ℓ} → (A → A → Bool) → A → A → A → (A × A × A × ℕ × ℕ)
+tet_select_branch6 ltb fx fy fz =
+    cond (ltb fx fy)
+        (cond (ltb fx fz)
+            (cond (ltb fy fz)
+                (fz, fy, fx, 2, 2)
+                (fy, fz, fx, 1, 2))
+            (fy, fx, fz, 1, 0))
+        (cond (ltb fy fz)
+            (cond (ltb fx fz)
+                (fz, fx, fy, 2, 1)
+                (fx, fz, fy, 0, 1))
+            (fx, fy, fz, 0, 0))
+
+abbrev pub tet_select_sort {ℓ} : {A : Type ℓ} → (A → A → Bool) → A → A → A → (A × A × A × ℕ × ℕ)
+tet_select_sort {A = A} ltb fx fy fz =
+    let s1 : (A × A × ℕ × ℕ) = cond (ltb fx fy) (fy, fx, 1, 0) (fx, fy, 0, 1) in
+    let a1 = s1.0 in let b1 = s1.1 in let o1 = s1.2 in let o2 = s1.3 in
+    let s2 : (A × A × ℕ) = cond (ltb b1 fz) (fz, b1, 2) (b1, fz, o2) in
+    let b2 = s2.0 in let c2 = s2.1 in let o2b = s2.2 in
+    let s3 : (A × A × ℕ × ℕ) = cond (ltb a1 b2) (b2, a1, o2b, o1) (a1, b2, o1, o2b) in
+    let u = s3.0 in let v = s3.1 in let f1 = s3.2 in let f2 = s3.3 in
+    let pair = cond (eqb (f1 + f2) 1) 0 (cond (eqb (f1 + f2) 2) 1 2) in
+    (u, v, c2, f1, pair)
+
+abbrev pub pick_edge_q : ℕ → ℚ → ℚ → ℚ → ℚ
+pick_edge_q zero c100 _ _ = c100
+pick_edge_q (suc zero) _ c010 _ = c010
+pick_edge_q (suc (suc _)) _ _ c001 = c001
+
+abbrev pub pick_face_q : ℕ → ℚ → ℚ → ℚ → ℚ
+pick_face_q zero c110 _ _ = c110
+pick_face_q (suc zero) _ c101 _ = c101
+pick_face_q (suc (suc _)) _ _ c011 = c011
+
+abbrev pub tet_eval_cube_q :
+    (ℚ × ℚ × ℚ × ℕ × ℕ) → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+tet_eval_cube_q sel c000 c100 c010 c110 c001 c101 c011 c111 =
+    tet_eval_q sel.0 sel.1 sel.2
+        c000
+        (pick_edge_q sel.3 c100 c010 c001)
+        (pick_face_q sel.4 c110 c101 c011)
+        c111
+
+abbrev pub tet_branch6_f64 :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+tet_branch6_f64 fx fy fz c000 c100 c010 c110 c001 c101 c011 c111 =
+    cond (lt fx fy)
+        (cond (lt fx fz)
+            (cond (lt fy fz)
+                (tet_eval_f64 fz fy fx c000 c001 c011 c111)
+                (tet_eval_f64 fy fz fx c000 c010 c011 c111))
+            (tet_eval_f64 fy fx fz c000 c010 c110 c111))
+        (cond (lt fy fz)
+            (cond (lt fx fz)
+                (tet_eval_f64 fz fx fy c000 c001 c101 c111)
+                (tet_eval_f64 fx fz fy c000 c100 c101 c111))
+            (tet_eval_f64 fx fy fz c000 c100 c110 c111))
+
+-- ============================================================================
+-- 2. 2D separable convolution & Catmull-Rom (a = -0.5) bicubic spline specs
+-- ============================================================================
+
+abbrev pub half_neg64 : Float
+half_neg64 = of_bits binary64 0xbfe0000000000000
+
+abbrev pub three_halves64 : Float
+three_halves64 = of_bits binary64 0x3ff8000000000000
+
+abbrev pub five_halves64 : Float
+five_halves64 = of_bits binary64 0x4004000000000000
+
+abbrev pub four64 : Float
+four64 = of_bits binary64 0x4010000000000000
+
+abbrev pub max_u8_f64 : Float
+max_u8_f64 = of_bits binary64 0x406fe00000000000
+
+abbrev pub catmull_rom_f64_spec : Float → Float
+catmull_rom_f64_spec x =
+    let ax = with_sign false x in
+    let inner = add binary64 (mul binary64 (mul binary64 (sub binary64 (mul binary64 three_halves64 ax) five_halves64) ax) ax) one64 in
+    let outer = add binary64 (mul binary64 (sub binary64 (mul binary64 (add binary64 (mul binary64 half_neg64 ax) five_halves64) ax) four64) ax) two64 in
+    cond (lt ax one64) inner (cond (lt ax two64) outer zero64)
+
+abbrev pub clamp_round_u8_spec : Float → Float
+clamp_round_u8_spec v =
+    let r = to_whole ties_away binary64 v in
+    let c0 = cond (lt r zero64) zero64 r in
+    let c1 = cond (lt max_u8_f64 c0) max_u8_f64 c0 in
+    rounded binary32 c1
+
+abbrev pub sum_w_fn_q : (ℕ → ℚ) → ℕ → ℚ
+sum_w_fn_q _ zero = 𝟘
+sum_w_fn_q w (suc k) = sum_w_fn_q w k +ℚ w k
+
+abbrev pub conv2d_row_q : (ℕ → ℚ) → ℚ → (ℕ → ℚ) → ℕ → ℚ
+conv2d_row_q _ _ _ zero = 𝟘
+conv2d_row_q wx wy_val px_row (suc ix) =
+    conv2d_row_q wx wy_val px_row ix +ℚ px_row ix *ℚ (wx ix *ℚ wy_val)
+
+abbrev pub conv2d_q : (ℕ → ℚ) → (ℕ → ℚ) → (ℕ → ℕ → ℚ) → ℕ → ℕ → ℚ
+conv2d_q _ _ _ zero _ = 𝟘
+conv2d_q wx wy px (suc iy) nx =
+    conv2d_q wx wy px iy nx +ℚ conv2d_row_q wx (wy iy) (px iy) nx
+
+abbrev pub wsum2d_row_q : (ℕ → ℚ) → ℚ → ℕ → ℚ
+wsum2d_row_q _ _ zero = 𝟘
+wsum2d_row_q wx wy_val (suc ix) = wsum2d_row_q wx wy_val ix +ℚ wx ix *ℚ wy_val
+
+abbrev pub wsum2d_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℕ → ℚ
+wsum2d_q _ _ zero _ = 𝟘
+wsum2d_q wx wy (suc iy) nx = wsum2d_q wx wy iy nx +ℚ wsum2d_row_q wx (wy iy) nx
+
+abbrev pub sep_conv_q : (ℕ → ℚ) → (ℕ → ℚ) → (ℕ → ℕ → ℚ) → ℕ → ℕ → ℚ
+sep_conv_q _ _ _ zero _ = 𝟘
+sep_conv_q wx wy px (suc iy) nx =
+    sep_conv_q wx wy px iy nx +ℚ wy iy *ℚ dot_seq_q (px iy) wx nx
+
+abbrev pub q_two : ℚ
+q_two = 𝟙 +ℚ 𝟙
+
+abbrev pub q_four : ℚ
+q_four = q_two +ℚ q_two
+
+abbrev pub q_five : ℚ
+q_five = q_four +ℚ 𝟙
+
+abbrev pub q_six : ℚ
+q_six = q_five +ℚ 𝟙
+
+abbrev pub q_three_halves : ℚ
+q_three_halves = 𝟙 +ℚ q_half
+
+abbrev pub q_five_halves : ℚ
+q_five_halves = q_two +ℚ q_half
+
+abbrev pub cubic_inner_q : ℚ → ℚ
+cubic_inner_q x = (q_three_halves *ℚ x -ℚ q_five_halves) *ℚ x *ℚ x +ℚ 𝟙
+
+abbrev pub cubic_outer_q : ℚ → ℚ
+cubic_outer_q x = ((𝟘 -ℚ q_half) *ℚ x +ℚ q_five_halves) *ℚ x *ℚ x -ℚ q_four *ℚ x +ℚ q_two
+
+-- ============================================================================
+-- 3. SPH Poly6 and Spiky precomputed-reciprocal kernel specs (binary64 & ℚ)
+-- ============================================================================
+
+abbrev pub sph_five64 : Float
+sph_five64 = of_bits binary64 0x4014000000000000
+
+abbrev pub std3_value_core64 : Float → Float → Float → Float
+std3_value_core64 d inv_h2 coeff_w =
+    let d2 = mul binary64 d d in
+    let x = sub binary64 one64 (mul binary64 d2 inv_h2) in
+    mul binary64 (mul binary64 (mul binary64 coeff_w x) x) x
+
+abbrev pub std3_d1_core64 : Float → Float → Float → Float
+std3_d1_core64 d inv_h2 coeff_d1 =
+    let d2 = mul binary64 d d in
+    let x = sub binary64 one64 (mul binary64 d2 inv_h2) in
+    mul binary64 (mul binary64 (mul binary64 coeff_d1 d) x) x
+
+abbrev pub std3_d2_core64 : Float → Float → Float → Float
+std3_d2_core64 d inv_h2 coeff_d2 =
+    let d2 = mul binary64 d d in
+    let x = mul binary64 d2 inv_h2 in
+    mul binary64
+        (mul binary64 coeff_d2 (sub binary64 one64 x))
+        (sub binary64 (mul binary64 sph_five64 x) one64)
+
+abbrev pub spiky3_value_core64 : Float → Float → Float → Float
+spiky3_value_core64 d inv_h coeff_w =
+    let x = sub binary64 one64 (mul binary64 d inv_h) in
+    mul binary64 (mul binary64 (mul binary64 coeff_w x) x) x
+
+abbrev pub spiky3_d1_core64 : Float → Float → Float → Float
+spiky3_d1_core64 d inv_h coeff_d1 =
+    let x = sub binary64 one64 (mul binary64 d inv_h) in
+    mul binary64 (mul binary64 coeff_d1 x) x
+
+abbrev pub spiky3_d2_core64 : Float → Float → Float → Float
+spiky3_d2_core64 d inv_h coeff_d2 =
+    let x = sub binary64 one64 (mul binary64 d inv_h) in
+    mul binary64 coeff_d2 x
+
+abbrev pub poly6_w_opt_q : ℚ → ℚ → ℚ → ℚ
+poly6_w_opt_q coeff d inv_h2 =
+    let x = 𝟙 -ℚ (d *ℚ d) *ℚ inv_h2 in
+    ((coeff *ℚ x) *ℚ x) *ℚ x
+
+abbrev pub poly6_d1_opt_q : ℚ → ℚ → ℚ → ℚ
+poly6_d1_opt_q coeff d inv_h2 =
+    let x = 𝟙 -ℚ (d *ℚ d) *ℚ inv_h2 in
+    ((coeff *ℚ d) *ℚ x) *ℚ x
+
+abbrev pub poly6_d2_opt_q : ℚ → ℚ → ℚ → ℚ
+poly6_d2_opt_q coeff d inv_h2 =
+    let x = (d *ℚ d) *ℚ inv_h2 in
+    (coeff *ℚ (𝟙 -ℚ x)) *ℚ (q_five *ℚ x -ℚ 𝟙)
+
+abbrev pub spiky_w_opt_q : ℚ → ℚ → ℚ → ℚ
+spiky_w_opt_q coeff d inv_h =
+    let x = 𝟙 -ℚ d *ℚ inv_h in
+    ((coeff *ℚ x) *ℚ x) *ℚ x
+
+abbrev pub spiky_d1_opt_q : ℚ → ℚ → ℚ → ℚ
+spiky_d1_opt_q coeff d inv_h =
+    let x = 𝟙 -ℚ d *ℚ inv_h in
+    (coeff *ℚ x) *ℚ x
+
+abbrev pub spiky_d2_opt_q : ℚ → ℚ → ℚ → ℚ
+spiky_d2_opt_q coeff d inv_h =
+    let x = 𝟙 -ℚ d *ℚ inv_h in
+    coeff *ℚ x
+
+-- ============================================================================
+-- 4. Format-generic IEEE-754 RGB -> Hue / HSV / HSL color conversion specs
+-- ============================================================================
+
+abbrev pub zero_f : Float
+zero_f = fin false 0 (pos 0)
+
+abbrev pub half_f : Float
+half_f = fin false 1 (negsuc 0)
+
+abbrev pub one_f : Float
+one_f = fin false 1 (pos 0)
+
+abbrev pub two_f : Float
+two_f = fin false 1 (pos 1)
+
+abbrev pub four_f : Float
+four_f = fin false 1 (pos 2)
+
+abbrev pub sixth32_f : Float
+sixth32_f = fin false 11184811 (negsuc 25)
+
+abbrev pub sixth64_f : Float
+sixth64_f = fin false 6004799503160661 (negsuc 54)
+
+abbrev pub cmax3_spec : Float → Float → Float → Float
+cmax3_spec r g b = robust_max_spec (robust_max_spec r g) b
+
+abbrev pub cmin3_spec : Float → Float → Float → Float
+cmin3_spec r g b = robust_min_spec (robust_min_spec r g) b
+
+abbrev pub wrap_hue_spec : Format → Float → Float
+wrap_hue_spec fmt h = sub fmt h (to_whole toward_negative fmt h)
+
+abbrev pub rgb_to_hue_base_spec : Format → Float → Float → Float → Float → Float
+rgb_to_hue_base_spec fmt sixth r g b =
+    let cmax = cmax3_spec r g b in
+    let cmin = cmin3_spec r g b in
+    let delta = sub fmt cmax cmin in
+    let nz = lt zero_f delta in
+    let ds = cond nz delta one_f in
+    let h_raw =
+      cond (eq cmax r) (div fmt (sub fmt g b) ds)
+        (cond (eq cmax g) (add fmt two_f (div fmt (sub fmt b r) ds))
+          (add fmt four_f (div fmt (sub fmt r g) ds))) in
+    let h = cond nz (mul fmt h_raw sixth) zero_f in
+    wrap_hue_spec fmt h
+
+abbrev pub rgb_to_hue_factored_spec : Format → Float → Float → Float → Float → Float
+rgb_to_hue_factored_spec fmt sixth r g b =
+    let cmax = cmax3_spec r g b in
+    let cmin = cmin3_spec r g b in
+    let delta = sub fmt cmax cmin in
+    let nz = lt zero_f delta in
+    let ds = cond nz delta one_f in
+    let is_r = eq cmax r in
+    let is_g = eq cmax g in
+    let num = cond is_r (sub fmt g b) (cond is_g (sub fmt b r) (sub fmt r g)) in
+    let off = cond is_r zero_f (cond is_g two_f four_f) in
+    let h_raw = add fmt (div fmt num ds) off in
+    let h = cond nz (mul fmt h_raw sixth) zero_f in
+    wrap_hue_spec fmt h
+
+abbrev pub rgb_to_hue32_spec : Float → Float → Float → Float
+rgb_to_hue32_spec = rgb_to_hue_base_spec binary32 sixth32_f
+
+abbrev pub rgb_to_hue64_spec : Float → Float → Float → Float
+rgb_to_hue64_spec = rgb_to_hue_base_spec binary64 sixth64_f
+
+abbrev pub rgb_to_hsv_s_spec : Format → Float → Float → Float → Float
+rgb_to_hsv_s_spec fmt r g b =
+    let cmax = cmax3_spec r g b in
+    let cmin = cmin3_spec r g b in
+    let nz = lt zero_f cmax in
+    cond nz (div fmt (sub fmt cmax cmin) (cond nz cmax one_f)) zero_f
+
+abbrev pub rgb_to_hsl_l_spec : Format → Float → Float → Float → Float
+rgb_to_hsl_l_spec fmt r g b = mul fmt (add fmt (cmax3_spec r g b) (cmin3_spec r g b)) half_f
+
+abbrev pub rgb_to_hsl_s_spec : Format → Float → Float → Float → Float
+rgb_to_hsl_s_spec fmt r g b =
+    let cmax = cmax3_spec r g b in
+    let cmin = cmin3_spec r g b in
+    let sum_mm = add fmt cmax cmin in
+    let denom = sub fmt one_f (with_sign false (sub fmt sum_mm one_f)) in
+    let nz = lt zero_f denom in
+    cond nz (div fmt (sub fmt cmax cmin) (cond nz denom one_f)) zero_f

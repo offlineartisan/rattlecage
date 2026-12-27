@@ -1,0 +1,126 @@
+-- SPDX-License-Identifier: MIT
+-- Portable specifications for SWAR ASCII decimal parsing and RFC 4648 Base64 decoding.
+-- Promoted from permissive GPU-stream proofs (`fast_obj` MIT, `cgltf` MIT).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Convert use of_int, rounded
+from RattleIeee.Float use Float, binary32, binary64
+from RattleIntegers.Integer use pos
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from reals.Rational.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Path use ◌≡◌
+
+-- ============================================================================
+-- 1. SWAR ASCII decimal digit parsing & 18-digit decimal mantissa scaling
+-- ============================================================================
+
+-- Single ASCII decimal digit predicate ('0' = 48 .. '9' = 57).
+abbrev pub is_ascii_digit : ℕ → Bool
+is_ascii_digit b = leb 48 b && leb b 57
+
+-- Numeric value of an ASCII digit byte.
+abbrev pub digit_val : ℕ → ℕ
+digit_val b = b - 48
+
+-- Exact base-10 power in ℕ.
+abbrev pub pow10 : ℕ → ℕ
+pow10 zero = 1
+pow10 (suc k) = pow10 k * 10
+
+-- Scalar 4-byte ASCII digit predicate.
+abbrev pub is_4_digits_spec : ℕ → ℕ → ℕ → ℕ → Bool
+is_4_digits_spec b0 b1 b2 b3 =
+    is_ascii_digit b0 && is_ascii_digit b1 && is_ascii_digit b2 && is_ascii_digit b3
+
+-- Scalar 4-digit decimal value: ((d0 * 10 + d1) * 10 + d2) * 10 + d3.
+abbrev pub parse_4_digits_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+parse_4_digits_spec b0 b1 b2 b3 =
+    ((digit_val b0 * 10 + digit_val b1) * 10 + digit_val b2) * 10 + digit_val b3
+
+-- Recursive base-10 natural value of `len` ASCII digits starting at `start` in `bs`.
+abbrev pub dec_parse_nat : List ℕ → ℕ → ℕ → ℕ
+dec_parse_nat _ _ zero = 0
+dec_parse_nat bs start (suc k) = dec_parse_nat bs start k * 10 + digit_val (get_or bs (start + k) 0)
+
+-- Predicate asserting every byte in `[start, start + len)` is an ASCII decimal digit.
+abbrev pub all_digits_slice : List ℕ → ℕ → ℕ → Type 0
+all_digits_slice bs start len = (i : ℕ) → i < len → is_ascii_digit (get_or bs (start + i) 0) ≡ true
+
+-- Combined integer mantissa of integer part (`int_start`, `int_len`) and
+-- fractional part (`frac_start`, `frac_len`): `I * 10^f + F`.
+abbrev pub combined_mantissa : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+combined_mantissa bs int_start int_len frac_start frac_len =
+    dec_parse_nat bs int_start int_len * pow10 frac_len
+    + dec_parse_nat bs frac_start frac_len
+
+-- Cleared-denominator exact rational representation: `(I * 10^f + F) ∈ ℚ`.
+abbrev pub dec_cleared_q : ℕ → ℕ → ℕ → ℚ
+dec_cleared_q int_val frac_val frac_len =
+    nat int_val *ℚ nat (pow10 frac_len) +ℚ nat frac_val
+
+-- Binary64 split decimal scaling: `((double)I + (double)F / (double)10^f) * sign`, narrowed to binary32.
+abbrev pub scale_split_f32_spec : ℕ → ℕ → Float → Float → Float
+scale_split_f32_spec int_val frac_val div_pow10 sign =
+    let fi = of_int binary64 (pos int_val) in
+    let ff = of_int binary64 (pos frac_val) in
+    let sum = add binary64 fi (div binary64 ff div_pow10) in
+    rounded binary32 (mul binary64 sign sum)
+
+-- Binary64 combined mantissa scaling: `(double)mant * signed_inv_pow10`, narrowed to binary32.
+abbrev pub scale_mant_f32_spec : ℕ → Float → Float
+scale_mant_f32_spec mant signed_inv_pow10 =
+    rounded binary32 (mul binary64 (of_int binary64 (pos mant)) signed_inv_pow10)
+
+-- ============================================================================
+-- 2. RFC 4648 Base64 alphabet classification & 4-char -> 3-byte decoding
+-- ============================================================================
+
+-- Exact 256-entry RFC 4648 Base64 alphabet classification:
+-- 'A'..'Z' (65..90) -> 0..25, 'a'..'z' (97..122) -> 26..51,
+-- '0'..'9' (48..57) -> 52..61, '+' (43) -> 62, '/' (47) -> 63, all else -> 255.
+abbrev pub b64_val_spec : ℕ → ℕ
+b64_val_spec ch =
+    cond (leb 65 ch && leb ch 90) (ch - 65)
+        (cond (leb 97 ch && leb ch 122) (ch - 97 + 26)
+            (cond (leb 48 ch && leb ch 57) (ch - 48 + 52)
+                (cond (eqb ch 43) 62
+                    (cond (eqb ch 47) 63 255))))
+
+-- Number of Base64 characters required for `n` output bytes:
+-- 3k -> 4k, 3k+1 -> 4k+2, 3k+2 -> 4k+3.
+abbrev pub b64_needed_chars : ℕ → ℕ
+b64_needed_chars n =
+    (n / 3) * 4 + cond (eqb (n % 3) 0) 0 (n % 3 + 1)
+
+-- Whether every character in `src[0..k)` is a valid Base64 alphabet character (`< 64`).
+abbrev pub b64_all_valid : List ℕ → ℕ → Bool
+b64_all_valid _ zero = true
+b64_all_valid src (suc k) = b64_all_valid src k && ltb (b64_val_spec (get_or src k 0)) 64
+
+-- Exact decoded byte at output index `i`.
+abbrev pub b64_out_byte_spec : List ℕ → ℕ → ℕ
+b64_out_byte_spec src i =
+    cond (eqb (i % 3) 0)
+        (b64_val_spec (get_or src (4 * (i / 3)) 0) * 4
+            + b64_val_spec (get_or src (4 * (i / 3) + 1) 0) / 16)
+        (cond (eqb (i % 3) 1)
+            ((b64_val_spec (get_or src (4 * (i / 3) + 1) 0) % 16) * 16
+                + b64_val_spec (get_or src (4 * (i / 3) + 2) 0) / 4)
+            ((b64_val_spec (get_or src (4 * (i / 3) + 2) 0) % 4) * 64
+                + b64_val_spec (get_or src (4 * (i / 3) + 3) 0)))
+
+-- Expected residual buffered bit count at output index `i`: 0, 4, 2 cyclically.
+abbrev pub b64_rem_bits : ℕ → ℕ
+b64_rem_bits i = cond (eqb (i % 3) 0) 0 (cond (eqb (i % 3) 1) 4 2)
+
+-- Expected low `b64_rem_bits i` bits buffered at output index `i`.
+abbrev pub b64_rem_val : List ℕ → ℕ → ℕ
+b64_rem_val src i =
+    cond (eqb (i % 3) 0) 0
+        (cond (eqb (i % 3) 1)
+            (b64_val_spec (get_or src (4 * (i / 3) + 1) 0) % 16)
+            (b64_val_spec (get_or src (4 * (i / 3) + 2) 0) % 4))

@@ -1,0 +1,80 @@
+-- Exact integer division, reciprocal multiplication, power-of-2 alignment,
+-- restoring 2^w / d division, and Mersenne mod-31 / 32-bit rotation specifications.
+-- Promoted from uxlfoundation/oneDPL (`Apache-2.0 WITH LLVM-exception`),
+-- NVIDIA/cccl (`Apache-2.0 WITH LLVM-exception`), AdaptiveCpp/AdaptiveCpp (`BSD-2-Clause`),
+-- and GpuZelenograd/memtest_vulkan (`Zlib`).
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+pub from Rattle.core.specs.Numbers.Bits use rotate_left, rotate_right
+from Rattle.dsp_core.specs.Lanes use U32_MOD, U64_MOD
+from native.Bool use eqb, leb
+from std.Bool use cond
+
+-- ============================================================================
+-- 1. 64-bit / 128-bit ceiling-reciprocal exact integer binning (oneDPL)
+-- ============================================================================
+
+abbrev pub U128_MOD : ℕ
+U128_MOD = 2 ^ 128
+
+abbrev pub bin_exact : ℕ → ℕ → ℕ → ℕ
+bin_exact offset num_bins range = (offset * num_bins) / range
+
+abbrev pub mul_hi_nat : ℕ → ℕ → ℕ
+mul_hi_nat a b = (a * b) / U64_MOD
+
+abbrev pub bin_wide_nat : ℕ → ℕ → ℕ → ℕ
+bin_wide_nat offset frac frac2 =
+    let p1_hi = (offset * frac) / U64_MOD in
+    let p1_lo = (offset * frac) % U64_MOD in
+    let p2_hi = (offset * frac2) / U64_MOD in
+    p1_hi + cond (leb U64_MOD (p1_lo + p2_hi)) 1 0
+
+-- ============================================================================
+-- 2. Restoring binary division of 2^power by divisor (NVIDIA/cccl)
+-- ============================================================================
+
+abbrev pub pow2_quot : ℕ → ℕ → ℕ → ℕ
+pow2_quot width power divisor = (2 ^ power / divisor) % (2 ^ width)
+
+abbrev pub pow2_rem : ℕ → ℕ → ℕ
+pow2_rem power divisor = 2 ^ power % divisor
+
+abbrev pub pow2_prefix : ℕ → ℕ
+pow2_prefix zero = 0
+pow2_prefix (suc k) = 2 ^ k
+
+-- ============================================================================
+-- 3. Power-of-2 alignment (AdaptiveCpp)
+-- ============================================================================
+
+abbrev pub align_up_div_spec : ℕ → ℕ → ℕ
+align_up_div_spec off shift = ((off + 2 ^ shift - 1) / 2 ^ shift) * 2 ^ shift
+
+-- ============================================================================
+-- 4. Mersenne mod-31 reduction and masked 32-bit rotation (memtest_vulkan)
+-- ============================================================================
+
+abbrev pub rot31_spec : ℕ → ℕ
+rot31_spec x = rotate_left 32 x (x % 31)
+
+abbrev pub rot31_guarded : ℕ → ℕ
+rot31_guarded x =
+    cond (eqb (x % 31) 0)
+      (x % U32_MOD)
+      (bit_or ((x * 2 ^ (x % 31)) % U32_MOD) (x / 2 ^ (32 - x % 31)))
+
+abbrev pub rshift_masked : ℕ → ℕ
+rshift_masked s = bit_and (32 - s) 31
+
+abbrev pub rot31_masked : ℕ → ℕ
+rot31_masked x =
+    bit_or ((x * 2 ^ (x % 31)) % U32_MOD) (x / 2 ^ (rshift_masked (x % 31)))
+
+abbrev pub mersenne_mod31_spec : ℕ → ℕ
+mersenne_mod31_spec x =
+    let s1 = bit_and x 32767 + x / 32768 in
+    let s2 = bit_and s1 1023 + s1 / 1024 in
+    let s3 = bit_and s2 31 + s2 / 32 in
+    let s4 = bit_and s3 31 + s3 / 32 in
+    cond (leb 31 s4) (s4 - 31) s4

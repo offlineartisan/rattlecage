@@ -1,0 +1,824 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom Regime A lemmas for sorting, max-heaps, swap/frame preservation, ordered-table
+-- first-match lookup, 8-bit radix digit histograms, and linear-probing pigeonhole termination.
+-- Promoted from permissive GPU-stream proofs (`RAJA` BSD-3-Clause, `vksplat` Apache-2.0,
+-- `rspirv` Apache-2.0, `embree` Apache-2.0, `nvbench` Apache-2.0 WITH LLVM-exception).
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_bound, at_set_other, at_set_same, has_some, same_elements, same_or_not, swap_permutes
+from Rattle.dsp_core.specs.BlockQuant use sum_upto
+from Rattle.dsp_core.specs.Lanes use zero64
+from Rattle.dsp_core.specs.Lemmas.FftAlgebra use pow2_mono
+from Rattle.dsp_core.specs.Lemmas.ScheduleAlgebra use bit_and_two_pow_sub_one
+from Rattle.dsp_core.specs.SortSearch use
+    IsFirstMatch, IsFirstPairMatch, IsMaxHeap, KdFrameUnchanged, KdRangeSubset, SortedNat,
+    canonical_bits_spec, count_digit, count_occ_upto, f64_count_occ_upto, first_match_from,
+    first_match_idx, first_pair_match_from, first_pair_match_idx, occ_count_upto,
+    prefix_sum_buckets, probe_slot, radix_digit
+from RattleGenerated.Prelude use Some, drop, take
+from RattleIeee.Float use Float, is_nan, neg
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Bridge use le_prop
+from native.List use
+    Perm-length-eq, elements, get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne,
+    get_or-set_same, length, length-set, lengths, set, take-append-drop
+from native.Nat use add-mod_right, mod-add-mod, mod-eq_of_lt, mod-lt
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use
+    List, Mem, Perm, [], eq-or-mem_of_mem-cons, mem-cons_of_mem, mem-cons_self, not-mem-nil,
+    perm-append_right_iff, ◌++◌, ◌∷◌
+use std.List.Perm
+use std.Logic.Or
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Permutation, heap, and sorted-uniqueness lemmas (`RAJA`)
+-- ============================================================================
+
+pub perm_refl_eq : {A : Type 0} {xs ys : List A} → xs ≡ ys → Perm xs ys
+perm_refl_eq {xs} eq = subst (Perm xs) eq (Perm.refl xs)
+
+pub at_to_mem : {A : Type 0} (xs : List A) (i : ℕ) {x : A} → get_elem? xs i ≡ Some x → Mem x xs
+at_to_mem [] _ h = absurd (grind only h)
+at_to_mem (y ∷ _) zero {x} h =
+    let e : x ≡ y = grind only h in subst (λ z. Mem z _) (sym e) mem-cons_self
+at_to_mem (y ∷ rest) (suc i) h = mem-cons_of_mem y (at_to_mem rest i h)
+
+pub mem_all_le : (xs : List ℕ) (bound : ℕ)
+    → ((i x : ℕ) → get_elem? xs i ≡ Some x → x ≤ bound)
+    → (x : ℕ) → Mem x xs → x ≤ bound
+mem_all_le [] _ _ _ m = absurd (not-mem-nil m)
+mem_all_le (y ∷ rest) bound h x m =
+    Or.elim le_prop (eq-or-mem_of_mem-cons m)
+      (λ eq. subst (λ z. z ≤ bound) (sym eq) (h 0 y refl))
+      (λ rest_m. mem_all_le rest bound (λ i z at_z. h (suc i) z at_z) x rest_m)
+
+pub mem_all_ge : (xs : List ℕ) (bound : ℕ)
+    → ((i x : ℕ) → get_elem? xs i ≡ Some x → bound ≤ x)
+    → (x : ℕ) → Mem x xs → bound ≤ x
+mem_all_ge [] _ _ _ m = absurd (not-mem-nil m)
+mem_all_ge (y ∷ rest) bound h x m =
+    Or.elim le_prop (eq-or-mem_of_mem-cons m)
+      (λ eq. subst (λ z. bound ≤ z) (sym eq) (h 0 y refl))
+      (λ rest_m. mem_all_ge rest bound (λ i z at_z. h (suc i) z at_z) x rest_m)
+
+pub perm_all_le : (old new : List ℕ) (bound : ℕ)
+    → Perm old new
+    → ((i x : ℕ) → get_elem? old i ≡ Some x → x ≤ bound)
+    → (j y : ℕ) → get_elem? new j ≡ Some y → y ≤ bound
+unfolding Perm.mem_iff
+perm_all_le old new bound p h j y at_y =
+    mem_all_le old bound h y ((Perm.mem_iff p).1 (at_to_mem new j at_y))
+
+pub perm_all_ge : (old new : List ℕ) (bound : ℕ)
+    → Perm old new
+    → ((i x : ℕ) → get_elem? old i ≡ Some x → bound ≤ x)
+    → (j y : ℕ) → get_elem? new j ≡ Some y → bound ≤ y
+unfolding Perm.mem_iff
+perm_all_ge old new bound p h j y at_y =
+    mem_all_ge old bound h y ((Perm.mem_iff p).1 (at_to_mem new j at_y))
+
+pub at_drop_k : {A : Type 0} (xs : List A) (n k : ℕ) → get_elem? (drop n xs) k ≡ get_elem? xs (n + k)
+at_drop_k xs zero k = ap (get_elem? xs) omega
+at_drop_k [] (suc _) _ = refl
+at_drop_k (x ∷ rest) (suc n) k =
+    let eq : suc (n + k) ≡ suc n + k = omega in
+    at_drop_k rest n k ∙ ap (get_elem? (x ∷ rest)) eq
+
+pub drop_eq_of_tail : (old new : List ℕ) (end : ℕ)
+    → ((k : ℕ) → end ≤ k → get_elem? new k ≡ get_elem? old k)
+    → drop end new ≡ drop end old
+drop_eq_of_tail old new end tail =
+    same_elements (drop end new) (drop end old) λ i.
+      at_drop_k new end i ∙ tail (end + i) omega ∙ sym (at_drop_k old end i)
+
+pub perm_take_of_tail : (old new : List ℕ) (end : ℕ)
+    → Perm old new
+    → drop end new ≡ drop end old
+    → Perm (take end old) (take end new)
+perm_take_of_tail old new end p d_eq =
+    let p1 : Perm (take end old ++ drop end old) (take end new ++ drop end old) =
+      Perm.trans (perm_refl_eq (take-append-drop end old))
+        (Perm.trans p
+          (Perm.trans (perm_refl_eq (sym (take-append-drop end new)))
+            (perm_refl_eq (ap (λ d. take end new ++ d) d_eq)))) in
+    (perm-append_right_iff (drop end old)).0 p1
+
+heap_root_is_max_go : (fuel : ℕ) (xs : List ℕ) (hi i x r : ℕ)
+    → i < fuel
+    → IsMaxHeap xs 0 hi
+    → i < hi
+    → get_elem? xs i ≡ Some x
+    → get_elem? xs 0 ≡ Some r
+    → x ≤ r
+heap_root_is_max_go zero _ _ _ _ _ lt _ _ _ _ = absurd (omega only lt)
+heap_root_is_max_go (suc _) xs _ zero x r _ _ _ at_i at_0 = grind only (at_i, at_0)
+heap_root_is_max_go (suc fuel) xs hi (suc m) x r lt heap bound at_i at_0 =
+    let p = m / 2 in
+    let (y, at_p) = has_some xs p (omega only (bound, at_bound xs (suc m) at_i)) in
+    let step : x ≤ y = heap (suc m) x y omega bound omega at_i (grind only at_p) in
+    let rec : y ≤ r = heap_root_is_max_go fuel xs hi p y r omega heap omega at_p at_0 in
+    omega only (step, rec)
+
+pub heap_root_is_max : (xs : List ℕ) (hi i x r : ℕ)
+    → IsMaxHeap xs 0 hi
+    → i < hi
+    → get_elem? xs i ≡ Some x
+    → get_elem? xs 0 ≡ Some r
+    → x ≤ r
+heap_root_is_max xs hi i x r = heap_root_is_max_go (suc i) xs hi i x r omega
+
+pub set_overwrite : {A : Type 0} (xs : List A) (i : ℕ) (u v : A) → set (set xs i u) i v ≡ set xs i v
+set_overwrite xs i u v =
+    same_elements (set (set xs i u) i v) (set xs i v) λ k.
+      elim (same_or_not k i) [
+        | inl eq ↦
+            let len_c : (i < length xs) ⊎ (length xs ≤ i) = omega in
+            elim len_c [
+              | inl lt ↦
+                  ap (get_elem? (set (set xs i u) i v)) eq
+                  ∙ at_set_same (set xs i u) i v (grind only (lt, lengths))
+                  ∙ sym (ap (get_elem? (set xs i v)) eq ∙ at_set_same xs i v lt)
+              | inr ge ↦ grind only (eq, ge, lengths, elements)
+            ]
+        | inr neq ↦
+            at_set_other (set xs i u) i k v neq ∙ at_set_other xs i k u neq ∙ sym (at_set_other xs i k v neq)
+      ]
+
+pub shift_step_perm : (xs : List ℕ) (hole val prev : ℕ)
+    → 0 < hole
+    → hole < length xs
+    → get_elem? xs (hole - 1) ≡ Some prev
+    → Perm (set xs hole val) (set (set xs hole prev) (hole - 1) val)
+shift_step_perm xs hole val prev pos bound at_prev =
+    let cur = set xs hole val in
+    let at_h : get_elem? cur hole ≡ Some val = at_set_same xs hole val bound in
+    let at_p : get_elem? cur (hole - 1) ≡ Some prev = at_set_other xs hole (hole - 1) val omega ∙ at_prev in
+    let sw : Perm cur (set (set cur hole prev) (hole - 1) val) =
+      Perm.symm (swap_permutes cur hole (hole - 1) at_h at_p) in
+    let eq : set (set cur hole prev) (hole - 1) val ≡ set (set xs hole prev) (hole - 1) val =
+      ap (λ l. set l (hole - 1) val) (set_overwrite xs hole val prev) in
+    subst (Perm cur) eq sw
+
+pub set_same_eq : {A : Type 0} (xs : List A) (i : ℕ) (v : A)
+    → get_elem? xs i ≡ Some v → set xs i v ≡ xs
+set_same_eq xs i v at_i =
+    same_elements (set xs i v) xs λ k.
+      elim (same_or_not k i) [
+        | inl eq ↦ ap (get_elem? (set xs i v)) eq ∙ at_set_same xs i v (at_bound xs i at_i) ∙ sym (ap (get_elem? xs) eq ∙ at_i)
+        | inr neq ↦ at_set_other xs i k v neq
+      ]
+
+sorted_tail : (x : ℕ) (xs : List ℕ) → SortedNat (x ∷ xs) → SortedNat xs
+sorted_tail x xs s i j a b lt ai aj = s (suc i) (suc j) a b omega ai aj
+
+sorted_head_le : (x : ℕ) (xs : List ℕ) → SortedNat (x ∷ xs) → (i y : ℕ) → get_elem? (x ∷ xs) i ≡ Some y → x ≤ y
+sorted_head_le x _ _ zero y at_y = grind only at_y
+sorted_head_le x xs s (suc i) y at_y = s 0 (suc i) x y omega refl at_y
+
+pub sorted_perm_unique : (xs ys : List ℕ) → Perm xs ys → SortedNat xs → SortedNat ys → xs ≡ ys
+sorted_perm_unique [] [] _ _ _ = refl
+sorted_perm_unique [] (y ∷ ys) p _ _ = absurd (omega only (Perm-length-eq p, lengths))
+sorted_perm_unique (x ∷ xs) [] p _ _ = absurd (omega only (Perm-length-eq p, lengths))
+sorted_perm_unique (x ∷ xs) (y ∷ ys) p sx sy =
+    let x_le_y : x ≤ y = perm_all_ge (x ∷ xs) (y ∷ ys) x p (sorted_head_le x xs sx) 0 y refl in
+    let y_le_x : y ≤ x = perm_all_ge (y ∷ ys) (x ∷ xs) y (Perm.symm p) (sorted_head_le y ys sy) 0 x refl in
+    let xy : x ≡ y = omega only (x_le_y, y_le_x) in
+    let p' : Perm (x ∷ xs) (x ∷ ys) = subst (λ z. Perm (x ∷ xs) (z ∷ ys)) (sym xy) p in
+    let p_tail : Perm xs ys = Perm.cons_inv p' in
+    let rest_eq : xs ≡ ys = sorted_perm_unique xs ys p_tail (sorted_tail x xs sx) (sorted_tail y ys sy) in
+    λ i. xy i ∷ rest_eq i
+
+-- ============================================================================
+-- 2. In-place swap and range-frame preservation lemmas (`vksplat`)
+-- ============================================================================
+
+pub swap_len : (xs : List ℕ) (a b x y : ℕ) → length (set (set xs a y) b x) ≡ length xs
+swap_len xs a b x y = length-set (set xs a y) b x ∙ length-set xs a y
+
+pub swap_read_a : (xs : List ℕ) (a b x y : ℕ)
+    → a < length xs → b < length xs
+    → get_elem? xs a ≡ some x
+    → get_elem? xs b ≡ some y
+    → get_or (set (set xs a y) b x) a 0 ≡ get_or xs b 0
+swap_read_a xs a b x y ha hb at_a at_b =
+    let hget_b : get_or xs b 0 ≡ y = grind_qf only (get_elem?-eq-get_or xs 0 hb, at_b) in
+    let hget_a : get_or xs a 0 ≡ x = grind_qf only (get_elem?-eq-get_or xs 0 ha, at_a) in
+    let eq_or_ne : (a ≡ b) ⊎ (a ≢ b) = omega in
+    elim eq_or_ne [
+      | inl eq_ab ↦
+          let hxy : x ≡ y = grind only (eq_ab, at_a, at_b) in
+          let hset : get_or (set (set xs a y) b x) a 0 ≡ x =
+            grind only (elements, length-set xs a y, eq_ab, ha, hb) in
+          hset ∙ hxy ∙ sym hget_b
+      | inr ne_ab ↦
+          let hset : get_or (set (set xs a y) b x) a 0 ≡ y =
+            grind only (elements, length-set xs a y, ne_ab, ha, hb) in
+          hset ∙ sym hget_b
+    ]
+
+pub swap_read_b : (xs : List ℕ) (a b x y : ℕ)
+    → a < length xs → b < length xs
+    → get_elem? xs a ≡ some x
+    → get_elem? xs b ≡ some y
+    → get_or (set (set xs a y) b x) b 0 ≡ get_or xs a 0
+swap_read_b xs a b x y ha hb at_a at_b =
+    let hget_a : get_or xs a 0 ≡ x = grind_qf only (get_elem?-eq-get_or xs 0 ha, at_a) in
+    let hset : get_or (set (set xs a y) b x) b 0 ≡ x =
+      grind only (elements, length-set xs a y, ha, hb) in
+    hset ∙ sym hget_a
+
+pub swap_read_other : (xs : List ℕ) (a b k x y : ℕ)
+    → k ≢ a → k ≢ b
+    → get_or (set (set xs a y) b x) k 0 ≡ get_or xs k 0
+swap_read_other xs a b k x y nka nkb =
+    grind only (elements, nka, nkb)
+
+pub swap_perm_fwd : (xs : List ℕ) (a b x y : ℕ)
+    → get_elem? xs a ≡ some x
+    → get_elem? xs b ≡ some y
+    → Perm xs (set (set xs a y) b x)
+swap_perm_fwd xs a b x y at_a at_b = Perm.symm (swap_permutes xs a b at_a at_b)
+
+pub frame_refl : (xs : List ℕ) (lo hi : ℕ) → KdFrameUnchanged xs xs lo hi
+frame_refl _ _ _ _ _ = refl
+
+pub subset_refl : (xs : List ℕ) (lo hi : ℕ) → KdRangeSubset xs xs lo hi
+subset_refl _ _ _ k hlo hhi = (k, hlo, hhi, refl)
+
+pub swap_frame : (orig xs : List ℕ) (lo hi a b x y : ℕ)
+    → lo ≤ a → a < hi → lo ≤ b → b < hi
+    → KdFrameUnchanged orig xs lo hi
+    → KdFrameUnchanged orig (set (set xs a y) b x) lo hi
+swap_frame orig xs lo hi a b x y hla ha hlb hb hf k hout =
+    let nka : k ≢ a = elim hout [ | inl h ↦ omega | inr h ↦ omega ] in
+    let nkb : k ≢ b = elim hout [ | inl h ↦ omega | inr h ↦ omega ] in
+    swap_read_other xs a b k x y nka nkb ∙ hf k hout
+
+pub swap_subset : (orig xs : List ℕ) (lo hi a b x y : ℕ)
+    → lo ≤ a → a < hi → lo ≤ b → b < hi
+    → a < length xs → b < length xs
+    → get_elem? xs a ≡ some x
+    → get_elem? xs b ≡ some y
+    → KdRangeSubset orig xs lo hi
+    → KdRangeSubset orig (set (set xs a y) b x) lo hi
+swap_subset orig xs lo hi a b x y hla ha hlb hb alen blen at_a at_b hsub k hlo hhi =
+    let ca : (k ≡ a) ⊎ (k ≢ a) = omega in
+    elim ca [
+      | inl eqa ↦
+          let (j, jl, jh, jeq) = hsub b hlb hb in
+          let hr : get_or (set (set xs a y) b x) k 0 ≡ get_or xs b 0 =
+            subst (λ idx. get_or (set (set xs a y) b x) idx 0 ≡ get_or xs b 0) (sym eqa)
+              (swap_read_a xs a b x y alen blen at_a at_b) in
+          (j, jl, jh, hr ∙ jeq)
+      | inr nea ↦
+          let cb : (k ≡ b) ⊎ (k ≢ b) = omega in
+          elim cb [
+            | inl eqb ↦
+                let (j, jl, jh, jeq) = hsub a hla ha in
+                let hr : get_or (set (set xs a y) b x) k 0 ≡ get_or xs a 0 =
+                  subst (λ idx. get_or (set (set xs a y) b x) idx 0 ≡ get_or xs a 0) (sym eqb)
+                    (swap_read_b xs a b x y alen blen at_a at_b) in
+                (j, jl, jh, hr ∙ jeq)
+            | inr neb ↦
+                let (j, jl, jh, jeq) = hsub k hlo hhi in
+                (j, jl, jh, swap_read_other xs a b k x y nea neb ∙ jeq)
+          ]
+    ]
+
+-- ============================================================================
+-- 3. Ordered-array first-match & pair-match uniqueness and soundness (`rspirv`)
+-- ============================================================================
+
+pub is_first_match_unique :
+    (xs : List ℕ) (key r1 r2 : ℕ)
+    → IsFirstMatch xs key r1 → IsFirstMatch xs key r2 → r1 ≡ r2
+is_first_match_unique xs key r1 r2 h1 h2 =
+    let c1 : (r1 < r2) ⊎ (r2 ≤ r1) = omega in
+    elim c1 [
+      | inl lt12 ↦
+          let hlt : r1 < length xs = omega only (lt12, h2.0) in
+          absurd (h2.2 r1 lt12 (h1.1 hlt))
+      | inr le21 ↦
+          let c2 : (r2 < r1) ⊎ (r1 ≡ r2) = omega only le21 in
+          elim c2 [
+            | inl lt21 ↦
+                let hlt : r2 < length xs = omega only (lt21, h1.0) in
+                absurd (h1.2 r2 lt21 (h2.1 hlt))
+            | inr eq12 ↦ eq12
+          ]
+    ]
+
+first_match_from_props :
+    (xs : List ℕ) (key idx : ℕ)
+    → let r = first_match_from xs key idx in
+      (idx ≤ r)
+      × (r ≤ idx + length xs)
+      × (r < idx + length xs → get_or xs (r - idx) 0 ≡ key)
+      × ((j : ℕ) → j < r - idx → get_or xs j 0 ≢ key)
+first_match_from_props [] key idx =
+    (omega, omega, λ hlt. absurd (omega only hlt), λ j hlt. absurd (omega only hlt))
+first_match_from_props (x ∷ rest) key idx =
+    go (eqb x key) refl (first_match_from_props rest key (suc idx))
+  where
+    go : (b : Bool) → eqb x key ≡ b
+        → (let r = first_match_from rest key (suc idx) in
+           (suc idx ≤ r)
+           × (r ≤ suc idx + length rest)
+           × (r < suc idx + length rest → get_or rest (r - suc idx) 0 ≡ key)
+           × ((j : ℕ) → j < r - suc idx → get_or rest j 0 ≢ key))
+        → let r = first_match_from (x ∷ rest) key idx in
+          (idx ≤ r)
+          × (r ≤ idx + length (x ∷ rest))
+          × (r < idx + length (x ∷ rest) → get_or (x ∷ rest) (r - idx) 0 ≡ key)
+          × ((j : ℕ) → j < r - idx → get_or (x ∷ rest) j 0 ≢ key)
+    go true heq _ =
+        let hxk : x ≡ key = grind only heq in
+        let hr : first_match_from (x ∷ rest) key idx ≡ idx = grind only heq in
+        ( omega only hr
+        , omega only hr
+        , λ _.
+            let hz : first_match_from (x ∷ rest) key idx - idx ≡ 0 = omega only hr in
+            ap (λ k. get_or (x ∷ rest) k 0) hz ∙ hxk
+        , λ j hlt. absurd (omega only (hr, hlt))
+        )
+    go false hne ih =
+        let hxk : x ≢ key = grind only hne in
+        let r = first_match_from rest key (suc idx) in
+        let hr : first_match_from (x ∷ rest) key idx ≡ r = grind only hne in
+        let hsub : r - idx ≡ suc (r - suc idx) = omega only ih.0 in
+        ( omega only (hr, ih.0)
+        , omega only (hr, ih.1)
+        , λ hlt.
+            let hlt' : r < suc idx + length rest = omega only (hr, hlt) in
+            let step : first_match_from (x ∷ rest) key idx - idx ≡ suc (r - suc idx) =
+                ap (λ v. v - idx) hr ∙ hsub in
+            ap (λ k. get_or (x ∷ rest) k 0) step ∙ ih.2 hlt'
+        , λ j hlt.
+            elim j as (λ jv. jv < first_match_from (x ∷ rest) key idx - idx → get_or (x ∷ rest) jv 0 ≢ key) [
+              | zero ↦ λ _. hxk
+              | suc j' ↦ λ hlt'. ih.3 j' (omega only (hr, ih.0, hlt'))
+            ] hlt
+        )
+
+pub first_match_idx_is_first : (xs : List ℕ) (key : ℕ) → IsFirstMatch xs key (first_match_idx xs key)
+first_match_idx_is_first xs key =
+    let p = first_match_from_props xs key 0 in
+    let hsub : first_match_idx xs key - 0 ≡ first_match_idx xs key = omega in
+    ( omega only p.1
+    , λ hlt.
+        let hlt' : first_match_idx xs key < 0 + length xs = omega only hlt in
+        sym (ap (λ k. get_or xs k 0) hsub) ∙ p.2 hlt'
+    , λ j hlt. p.3 j (omega only hlt)
+    )
+
+pub is_first_match_eq_spec :
+    (xs : List ℕ) (key r : ℕ) → IsFirstMatch xs key r → r ≡ first_match_idx xs key
+is_first_match_eq_spec xs key r hr =
+    is_first_match_unique xs key r (first_match_idx xs key) hr (first_match_idx_is_first xs key)
+
+pub is_first_pair_match_unique :
+    (ops tgs : List ℕ) (key tag r1 r2 : ℕ)
+    → IsFirstPairMatch ops tgs key tag r1
+    → IsFirstPairMatch ops tgs key tag r2
+    → r1 ≡ r2
+is_first_pair_match_unique ops tgs key tag r1 r2 h1 h2 =
+    let c1 : (r1 < r2) ⊎ (r2 ≤ r1) = omega in
+    elim c1 [
+      | inl lt12 ↦
+          let hlt : r1 < length ops = omega only (lt12, h2.0) in
+          let p = h1.1 hlt in
+          absurd (h2.2 r1 lt12 p.0 p.1)
+      | inr le21 ↦
+          let c2 : (r2 < r1) ⊎ (r1 ≡ r2) = omega only le21 in
+          elim c2 [
+            | inl lt21 ↦
+                let hlt : r2 < length ops = omega only (lt21, h1.0) in
+                let p = h2.1 hlt in
+                absurd (h1.2 r2 lt21 p.0 p.1)
+            | inr eq12 ↦ eq12
+          ]
+    ]
+
+first_pair_match_from_props :
+    (ops tgs : List ℕ) (key tag idx : ℕ)
+    → length ops ≡ length tgs
+    → let r = first_pair_match_from ops tgs key tag idx in
+      (idx ≤ r)
+      × (r ≤ idx + length ops)
+      × (r < idx + length ops → (get_or ops (r - idx) 0 ≡ key) × (get_or tgs (r - idx) 0 ≡ tag))
+      × ((j : ℕ) → j < r - idx → get_or ops j 0 ≡ key → get_or tgs j 0 ≢ tag)
+first_pair_match_from_props [] [] key tag idx hlen =
+    (omega, omega, λ hlt. absurd (omega only hlt), λ j hlt eop. absurd (omega only hlt))
+first_pair_match_from_props [] (_ ∷ _) _ _ _ hlen = absurd (omega only hlen)
+first_pair_match_from_props (_ ∷ _) [] _ _ _ hlen = absurd (omega only hlen)
+first_pair_match_from_props (op ∷ ops) (tg ∷ tgs) key tag idx hlen =
+    go (eqb op key && eqb tg tag) refl (first_pair_match_from_props ops tgs key tag (suc idx) (omega only hlen))
+  where
+    go : (b : Bool) → (eqb op key && eqb tg tag) ≡ b
+        → (let r = first_pair_match_from ops tgs key tag (suc idx) in
+           (suc idx ≤ r)
+           × (r ≤ suc idx + length ops)
+           × (r < suc idx + length ops
+               → (get_or ops (r - suc idx) 0 ≡ key) × (get_or tgs (r - suc idx) 0 ≡ tag))
+           × ((j : ℕ) → j < r - suc idx → get_or ops j 0 ≡ key → get_or tgs j 0 ≢ tag))
+        → let r = first_pair_match_from (op ∷ ops) (tg ∷ tgs) key tag idx in
+          (idx ≤ r)
+          × (r ≤ idx + length (op ∷ ops))
+          × (r < idx + length (op ∷ ops)
+              → (get_or (op ∷ ops) (r - idx) 0 ≡ key) × (get_or (tg ∷ tgs) (r - idx) 0 ≡ tag))
+          × ((j : ℕ) → j < r - idx → get_or (op ∷ ops) j 0 ≡ key → get_or (tg ∷ tgs) j 0 ≢ tag)
+    go true heq _ =
+        let hop : op ≡ key = grind only heq in
+        let htg : tg ≡ tag = grind only heq in
+        let hr : first_pair_match_from (op ∷ ops) (tg ∷ tgs) key tag idx ≡ idx = grind only heq in
+        ( omega only hr
+        , omega only hr
+        , λ _.
+            let hz : first_pair_match_from (op ∷ ops) (tg ∷ tgs) key tag idx - idx ≡ 0 = omega only hr in
+            ( ap (λ k. get_or (op ∷ ops) k 0) hz ∙ hop
+            , ap (λ k. get_or (tg ∷ tgs) k 0) hz ∙ htg
+            )
+        , λ j hlt eop. absurd (omega only (hr, hlt))
+        )
+    go false hne ih =
+        let hboth : op ≡ key → tg ≢ tag = λ eop etg. grind only (hne, eop, etg) in
+        let r = first_pair_match_from ops tgs key tag (suc idx) in
+        let hr : first_pair_match_from (op ∷ ops) (tg ∷ tgs) key tag idx ≡ r = grind only hne in
+        let hsub : r - idx ≡ suc (r - suc idx) = omega only ih.0 in
+        ( omega only (hr, ih.0)
+        , omega only (hr, ih.1)
+        , λ hlt.
+            let hlt' : r < suc idx + length ops = omega only (hr, hlt) in
+            let step : first_pair_match_from (op ∷ ops) (tg ∷ tgs) key tag idx - idx ≡ suc (r - suc idx) =
+                ap (λ v. v - idx) hr ∙ hsub in
+            let p = ih.2 hlt' in
+            ( ap (λ k. get_or (op ∷ ops) k 0) step ∙ p.0
+            , ap (λ k. get_or (tg ∷ tgs) k 0) step ∙ p.1
+            )
+        , λ j hlt.
+            elim j as (λ jv.
+                jv < first_pair_match_from (op ∷ ops) (tg ∷ tgs) key tag idx - idx
+                → get_or (op ∷ ops) jv 0 ≡ key → get_or (tg ∷ tgs) jv 0 ≢ tag) [
+              | zero ↦ λ _ eop. hboth eop
+              | suc j' ↦ λ hlt' eop. ih.3 j' (omega only (hr, ih.0, hlt')) eop
+            ] hlt
+        )
+
+pub first_pair_match_idx_is_first :
+    (ops tgs : List ℕ) (key tag : ℕ) → length ops ≡ length tgs
+    → IsFirstPairMatch ops tgs key tag (first_pair_match_idx ops tgs key tag)
+first_pair_match_idx_is_first ops tgs key tag hlen =
+    let p = first_pair_match_from_props ops tgs key tag 0 hlen in
+    let hsub : first_pair_match_idx ops tgs key tag - 0 ≡ first_pair_match_idx ops tgs key tag = omega in
+    ( omega only p.1
+    , λ hlt.
+        let hlt' : first_pair_match_idx ops tgs key tag < 0 + length ops = omega only hlt in
+        let q = p.2 hlt' in
+        ( sym (ap (λ k. get_or ops k 0) hsub) ∙ q.0
+        , sym (ap (λ k. get_or tgs k 0) hsub) ∙ q.1
+        )
+    , λ j hlt. p.3 j (omega only hlt)
+    )
+
+pub is_first_pair_match_eq_spec :
+    (ops tgs : List ℕ) (key tag r : ℕ) → length ops ≡ length tgs
+    → IsFirstPairMatch ops tgs key tag r
+    → r ≡ first_pair_match_idx ops tgs key tag
+is_first_pair_match_eq_spec ops tgs key tag r hlen hr =
+    is_first_pair_match_unique ops tgs key tag r (first_pair_match_idx ops tgs key tag)
+        hr (first_pair_match_idx_is_first ops tgs key tag hlen)
+
+-- ============================================================================
+-- 4. 8-bit radix digit histogram & single-bucket skip lemmas (`embree`)
+-- ============================================================================
+
+pub digit_mask_eq : (x p : ℕ) → bit_and (x / 2 ^ (p * 8)) 255 ≡ radix_digit p x
+unfolding radix_digit
+digit_mask_eq x p = bit_and_two_pow_sub_one 8 (x / 2 ^ (p * 8))
+
+pub digit_lt_256 : (x p : ℕ) → radix_digit p x < 256
+unfolding radix_digit
+digit_lt_256 x p =
+    let h : 0 < 256 = omega in
+    mod-lt (x / 2 ^ (p * 8)) h
+
+pub count_digit_le_len : (p b : ℕ) (xs : List ℕ) → count_digit p b xs ≤ length xs
+count_digit_le_len _ _ [] = omega
+count_digit_le_len p b (x ∷ rest) =
+    let ih = count_digit_le_len p b rest in
+    grind (ih)
+
+pub sum_upto_mono : (f : ℕ → ℕ) (a b : ℕ) → a ≤ b → sum_upto f a ≤ sum_upto f b
+sum_upto_mono f a zero h =
+    let ha : a ≡ 0 = omega only h in
+    rw ha (omega)
+sum_upto_mono f a (suc b) h =
+    let ih = sum_upto_mono f a b in
+    grind (ih, h)
+
+pub sum_upto_step : (f : ℕ → ℕ) (b : ℕ) → sum_upto f (b + 1) ≡ sum_upto f b + f b
+sum_upto_step f b =
+    let e : b + 1 ≡ suc b = omega in
+    ap (sum_upto f) e
+
+pub zero_slot_step :
+    (xs : List ℕ) (j k : ℕ)
+    → j < length xs
+    → ((i : ℕ) → i < j → get_or xs i 0 ≡ 0)
+    → k < j + 1
+    → get_or (set xs j 0) k 0 ≡ 0
+zero_slot_step xs j k hlen hprev hk =
+    let cases : (k ≡ j) ⊎ (k < j) = omega in
+    elim cases [
+      inl eq ↦ rw eq (get_or-set_same xs j 0 0 hlen)
+    | inr lt ↦
+        let ne : j ≢ k = λ e. omega in
+        get_or-set-ne xs j k 0 0 ne ∙ hprev k lt
+    ]
+
+pub hist_inc_step :
+    (counts : List ℕ) (d v p b x : ℕ) (rest : List ℕ)
+    → d < length counts
+    → get_or counts d 0 ≡ v
+    → d ≡ radix_digit p x
+    → get_or (set counts d (v + 1)) b 0 + count_digit p b rest
+      ≡ get_or counts b 0 + count_digit p b (x ∷ rest)
+hist_inc_step counts d v p b x rest hlen hv hd =
+    let cases : (b ≡ d) ⊎ (b ≢ d) = grind in
+    elim cases [
+      inl eq ↦
+        let hset : get_or (set counts d (v + 1)) d 0 ≡ v + 1 = get_or-set_same counts d (v + 1) 0 hlen in
+        let hbe : eqb (radix_digit p x) b ≡ true = (eqb-eq-true_iff (radix_digit p x) b).1 (sym hd ∙ sym eq) in
+        rw eq (grind (hset, hv, hbe))
+    | inr ne ↦
+        let hne : d ≢ b = λ e. ne (sym e) in
+        let hset : get_or (set counts d (v + 1)) b 0 ≡ get_or counts b 0 = get_or-set-ne counts d b (v + 1) 0 hne in
+        let hbe : eqb (radix_digit p x) b ≡ false = (eqb-eq-false_iff (radix_digit p x) b).1 (λ e. ne (sym e ∙ sym hd)) in
+        grind (hset, hbe)
+    ]
+
+pub slot_inc_same :
+    (cs : List ℕ) (q d v b x : ℕ) (rest : List ℕ)
+    → q * 256 + d < length cs
+    → get_or cs (q * 256 + d) 0 ≡ v
+    → d ≡ radix_digit q x
+    → get_or (set cs (q * 256 + d) (v + 1)) (q * 256 + b) 0 + count_digit q b rest
+      ≡ get_or cs (q * 256 + b) 0 + count_digit q b (x ∷ rest)
+slot_inc_same cs q d v b x rest hlen hv hd =
+    let idx = q * 256 + d in
+    let target = q * 256 + b in
+    let cases : (b ≡ d) ⊎ (b ≢ d) = grind in
+    elim cases [
+      inl eq ↦
+        let hset : get_or (set cs idx (v + 1)) idx 0 ≡ v + 1 = get_or-set_same cs idx (v + 1) 0 hlen in
+        let hbe : eqb (radix_digit q x) b ≡ true = (eqb-eq-true_iff (radix_digit q x) b).1 (sym hd ∙ sym eq) in
+        rw eq (grind (hset, hv, hbe))
+    | inr ne ↦
+        let hne : idx ≢ target = λ e. ne (omega only (e)) in
+        let hset : get_or (set cs idx (v + 1)) target 0 ≡ get_or cs target 0 = get_or-set-ne cs idx target (v + 1) 0 hne in
+        let hbe : eqb (radix_digit q x) b ≡ false = (eqb-eq-false_iff (radix_digit q x) b).1 (λ e. ne (sym e ∙ sym hd)) in
+        grind (hset, hbe)
+    ]
+
+pub slot_inc_other :
+    (cs : List ℕ) (q d v p b : ℕ)
+    → d < 256 → b < 256 → p ≢ q
+    → get_or (set cs (q * 256 + d) (v + 1)) (p * 256 + b) 0
+      ≡ get_or cs (p * 256 + b) 0
+slot_inc_other cs q d v p b hd hb hne =
+    let idx_ne : q * 256 + d ≢ p * 256 + b = λ e. hne (grind only (e, hd, hb)) in
+    get_or-set-ne cs (q * 256 + d) (p * 256 + b) (v + 1) 0 idx_ne
+
+pub prefix_scan_helper :
+    (counts offsets : List ℕ) (b k sum : ℕ)
+    → b < length offsets
+    → sum ≡ prefix_sum_buckets counts b
+    → ((i : ℕ) → i < b → get_or offsets i 0 ≡ prefix_sum_buckets counts i)
+    → k < b + 1
+    → get_or (set offsets b sum) k 0 ≡ prefix_sum_buckets counts k
+prefix_scan_helper counts offsets b k sum hlen hsum hprev hk =
+    let cases : (k ≡ b) ⊎ (k < b) = omega in
+    elim cases [
+      inl eq ↦ rw eq (get_or-set_same offsets b sum 0 hlen ∙ hsum)
+    | inr lt ↦
+        let ne : b ≢ k = λ e. omega in
+        get_or-set-ne offsets b k sum 0 ne ∙ hprev k lt
+    ]
+
+pub single_bucket_all_eq :
+    (p b : ℕ) (xs : List ℕ)
+    → count_digit p b xs ≡ length xs
+    → (i : ℕ) → i < length xs
+    → radix_digit p (get_or xs i 0) ≡ b
+single_bucket_all_eq _ _ [] _ _ hi = absurd (omega only hi)
+single_bucket_all_eq p b (x ∷ rest) hcnt zero _ =
+    let hle = count_digit_le_len p b rest in
+    grind (hcnt, hle)
+single_bucket_all_eq p b (x ∷ rest) hcnt (suc i) hi =
+    let hle = count_digit_le_len p b rest in
+    let hrest : count_digit p b rest ≡ length rest = grind (hcnt, hle) in
+    single_bucket_all_eq p b rest hrest i (omega only (hi))
+
+-- ============================================================================
+-- 5. Open-addressed linear-probing pigeonhole & canonical f64 frequency (`nvbench`)
+-- ============================================================================
+
+pub count_occ_upto_le : (xs : List ℕ) (n k : ℕ) → count_occ_upto xs n k ≤ n
+count_occ_upto_le _ zero _ = omega
+count_occ_upto_le xs (suc n) k =
+    let ih = count_occ_upto_le xs n k in
+    grind only (ih)
+
+pub count_occ_upto_step_eq : (xs : List ℕ) (i : ℕ)
+    → count_occ_upto xs (i + 1) (get_or xs i 0) ≡ count_occ_upto xs i (get_or xs i 0) + 1
+count_occ_upto_step_eq xs i =
+    let h1 : i + 1 ≡ suc i = omega in
+    let h2 : count_occ_upto xs (i + 1) (get_or xs i 0)
+             ≡ count_occ_upto xs (suc i) (get_or xs i 0) =
+        ap (λ m. count_occ_upto xs m (get_or xs i 0)) h1 in
+    grind only (h2)
+
+pub count_occ_upto_step_ne : (xs : List ℕ) (i k : ℕ)
+    → get_or xs i 0 ≢ k
+    → count_occ_upto xs (i + 1) k ≡ count_occ_upto xs i k
+count_occ_upto_step_ne xs i k hne =
+    let h1 : i + 1 ≡ suc i = omega in
+    let h2 : count_occ_upto xs (i + 1) k ≡ count_occ_upto xs (suc i) k =
+        ap (λ m. count_occ_upto xs m k) h1 in
+    grind only (h2, hne)
+
+pub canonical_bits_neg_zero : canonical_bits_spec (neg zero64) ≡ canonical_bits_spec zero64
+canonical_bits_neg_zero = refl
+
+pub pow2_lt_u64 : (k : ℕ) → k ≤ 30 → 2 ^ k < 2 ^ 64
+pow2_lt_u64 k hk =
+    let h1 : 2 ^ k ≤ 2 ^ 30 = pow2_mono k 30 hk in
+    omega only (h1)
+
+pub cap_eq_pow2 : (k : ℕ) → k ≤ 30 → (1 * 2 ^ k) % 2 ^ 64 ≡ 2 ^ k
+cap_eq_pow2 k hk =
+    let hlt = pow2_lt_u64 k hk in
+    let h1 : 1 * 2 ^ k ≡ 2 ^ k = omega in
+    ap (λ x. x % 2 ^ 64) h1 ∙ mod-eq_of_lt hlt
+
+pub probe_slot_step : (cap start d : ℕ)
+    → (probe_slot cap start d + 1) % cap ≡ probe_slot cap start (d + 1)
+probe_slot_step cap start d =
+    mod-add-mod (start + d) cap 1 ∙ ap (λ x. x % cap) omega
+
+pub occ_count_mono : (tc : List ℕ) (a b : ℕ) → a ≤ b → occ_count_upto tc a ≤ occ_count_upto tc b
+occ_count_mono tc a zero h =
+    let ha : a ≡ 0 = omega only (h) in
+    rw ha omega
+occ_count_mono tc a (suc b) h =
+    let cases : (a ≤ b) ⊎ (a ≡ suc b) = omega only (h) in
+    elim cases
+      [ inl le ↦
+          let ih = occ_count_mono tc a b le in
+          grind only (ih)
+      | inr eq ↦ rw eq omega
+      ]
+
+pub occ_count_interval_full : (tc : List ℕ) (a b : ℕ)
+    → a ≤ b
+    → ((s : ℕ) → a ≤ s → s < b → 0 < get_or tc s 0)
+    → occ_count_upto tc a + (b - a) ≤ occ_count_upto tc b
+occ_count_interval_full tc a zero hab _ =
+    let ha : a ≡ 0 = omega only (hab) in
+    rw ha omega
+occ_count_interval_full tc a (suc b) hab hfull =
+    let cases : (a ≤ b) ⊎ (a ≡ suc b) = omega only (hab) in
+    elim cases
+      [ inl le ↦
+          let ih = occ_count_interval_full tc a b le (λ s hs1 hs2. hfull s hs1 (omega only (hs2))) in
+          let hb = hfull b le omega in
+          grind only (ih, hb, le)
+      | inr eq ↦ rw eq omega
+      ]
+
+-- Cyclic linear-probing pigeonhole theorem:
+-- If `k <= cap` consecutive cyclic slots from `start < cap` are all occupied, then `k <= occ_count_upto tc cap`.
+pub pigeonhole_probe_le_occ : (tc : List ℕ) (cap start k : ℕ)
+    → start < cap
+    → k ≤ cap
+    → ((p : ℕ) → p < k → 0 < get_or tc (probe_slot cap start p) 0)
+    → k ≤ occ_count_upto tc cap
+pigeonhole_probe_le_occ tc cap start k hstart hk hall =
+    let cases : (start + k ≤ cap) ⊎ (cap < start + k) = omega in
+    elim cases
+      [ inl nowrap ↦
+          let hfull : (s : ℕ) → start ≤ s → s < start + k → 0 < get_or tc s 0 =
+              λ s hs1 hs2.
+                let p = s - start in
+                let hp : p < k = omega only (hs1, hs2) in
+                let hps : probe_slot cap start p ≡ s =
+                    ap (λ x. x % cap) (omega only (hs1)) ∙ mod-eq_of_lt (omega only (hs2, nowrap)) in
+                let h0 = hall p hp in
+                grind only (h0, hps) in
+          let hi = occ_count_interval_full tc start (start + k) omega hfull in
+          let hm = occ_count_mono tc (start + k) cap nowrap in
+          omega only (hi, hm)
+      | inr wrap ↦
+          let w = start + k - cap in
+          let hw_le : w ≤ start = omega only (hk, wrap) in
+          let hfull_lo : (s : ℕ) → 0 ≤ s → s < w → 0 < get_or tc s 0 =
+              λ s _ hs2.
+                let p = cap - start + s in
+                let hp : p < k = omega only (hs2, hstart, wrap) in
+                let heq : start + p ≡ s + cap = omega only (hstart) in
+                let hps : probe_slot cap start p ≡ s =
+                    ap (λ x. x % cap) heq ∙ add-mod_right s cap ∙ mod-eq_of_lt (omega only (hs2, hw_le, hstart)) in
+                let h0 = hall p hp in
+                grind only (h0, hps) in
+          let hfull_hi : (s : ℕ) → start ≤ s → s < cap → 0 < get_or tc s 0 =
+              λ s hs1 hs2.
+                let p = s - start in
+                let hp : p < k = omega only (hs1, hs2, wrap) in
+                let hps : probe_slot cap start p ≡ s =
+                    ap (λ x. x % cap) (omega only (hs1)) ∙ mod-eq_of_lt hs2 in
+                let h0 = hall p hp in
+                grind only (h0, hps) in
+          let h1 = occ_count_interval_full tc 0 w omega hfull_lo in
+          let h2 = occ_count_mono tc w start hw_le in
+          let h3 = occ_count_interval_full tc start cap (omega only (hstart)) hfull_hi in
+          omega only (h1, h2, h3, wrap, hstart, hk)
+      ]
+
+pub occ_count_zero : (tc : List ℕ) (m : ℕ)
+    → ((s : ℕ) → s < m → get_or tc s 0 ≡ 0)
+    → occ_count_upto tc m ≡ 0
+occ_count_zero _ zero _ = refl
+occ_count_zero tc (suc m) hz =
+    let ih = occ_count_zero tc m (λ s hs. hz s (omega only (hs))) in
+    let hm = hz m omega in
+    grind only (ih, hm)
+
+pub occ_count_set_ge : (tc : List ℕ) (idx v m : ℕ)
+    → m ≤ idx
+    → occ_count_upto (set tc idx v) m ≡ occ_count_upto tc m
+occ_count_set_ge _ _ _ zero _ = refl
+occ_count_set_ge tc idx v (suc m) hle =
+    let ih = occ_count_set_ge tc idx v m (omega only (hle)) in
+    let hne : idx ≢ m = λ e. omega only (e, hle) in
+    let hs = get_or-set-ne tc idx m v 0 hne in
+    grind only (ih, hs)
+
+pub occ_count_set_le : (tc : List ℕ) (idx v m : ℕ)
+    → occ_count_upto (set tc idx v) m ≤ occ_count_upto tc m + 1
+occ_count_set_le _ _ _ zero = omega
+occ_count_set_le tc idx v (suc m) =
+    let cases : (m ≡ idx) ⊎ (m ≢ idx) = omega in
+    elim cases
+      [ inl eqm ↦
+          let htail = occ_count_set_ge tc idx v m (omega only (eqm)) in
+          grind only (htail)
+      | inr nem ↦
+          let ih = occ_count_set_le tc idx v m in
+          let hs = get_or-set-ne tc idx m v 0 (λ e. nem (sym e)) in
+          grind only (ih, hs)
+      ]
+
+pub f64_count_occ_upto_le : (xs : List Float) (n k : ℕ) → f64_count_occ_upto xs n k ≤ n
+f64_count_occ_upto_le _ zero _ = omega
+f64_count_occ_upto_le xs (suc n) k =
+    let ih = f64_count_occ_upto_le xs n k in
+    grind only (ih)
+
+pub f64_count_occ_upto_step_nan : (xs : List Float) (i k : ℕ)
+    → is_nan (get_or xs i zero64) ≡ true
+    → f64_count_occ_upto xs (i + 1) k ≡ f64_count_occ_upto xs i k
+f64_count_occ_upto_step_nan xs i k hnan =
+    let h1 : i + 1 ≡ suc i = omega in
+    let h2 : f64_count_occ_upto xs (i + 1) k ≡ f64_count_occ_upto xs (suc i) k =
+        ap (λ m. f64_count_occ_upto xs m k) h1 in
+    grind only (h2, hnan)
+
+pub f64_count_occ_upto_step_eq : (xs : List Float) (i k : ℕ)
+    → is_nan (get_or xs i zero64) ≡ false
+    → canonical_bits_spec (get_or xs i zero64) ≡ k
+    → f64_count_occ_upto xs (i + 1) k ≡ f64_count_occ_upto xs i k + 1
+f64_count_occ_upto_step_eq xs i k hnn heq =
+    let h1 : i + 1 ≡ suc i = omega in
+    let h2 : f64_count_occ_upto xs (i + 1) k ≡ f64_count_occ_upto xs (suc i) k =
+        ap (λ m. f64_count_occ_upto xs m k) h1 in
+    grind only (h2, hnn, heq)
+
+pub f64_count_occ_upto_step_ne : (xs : List Float) (i k : ℕ)
+    → is_nan (get_or xs i zero64) ≡ false
+    → canonical_bits_spec (get_or xs i zero64) ≢ k
+    → f64_count_occ_upto xs (i + 1) k ≡ f64_count_occ_upto xs i k
+f64_count_occ_upto_step_ne xs i k hnn hne =
+    let h1 : i + 1 ≡ suc i = omega in
+    let h2 : f64_count_occ_upto xs (i + 1) k ≡ f64_count_occ_upto xs (suc i) k =
+        ap (λ m. f64_count_occ_upto xs m k) h1 in
+    grind only (h2, hnn, hne)
+
+pub get_elem_to_get_or_f64 :
+    (xs : List Float) (i : ℕ) (v : Float) → get_elem? xs i ≡ some v → v ≡ get_or xs i zero64
+get_elem_to_get_or_f64 [] _ _ h = absurd (grind h)
+get_elem_to_get_or_f64 (_ ∷ _) zero _ h = sym (grind h)
+get_elem_to_get_or_f64 (_ ∷ xs) (suc i) v h = get_elem_to_get_or_f64 xs i v h

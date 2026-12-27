@@ -1,0 +1,843 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom rasterization, 2D triangle edge/barycentric/perspective, integer block-culling
+-- soundness, KD-tree hyperplane/box pruning (ℚ & binary32), toroidal wrap bijection, and
+-- 16x16 Hi-Z column-vs-row transpose equivalence proofs.
+-- Promoted from permissive GPU-stream proofs (`rust-sloth` ISC, `software-rasterizer` MIT,
+-- `SoftwareRenderer` MIT, `vksplat` Apache-2.0, `three-gpu-pathtracer` MIT, `EmberGL` MIT).
+
+from Prim.Native.Nat use bit_and, max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Geom use cross_q_z
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use
+    max_left_assoc_4, max_pair_8_eq, min_left_assoc_4, min_pair_8_eq
+from Rattle.dsp_core.specs.Lemmas.SqrtMono use sqrt_val_mono
+from Rattle.dsp_core.specs.RasterGeom use
+    classify_block_bools_spec, classify_block_mask_spec, col_max_rows, col_min_rows,
+    dist2_3d_q, dist2_3d_spec, edge_ev_q, edge_eval_z, edge_ew_q, edge_test_z,
+    max16_fn, min16_fn, orient_q, pack4_mask, tile_max_rows, tile_min_rows,
+    torus_fwd, torus_inv
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, Format, binary32
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.Compare use lt_iff
+from RattleFloats.Proofs.FloatOps use InRange, add_val, mul_val, sub_val
+from RattleFloats.Proofs.Rounding use fl-fl, fl-neg, fl_mono, fl_nonneg
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Value use IsFinite, fl, root_to_round, val
+from RattleIntegers.Integer use
+    negsuc, negative_part, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Bool use eqb
+from native.List use get_or
+from reals.Rational.Rat use neg, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatLaws use mul_nonneg, total, ≤_dec, ≤_trans
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. 2D triangle edge linearity, barycentric partition & perspective correction
+-- ============================================================================
+
+pub orient_sum_eq_area_q :
+    (v1x v1y v2x v2y v3x v3y px py : ℚ)
+    → (orient_q v2x v2y v3x v3y px py +ℚ orient_q v3x v3y v1x v1y px py)
+        +ℚ orient_q v1x v1y v2x v2y px py
+      ≡ orient_q v1x v1y v2x v2y v3x v3y
+orient_sum_eq_area_q v1x v1y v2x v2y v3x v3y px py = ring (reify atom) unfold alike in tt
+
+pub cross_z_eq_orient_q :
+    (v1x v1y v1z v2x v2y v2z v3x v3y v3z : ℚ)
+    → cross_q_z (v2x -ℚ v1x) (v2y -ℚ v1y) (v2z -ℚ v1z) (v3x -ℚ v1x) (v3y -ℚ v1y) (v3z -ℚ v1z)
+      ≡ orient_q v1x v1y v2x v2y v3x v3y
+cross_z_eq_orient_q v1x v1y v1z v2x v2y v2z v3x v3y v3z = ring (reify atom) unfold alike in tt
+
+pub shade_cleared_q :
+    (nz v1x v1y v2x v2y v3x v3y px py : ℚ)
+    → nz *ℚ ((orient_q v2x v2y v3x v3y px py +ℚ orient_q v3x v3y v1x v1y px py)
+              +ℚ orient_q v1x v1y v2x v2y px py)
+        -ℚ nz *ℚ orient_q v1x v1y v2x v2y v3x v3y
+      ≡ 𝟘
+shade_cleared_q nz v1x v1y v2x v2y v3x v3y px py = ring (reify atom) unfold alike in tt
+
+pub orient_step_dx_q :
+    (ax ay bx by px py : ℚ)
+    → orient_q ax ay bx by (px +ℚ 𝟙) py -ℚ orient_q ax ay bx by px py ≡ ay -ℚ by
+orient_step_dx_q ax ay bx by px py = ring (reify atom) unfold alike in tt
+
+pub orient_step_dy_q :
+    (ax ay bx by px py : ℚ)
+    → orient_q ax ay bx by px (py +ℚ 𝟙) -ℚ orient_q ax ay bx by px py ≡ bx -ℚ ax
+orient_step_dy_q ax ay bx by px py = ring (reify atom) unfold alike in tt
+
+pub orient_step_xy_q :
+    (ax ay bx by px py dx dy : ℚ)
+    → orient_q ax ay bx by (px +ℚ dx) (py +ℚ dy)
+      ≡ (orient_q ax ay bx by px py +ℚ dx *ℚ (ay -ℚ by)) +ℚ dy *ℚ (bx -ℚ ax)
+orient_step_xy_q ax ay bx by px py dx dy = ring (reify atom) unfold alike in tt
+
+pub tri_det_eq_cross_z_q :
+    (e0x e0y e1x e1y : ℚ) → (e0x *ℚ e1y -ℚ e1x *ℚ e0y) ≡ cross_q_z e0x e0y 𝟘 e1x e1y 𝟘
+tri_det_eq_cross_z_q e0x e0y e1x e1y = ring (reify atom) unfold alike in tt
+
+pub edge_ev_step_x_q :
+    (e1x e1y v2x v2y dx : ℚ)
+    → edge_ev_q e1x e1y (v2x +ℚ dx) v2y ≡ edge_ev_q e1x e1y v2x v2y +ℚ dx *ℚ e1y
+edge_ev_step_x_q e1x e1y v2x v2y dx = ring (reify atom) unfold alike in tt
+
+pub edge_ew_step_x_q :
+    (e0x e0y v2x v2y dx : ℚ)
+    → edge_ew_q e0x e0y (v2x +ℚ dx) v2y ≡ edge_ew_q e0x e0y v2x v2y -ℚ dx *ℚ e0y
+edge_ew_step_x_q e0x e0y v2x v2y dx = ring (reify atom) unfold alike in tt
+
+pub edge_ev_step_y_q :
+    (e1x e1y v2x v2y dy : ℚ)
+    → edge_ev_q e1x e1y v2x (v2y +ℚ dy) ≡ edge_ev_q e1x e1y v2x v2y -ℚ dy *ℚ e1x
+edge_ev_step_y_q e1x e1y v2x v2y dy = ring (reify atom) unfold alike in tt
+
+pub edge_ew_step_y_q :
+    (e0x e0y v2x v2y dy : ℚ)
+    → edge_ew_q e0x e0y v2x (v2y +ℚ dy) ≡ edge_ew_q e0x e0y v2x v2y +ℚ dy *ℚ e0x
+edge_ew_step_y_q e0x e0y v2x v2y dy = ring (reify atom) unfold alike in tt
+
+pub persp_single_inv_eq_q :
+    (bx by bz w0 w1 w2 inv_w : ℚ)
+    → ((bx *ℚ w0) *ℚ inv_w ≡ (inv_w *ℚ bx) *ℚ w0)
+      × ((by *ℚ w1) *ℚ inv_w ≡ (inv_w *ℚ by) *ℚ w1)
+      × ((bz *ℚ w2) *ℚ inv_w ≡ (inv_w *ℚ bz) *ℚ w2)
+persp_single_inv_eq_q bx by bz w0 w1 w2 inv_w =
+    ( ring (reify atom) unfold alike in tt
+    , ring (reify atom) unfold alike in tt
+    , ring (reify atom) unfold alike in tt
+    )
+
+-- ============================================================================
+-- 2. Integer affine edge-equation monotonicity & 4-corner block culling soundness
+-- ============================================================================
+
+abbrev pub le_z : ℤ → ℤ → Type 0
+le_z u v = positive_part u + negative_part v ≤ positive_part v + negative_part u
+
+pub edge_test_mono_false :
+    {v1 v2 : ℤ} (tie : Bool) → le_z v1 v2 → edge_test_z v2 tie ≡ false → edge_test_z v1 tie ≡ false
+edge_test_mono_false false hle h2 = grind only (integers, hle, h2)
+edge_test_mono_false true hle h2 = grind only (integers, hle, h2)
+
+pub edge_test_mono_true :
+    {v1 v2 : ℤ} (tie : Bool) → le_z v1 v2 → edge_test_z v1 tie ≡ true → edge_test_z v2 tie ≡ true
+edge_test_mono_true false hle h1 = grind only (integers, hle, h1)
+edge_test_mono_true true hle h1 = grind only (integers, hle, h1)
+
+pub add_le_add_z :
+    {u1 v1 u2 v2 : ℤ} → le_z u1 v1 → le_z u2 v2 → le_z (u1 +ℤ u2) (v1 +ℤ v2)
+add_le_add_z h1 h2 = grind only (integers, h1, h2)
+
+pub add_pos_le_z : (x : ℤ) (d s : ℕ) → d ≤ s → le_z (x +ℤ pos d) (x +ℤ pos s)
+add_pos_le_z x d s hd = grind only (integers, hd)
+
+pub le_add_pos_z : (x : ℤ) (d : ℕ) → le_z x (x +ℤ pos d)
+le_add_pos_z x d = grind only (integers)
+
+pub mul_term_between_z :
+    (p x : ℤ) (s d : ℕ) → d ≤ s →
+    (le_z (p *ℤ (x +ℤ pos d)) (p *ℤ x) × le_z (p *ℤ (x +ℤ pos s)) (p *ℤ (x +ℤ pos d)))
+    ⊎ (le_z (p *ℤ (x +ℤ pos d)) (p *ℤ (x +ℤ pos s)) × le_z (p *ℤ x) (p *ℤ (x +ℤ pos d)))
+mul_term_between_z (pos n) x s d hd =
+    let h0 = le_add_pos_z x d in
+    let h1 = add_pos_le_z x d s hd in
+    inr (grind only (integers, h1), grind only (integers, h0))
+mul_term_between_z (negsuc n) x s d hd =
+    let h0 = le_add_pos_z x d in
+    let h1 = add_pos_le_z x d s hd in
+    inl (grind only (integers, h0), grind only (integers, h1))
+
+pub eval_le_eval :
+    (a b c x1 y1 x2 y2 : ℤ) →
+    le_z (a *ℤ x1) (a *ℤ x2) →
+    le_z (b *ℤ y1) (b *ℤ y2) →
+    le_z (edge_eval_z a b c x1 y1) (edge_eval_z a b c x2 y2)
+eval_le_eval a b c x1 y1 x2 y2 ha hb =
+    let hc : le_z c c = omega in
+    add_le_add_z {u1 = a *ℤ x1 +ℤ b *ℤ y1} {v1 = a *ℤ x2 +ℤ b *ℤ y2} {u2 = c} {v2 = c}
+        (add_le_add_z {u1 = a *ℤ x1} {v1 = a *ℤ x2} {u2 = b *ℤ y1} {v2 = b *ℤ y2} ha hb)
+        hc
+
+pub eval_le_corners :
+    (a b c bx by : ℤ) (s dx dy : ℕ) → dx ≤ s → dy ≤ s →
+    let p = edge_eval_z a b c (bx +ℤ pos dx) (by +ℤ pos dy) in
+    let c00 = edge_eval_z a b c bx by in
+    let c01 = edge_eval_z a b c bx (by +ℤ pos s) in
+    let c10 = edge_eval_z a b c (bx +ℤ pos s) by in
+    let c11 = edge_eval_z a b c (bx +ℤ pos s) (by +ℤ pos s) in
+    le_z p c00 ⊎ le_z p c01 ⊎ le_z p c10 ⊎ le_z p c11
+eval_le_corners a b c bx by s dx dy hdx hdy =
+    elim (mul_term_between_z a bx s dx hdx) [
+      | inl ha ↦ elim (mul_term_between_z b by s dy hdy) [
+          | inl hb ↦ inl (eval_le_eval a b c _ _ _ _ ha.0 hb.0)
+          | inr hb ↦ inr (inl (eval_le_eval a b c _ _ _ _ ha.0 hb.0))
+        ]
+      | inr ha ↦ elim (mul_term_between_z b by s dy hdy) [
+          | inl hb ↦ inr (inr (inl (eval_le_eval a b c _ _ _ _ ha.0 hb.0)))
+          | inr hb ↦ inr (inr (inr (eval_le_eval a b c _ _ _ _ ha.0 hb.0)))
+        ]
+    ]
+
+pub corners_le_eval :
+    (a b c bx by : ℤ) (s dx dy : ℕ) → dx ≤ s → dy ≤ s →
+    let p = edge_eval_z a b c (bx +ℤ pos dx) (by +ℤ pos dy) in
+    let c00 = edge_eval_z a b c bx by in
+    let c01 = edge_eval_z a b c bx (by +ℤ pos s) in
+    let c10 = edge_eval_z a b c (bx +ℤ pos s) by in
+    let c11 = edge_eval_z a b c (bx +ℤ pos s) (by +ℤ pos s) in
+    le_z c00 p ⊎ le_z c01 p ⊎ le_z c10 p ⊎ le_z c11 p
+corners_le_eval a b c bx by s dx dy hdx hdy =
+    elim (mul_term_between_z a bx s dx hdx) [
+      | inl ha ↦ elim (mul_term_between_z b by s dy hdy) [
+          | inl hb ↦ inr (inr (inr (eval_le_eval a b c _ _ _ _ ha.1 hb.1)))
+          | inr hb ↦ inr (inr (inl (eval_le_eval a b c _ _ _ _ ha.1 hb.1)))
+        ]
+      | inr ha ↦ elim (mul_term_between_z b by s dy hdy) [
+          | inl hb ↦ inr (inl (eval_le_eval a b c _ _ _ _ ha.1 hb.1))
+          | inr hb ↦ inl (eval_le_eval a b c _ _ _ _ ha.1 hb.1)
+        ]
+    ]
+
+pub edge_reject_sound :
+    (a b c bx by : ℤ) (tie : Bool) (s dx dy : ℕ) →
+    dx ≤ s → dy ≤ s →
+    edge_test_z (edge_eval_z a b c bx by) tie ≡ false →
+    edge_test_z (edge_eval_z a b c bx (by +ℤ pos s)) tie ≡ false →
+    edge_test_z (edge_eval_z a b c (bx +ℤ pos s) by) tie ≡ false →
+    edge_test_z (edge_eval_z a b c (bx +ℤ pos s) (by +ℤ pos s)) tie ≡ false →
+    edge_test_z (edge_eval_z a b c (bx +ℤ pos dx) (by +ℤ pos dy)) tie ≡ false
+edge_reject_sound a b c bx by tie s dx dy hdx hdy h00 h01 h10 h11 =
+    let p = edge_eval_z a b c (bx +ℤ pos dx) (by +ℤ pos dy) in
+    let c00 = edge_eval_z a b c bx by in
+    let c01 = edge_eval_z a b c bx (by +ℤ pos s) in
+    let c10 = edge_eval_z a b c (bx +ℤ pos s) by in
+    let c11 = edge_eval_z a b c (bx +ℤ pos s) (by +ℤ pos s) in
+    elim (eval_le_corners a b c bx by s dx dy hdx hdy) [
+      | inl h ↦ edge_test_mono_false {v1 = p} {v2 = c00} tie h h00
+      | inr (inl h) ↦ edge_test_mono_false {v1 = p} {v2 = c01} tie h h01
+      | inr (inr (inl h)) ↦ edge_test_mono_false {v1 = p} {v2 = c10} tie h h10
+      | inr (inr (inr h)) ↦ edge_test_mono_false {v1 = p} {v2 = c11} tie h h11
+    ]
+
+pub edge_accept_sound :
+    (a b c bx by : ℤ) (tie : Bool) (s dx dy : ℕ) →
+    dx ≤ s → dy ≤ s →
+    edge_test_z (edge_eval_z a b c bx by) tie ≡ true →
+    edge_test_z (edge_eval_z a b c bx (by +ℤ pos s)) tie ≡ true →
+    edge_test_z (edge_eval_z a b c (bx +ℤ pos s) by) tie ≡ true →
+    edge_test_z (edge_eval_z a b c (bx +ℤ pos s) (by +ℤ pos s)) tie ≡ true →
+    edge_test_z (edge_eval_z a b c (bx +ℤ pos dx) (by +ℤ pos dy)) tie ≡ true
+edge_accept_sound a b c bx by tie s dx dy hdx hdy h00 h01 h10 h11 =
+    let p = edge_eval_z a b c (bx +ℤ pos dx) (by +ℤ pos dy) in
+    let c00 = edge_eval_z a b c bx by in
+    let c01 = edge_eval_z a b c bx (by +ℤ pos s) in
+    let c10 = edge_eval_z a b c (bx +ℤ pos s) by in
+    let c11 = edge_eval_z a b c (bx +ℤ pos s) (by +ℤ pos s) in
+    elim (corners_le_eval a b c bx by s dx dy hdx hdy) [
+      | inl h ↦ edge_test_mono_true {v1 = c00} {v2 = p} tie h h00
+      | inr (inl h) ↦ edge_test_mono_true {v1 = c01} {v2 = p} tie h h01
+      | inr (inr (inl h)) ↦ edge_test_mono_true {v1 = c10} {v2 = p} tie h h10
+      | inr (inr (inr h)) ↦ edge_test_mono_true {v1 = c11} {v2 = p} tie h h11
+    ]
+
+pub pack4_and15 : (b0 b1 b2 b3 : Bool) → bit_and (pack4_mask b0 b1 b2 b3) 15 ≡ pack4_mask b0 b1 b2 b3
+pack4_and15 false false false false = refl
+pack4_and15 false false false true  = refl
+pack4_and15 false false true  false = refl
+pack4_and15 false false true  true  = refl
+pack4_and15 false true  false false = refl
+pack4_and15 false true  false true  = refl
+pack4_and15 false true  true  false = refl
+pack4_and15 false true  true  true  = refl
+pack4_and15 true  false false false = refl
+pack4_and15 true  false false true  = refl
+pack4_and15 true  false true  false = refl
+pack4_and15 true  false true  true  = refl
+pack4_and15 true  true  false false = refl
+pack4_and15 true  true  false true  = refl
+pack4_and15 true  true  true  false = refl
+pack4_and15 true  true  true  true  = refl
+
+pub pack4_eq_zero : (b0 b1 b2 b3 : Bool) → eqb (pack4_mask b0 b1 b2 b3) 0 ≡ (not b0 && not b1 && not b2 && not b3)
+pack4_eq_zero false false false false = refl
+pack4_eq_zero false false false true  = refl
+pack4_eq_zero false false true  false = refl
+pack4_eq_zero false false true  true  = refl
+pack4_eq_zero false true  false false = refl
+pack4_eq_zero false true  false true  = refl
+pack4_eq_zero false true  true  false = refl
+pack4_eq_zero false true  true  true  = refl
+pack4_eq_zero true  false false false = refl
+pack4_eq_zero true  false false true  = refl
+pack4_eq_zero true  false true  false = refl
+pack4_eq_zero true  false true  true  = refl
+pack4_eq_zero true  true  false false = refl
+pack4_eq_zero true  true  false true  = refl
+pack4_eq_zero true  true  true  false = refl
+pack4_eq_zero true  true  true  true  = refl
+
+pub pack4_eq_15 : (b0 b1 b2 b3 : Bool) → eqb (pack4_mask b0 b1 b2 b3) 15 ≡ (b0 && b1 && b2 && b3)
+pack4_eq_15 false false false false = refl
+pack4_eq_15 false false false true  = refl
+pack4_eq_15 false false true  false = refl
+pack4_eq_15 false false true  true  = refl
+pack4_eq_15 false true  false false = refl
+pack4_eq_15 false true  false true  = refl
+pack4_eq_15 false true  true  false = refl
+pack4_eq_15 false true  true  true  = refl
+pack4_eq_15 true  false false false = refl
+pack4_eq_15 true  false false true  = refl
+pack4_eq_15 true  false true  false = refl
+pack4_eq_15 true  false true  true  = refl
+pack4_eq_15 true  true  false false = refl
+pack4_eq_15 true  true  false true  = refl
+pack4_eq_15 true  true  true  false = refl
+pack4_eq_15 true  true  true  true  = refl
+
+pub pack4_bit_and :
+    (a0 a1 a2 a3 b0 b1 b2 b3 : Bool) →
+    bit_and (pack4_mask a0 a1 a2 a3) (pack4_mask b0 b1 b2 b3)
+    ≡ pack4_mask (a0 && b0) (a1 && b1) (a2 && b2) (a3 && b3)
+pack4_bit_and a0 a1 a2 a3 b0 b1 b2 b3 = grind
+
+pub mask_eq_bools :
+    (b00_0 b00_1 b00_2 b01_0 b01_1 b01_2 b10_0 b10_1 b10_2 b11_0 b11_1 b11_2 : Bool) →
+    classify_block_mask_spec
+        (pack4_mask b00_0 b01_0 b10_0 b11_0)
+        (pack4_mask b00_1 b01_1 b10_1 b11_1)
+        (pack4_mask b00_2 b01_2 b10_2 b11_2)
+    ≡ classify_block_bools_spec
+        b00_0 b00_1 b00_2
+        b01_0 b01_1 b01_2
+        b10_0 b10_1 b10_2
+        b11_0 b11_1 b11_2
+mask_eq_bools b00_0 b00_1 b00_2 b01_0 b01_1 b01_2 b10_0 b10_1 b10_2 b11_0 b11_1 b11_2 =
+    grind only (pack4_and15, pack4_eq_zero, pack4_bit_and, pack4_eq_15)
+
+-- ============================================================================
+-- 3. KD-tree hyperplane & 3D box-distance pruning soundness (ℚ & binary32)
+-- ============================================================================
+
+fl_zero_q : (f : Format) → fl f 𝟘 ≡ 𝟘
+fl_zero_q f =
+    let hneg0 : neg 𝟘 ≡ 𝟘 = lin tt (reify atom) unfold follows in tt in
+    let h : fl f 𝟘 ≡ neg (fl f 𝟘) = ap (fl f) (sym hneg0) ∙ fl-neg f 𝟘 in
+    lin h (reify atom) unfold follows in tt
+
+abbrev pub Separated : ℚ → ℚ → ℚ → Type 0
+Separated q s p = ((q ≤ℚ s) × (s ≤ℚ p)) ⊎ ((p ≤ℚ s) × (s ≤ℚ q))
+
+pub sq_nonneg_q : (x : ℚ) → 𝟘 ≤ℚ x *ℚ x
+sq_nonneg_q x =
+    elim (≤_dec 𝟘 x) [
+      | inl nn ↦ mul_nonneg x x nn nn
+      | inr lt ↦
+          let le0 : x ≤ℚ 𝟘 = total _ _ lt in
+          let neg_nn : 𝟘 ≤ℚ 𝟘 -ℚ x = lin le0 (reify atom) unfold follows in tt in
+          let prod_nn : 𝟘 ≤ℚ (𝟘 -ℚ x) *ℚ (𝟘 -ℚ x) = mul_nonneg (𝟘 -ℚ x) (𝟘 -ℚ x) neg_nn neg_nn in
+          lin prod_nn (reify atom) unfold follows in tt
+    ]
+
+pub sq_mono_between_q : (a b : ℚ)
+    → (((a ≤ℚ b) × (b ≤ℚ 𝟘)) ⊎ ((𝟘 ≤ℚ b) × (b ≤ℚ a)))
+    → b *ℚ b ≤ℚ a *ℚ a
+sq_mono_between_q a b h =
+    elim h [
+      | inl (h1, h2) ↦
+          let d1 : 𝟘 ≤ℚ b -ℚ a = lin h1 (reify atom) unfold follows in tt in
+          let d2 : 𝟘 ≤ℚ 𝟘 -ℚ (a +ℚ b) = lin (h1 & h2) (reify atom) unfold follows in tt in
+          let prod : 𝟘 ≤ℚ (b -ℚ a) *ℚ (𝟘 -ℚ (a +ℚ b)) = mul_nonneg _ _ d1 d2 in
+          lin prod (reify atom) unfold follows in tt
+      | inr (h1, h2) ↦
+          let d1 : 𝟘 ≤ℚ a -ℚ b = lin h2 (reify atom) unfold follows in tt in
+          let d2 : 𝟘 ≤ℚ a +ℚ b = lin (h1 & h2) (reify atom) unfold follows in tt in
+          let prod : 𝟘 ≤ℚ (a -ℚ b) *ℚ (a +ℚ b) = mul_nonneg _ _ d1 d2 in
+          lin prod (reify atom) unfold follows in tt
+    ]
+
+pub kd_prune_sound_x_q : (px py pz qx qy qz s : ℚ)
+    → Separated qx s px
+    → (qx -ℚ s) *ℚ (qx -ℚ s) ≤ℚ dist2_3d_q px py pz qx qy qz
+kd_prune_sound_x_q px py pz qx qy qz s sep =
+    let hord : (((qx -ℚ px ≤ℚ qx -ℚ s) × (qx -ℚ s ≤ℚ 𝟘)) ⊎ ((𝟘 ≤ℚ qx -ℚ s) × (qx -ℚ s ≤ℚ qx -ℚ px))) =
+      elim sep [
+        | inl (h1, h2) ↦ inl (lin h2 (reify atom) unfold follows in tt, lin h1 (reify atom) unfold follows in tt)
+        | inr (h1, h2) ↦ inr (lin h2 (reify atom) unfold follows in tt, lin h1 (reify atom) unfold follows in tt)
+      ] in
+    let hsq = sq_mono_between_q (qx -ℚ px) (qx -ℚ s) hord in
+    let hy = sq_nonneg_q (qy -ℚ py) in
+    let hz = sq_nonneg_q (qz -ℚ pz) in
+    lin (hsq & hy & hz) (reify atom) unfold follows in tt
+
+pub kd_prune_sound_y_q : (px py pz qx qy qz s : ℚ)
+    → Separated qy s py
+    → (qy -ℚ s) *ℚ (qy -ℚ s) ≤ℚ dist2_3d_q px py pz qx qy qz
+kd_prune_sound_y_q px py pz qx qy qz s sep =
+    let hord : (((qy -ℚ py ≤ℚ qy -ℚ s) × (qy -ℚ s ≤ℚ 𝟘)) ⊎ ((𝟘 ≤ℚ qy -ℚ s) × (qy -ℚ s ≤ℚ qy -ℚ py))) =
+      elim sep [
+        | inl (h1, h2) ↦ inl (lin h2 (reify atom) unfold follows in tt, lin h1 (reify atom) unfold follows in tt)
+        | inr (h1, h2) ↦ inr (lin h2 (reify atom) unfold follows in tt, lin h1 (reify atom) unfold follows in tt)
+      ] in
+    let hsq = sq_mono_between_q (qy -ℚ py) (qy -ℚ s) hord in
+    let hx = sq_nonneg_q (qx -ℚ px) in
+    let hz = sq_nonneg_q (qz -ℚ pz) in
+    lin (hsq & hx & hz) (reify atom) unfold follows in tt
+
+pub kd_prune_sound_z_q : (px py pz qx qy qz s : ℚ)
+    → Separated qz s pz
+    → (qz -ℚ s) *ℚ (qz -ℚ s) ≤ℚ dist2_3d_q px py pz qx qy qz
+kd_prune_sound_z_q px py pz qx qy qz s sep =
+    let hord : (((qz -ℚ pz ≤ℚ qz -ℚ s) × (qz -ℚ s ≤ℚ 𝟘)) ⊎ ((𝟘 ≤ℚ qz -ℚ s) × (qz -ℚ s ≤ℚ qz -ℚ pz))) =
+      elim sep [
+        | inl (h1, h2) ↦ inl (lin h2 (reify atom) unfold follows in tt, lin h1 (reify atom) unfold follows in tt)
+        | inr (h1, h2) ↦ inr (lin h2 (reify atom) unfold follows in tt, lin h1 (reify atom) unfold follows in tt)
+      ] in
+    let hsq = sq_mono_between_q (qz -ℚ pz) (qz -ℚ s) hord in
+    let hx = sq_nonneg_q (qx -ℚ px) in
+    let hy = sq_nonneg_q (qy -ℚ py) in
+    lin (hsq & hx & hy) (reify atom) unfold follows in tt
+
+fl_add_ge_left : (f : Format) (x y : Float) (rx : ℚ)
+    → IsFinite x → IsFinite y
+    → val x ≡ fl f rx
+    → 𝟘 ≤ℚ val y
+    → InRange f (val x +ℚ val y)
+    → IsFinite (F.add f x y) × (val x ≤ℚ val (F.add f x y))
+fl_add_ge_left f x y rx fx fy vx_fl nny r_add =
+    let (fadd, vadd) = add_val f x y fx fy r_add in
+    let h1 : val x ≤ℚ val x +ℚ val y = lin nny (reify atom) unfold follows in tt in
+    let h2 : fl f (val x) ≤ℚ fl f (val x +ℚ val y) = fl_mono f _ _ h1 in
+    let hfx : fl f (val x) ≡ val x =
+      subst (λ z. fl f z ≡ z) (sym vx_fl) (fl-fl f rx) in
+    (fadd, subst₂ ◌≤ℚ◌ hfx (sym vadd) h2)
+
+fl_add_ge_right : (f : Format) (x y : Float) (ry : ℚ)
+    → IsFinite x → IsFinite y
+    → val y ≡ fl f ry
+    → 𝟘 ≤ℚ val x
+    → InRange f (val x +ℚ val y)
+    → IsFinite (F.add f x y) × (val y ≤ℚ val (F.add f x y))
+fl_add_ge_right f x y ry fx fy vy_fl nnx r_add =
+    let (fadd, vadd) = add_val f x y fx fy r_add in
+    let h1 : val y ≤ℚ val x +ℚ val y = lin nnx (reify atom) unfold follows in tt in
+    let h2 : fl f (val y) ≤ℚ fl f (val x +ℚ val y) = fl_mono f _ _ h1 in
+    let hfy : fl f (val y) ≡ val y =
+      subst (λ z. fl f z ≡ z) (sym vy_fl) (fl-fl f ry) in
+    (fadd, subst₂ ◌≤ℚ◌ hfy (sym vadd) h2)
+
+pub axis_diff_sq_le_32 : (f : Format) (q s p : Float)
+    → IsFinite q → IsFinite s → IsFinite p
+    → Separated (val q) (val s) (val p)
+    → InRange f (val q -ℚ val s)
+    → InRange f (val q -ℚ val p)
+    → InRange f (val (F.sub f q s) *ℚ val (F.sub f q s))
+    → InRange f (val (F.sub f q p) *ℚ val (F.sub f q p))
+    → val (F.mul f (F.sub f q s) (F.sub f q s))
+      ≤ℚ val (F.mul f (F.sub f q p) (F.sub f q p))
+axis_diff_sq_le_32 f q s p fq fs fp sep r_qs r_qp r_sq_qs r_sq_qp =
+    let diff = F.sub f q s in
+    let da = F.sub f q p in
+    let (fdiff, vdiff) = sub_val f q s fq fs r_qs in
+    let (fda, vda) = sub_val f q p fq fp r_qp in
+    let (_, vsq_diff) = mul_val f diff diff fdiff fdiff r_sq_qs in
+    let (_, vsq_da) = mul_val f da da fda fda r_sq_qp in
+    let hord : (((val da ≤ℚ val diff) × (val diff ≤ℚ 𝟘)) ⊎ ((𝟘 ≤ℚ val diff) × (val diff ≤ℚ val da))) =
+      elim sep [
+        | inl (h1, h2) ↦
+            let d_le_0 : fl f (val q -ℚ val s) ≤ℚ 𝟘 =
+              subst (λ z. fl f (val q -ℚ val s) ≤ℚ z) (fl_zero_q f)
+                (fl_mono f (val q -ℚ val s) 𝟘 (lin h1 (reify atom) unfold follows in tt)) in
+            let da_le_d : fl f (val q -ℚ val p) ≤ℚ fl f (val q -ℚ val s) =
+              fl_mono f (val q -ℚ val p) (val q -ℚ val s) (lin h2 (reify atom) unfold follows in tt) in
+            inl (subst₂ ◌≤ℚ◌ (sym vda) (sym vdiff) da_le_d, subst (λ z. z ≤ℚ 𝟘) (sym vdiff) d_le_0)
+        | inr (h1, h2) ↦
+            let d_ge_0 : 𝟘 ≤ℚ fl f (val q -ℚ val s) =
+              fl_nonneg f (val q -ℚ val s) (lin h2 (reify atom) unfold follows in tt) in
+            let d_le_da : fl f (val q -ℚ val s) ≤ℚ fl f (val q -ℚ val p) =
+              fl_mono f (val q -ℚ val s) (val q -ℚ val p) (lin h1 (reify atom) unfold follows in tt) in
+            inr (subst (λ z. 𝟘 ≤ℚ z) (sym vdiff) d_ge_0, subst₂ ◌≤ℚ◌ (sym vdiff) (sym vda) d_le_da)
+      ] in
+    let hsq : val diff *ℚ val diff ≤ℚ val da *ℚ val da = sq_mono_between_q (val da) (val diff) hord in
+    let hfl : fl f (val diff *ℚ val diff) ≤ℚ fl f (val da *ℚ val da) = fl_mono f _ _ hsq in
+    subst₂ ◌≤ℚ◌ (sym vsq_diff) (sym vsq_da) hfl
+
+abbrev pub Dist2InRange : Float → Float → Float → Float → Float → Float → Type 0
+Dist2InRange px py pz qx qy qz =
+    let dx = F.sub binary32 qx px in
+    let dy = F.sub binary32 qy py in
+    let dz = F.sub binary32 qz pz in
+    let dx2 = F.mul binary32 dx dx in
+    let dy2 = F.mul binary32 dy dy in
+    let dz2 = F.mul binary32 dz dz in
+    let sxy = F.add binary32 dx2 dy2 in
+    IsFinite px × IsFinite py × IsFinite pz × IsFinite qx × IsFinite qy × IsFinite qz
+    × InRange binary32 (val qx -ℚ val px)
+    × InRange binary32 (val qy -ℚ val py)
+    × InRange binary32 (val qz -ℚ val pz)
+    × InRange binary32 (val dx *ℚ val dx)
+    × InRange binary32 (val dy *ℚ val dy)
+    × InRange binary32 (val dz *ℚ val dz)
+    × InRange binary32 (val dx2 +ℚ val dy2)
+    × InRange binary32 (val sxy +ℚ val dz2)
+
+pub dist2_3d_components_le_32 : (px py pz qx qy qz : Float)
+    → Dist2InRange px py pz qx qy qz
+    → let dx = F.sub binary32 qx px in
+      let dy = F.sub binary32 qy py in
+      let dz = F.sub binary32 qz pz in
+      let d2 = dist2_3d_spec px py pz qx qy qz in
+      IsFinite d2
+      × (𝟘 ≤ℚ val d2)
+      × (val (F.mul binary32 dx dx) ≤ℚ val d2)
+      × (val (F.mul binary32 dy dy) ≤ℚ val d2)
+      × (val (F.mul binary32 dz dz) ≤ℚ val d2)
+dist2_3d_components_le_32 px py pz qx qy qz (fpx, fpy, fpz, fqx, fqy, fqz, rdx, rdy, rdz, rdx2, rdy2, rdz2, rxy, rxyz) =
+    let dx = F.sub binary32 qx px in
+    let dy = F.sub binary32 qy py in
+    let dz = F.sub binary32 qz pz in
+    let dx2 = F.mul binary32 dx dx in
+    let dy2 = F.mul binary32 dy dy in
+    let dz2 = F.mul binary32 dz dz in
+    let sxy = F.add binary32 dx2 dy2 in
+    let (fdx, _) = sub_val binary32 qx px fqx fpx rdx in
+    let (fdy, _) = sub_val binary32 qy py fqy fpy rdy in
+    let (fdz, _) = sub_val binary32 qz pz fqz fpz rdz in
+    let (fdx2, vdx2) = mul_val binary32 dx dx fdx fdx rdx2 in
+    let (fdy2, vdy2) = mul_val binary32 dy dy fdy fdy rdy2 in
+    let (fdz2, vdz2) = mul_val binary32 dz dz fdz fdz rdz2 in
+    let nn_dx2 : 𝟘 ≤ℚ val dx2 = subst (λ z. 𝟘 ≤ℚ z) (sym vdx2) (fl_nonneg binary32 _ (sq_nonneg_q (val dx))) in
+    let nn_dy2 : 𝟘 ≤ℚ val dy2 = subst (λ z. 𝟘 ≤ℚ z) (sym vdy2) (fl_nonneg binary32 _ (sq_nonneg_q (val dy))) in
+    let nn_dz2 : 𝟘 ≤ℚ val dz2 = subst (λ z. 𝟘 ≤ℚ z) (sym vdz2) (fl_nonneg binary32 _ (sq_nonneg_q (val dz))) in
+    let (fsxy, le_x_xy) = fl_add_ge_left binary32 dx2 dy2 (val dx *ℚ val dx) fdx2 fdy2 vdx2 nn_dy2 rxy in
+    let (_, le_y_xy) = fl_add_ge_right binary32 dx2 dy2 (val dy *ℚ val dy) fdx2 fdy2 vdy2 nn_dx2 rxy in
+    let (_, vsxy) = add_val binary32 dx2 dy2 fdx2 fdy2 rxy in
+    let nn_sxy : 𝟘 ≤ℚ val sxy = ≤_trans _ _ _ nn_dx2 le_x_xy in
+    let (fd2, le_xy_d2) = fl_add_ge_left binary32 sxy dz2 (val dx2 +ℚ val dy2) fsxy fdz2 vsxy nn_dz2 rxyz in
+    let (_, le_z_d2) = fl_add_ge_right binary32 sxy dz2 (val dz *ℚ val dz) fsxy fdz2 vdz2 nn_sxy rxyz in
+    ( fd2
+    , ≤_trans _ _ _ nn_sxy le_xy_d2
+    , ≤_trans _ _ _ le_x_xy le_xy_d2
+    , ≤_trans _ _ _ le_y_xy le_xy_d2
+    , le_z_d2
+    )
+
+pub kd_prune_sound_x_32 : (px py pz qx qy qz s : Float)
+    → IsFinite s
+    → Dist2InRange px py pz qx qy qz
+    → Separated (val qx) (val s) (val px)
+    → InRange binary32 (val qx -ℚ val s)
+    → InRange binary32 (val (F.sub binary32 qx s) *ℚ val (F.sub binary32 qx s))
+    → val (F.mul binary32 (F.sub binary32 qx s) (F.sub binary32 qx s))
+      ≤ℚ val (dist2_3d_spec px py pz qx qy qz)
+kd_prune_sound_x_32 px py pz qx qy qz s fs hr sep r_qs r_sq =
+    let h1 = axis_diff_sq_le_32 binary32 qx s px hr.3 fs hr.0 sep r_qs hr.6 r_sq hr.9 in
+    let h2 = (dist2_3d_components_le_32 px py pz qx qy qz hr).2 in
+    ≤_trans _ _ _ h1 h2
+
+pub kd_prune_sound_y_32 : (px py pz qx qy qz s : Float)
+    → IsFinite s
+    → Dist2InRange px py pz qx qy qz
+    → Separated (val qy) (val s) (val py)
+    → InRange binary32 (val qy -ℚ val s)
+    → InRange binary32 (val (F.sub binary32 qy s) *ℚ val (F.sub binary32 qy s))
+    → val (F.mul binary32 (F.sub binary32 qy s) (F.sub binary32 qy s))
+      ≤ℚ val (dist2_3d_spec px py pz qx qy qz)
+kd_prune_sound_y_32 px py pz qx qy qz s fs hr sep r_qs r_sq =
+    let h1 = axis_diff_sq_le_32 binary32 qy s py hr.4 fs hr.1 sep r_qs hr.7 r_sq hr.10 in
+    let h2 = (dist2_3d_components_le_32 px py pz qx qy qz hr).3 in
+    ≤_trans _ _ _ h1 h2
+
+pub kd_prune_sound_z_32 : (px py pz qx qy qz s : Float)
+    → IsFinite s
+    → Dist2InRange px py pz qx qy qz
+    → Separated (val qz) (val s) (val pz)
+    → InRange binary32 (val qz -ℚ val s)
+    → InRange binary32 (val (F.sub binary32 qz s) *ℚ val (F.sub binary32 qz s))
+    → val (F.mul binary32 (F.sub binary32 qz s) (F.sub binary32 qz s))
+      ≤ℚ val (dist2_3d_spec px py pz qx qy qz)
+kd_prune_sound_z_32 px py pz qx qy qz s fs hr sep r_qs r_sq =
+    let h1 = axis_diff_sq_le_32 binary32 qz s pz hr.5 fs hr.2 sep r_qs hr.8 r_sq hr.11 in
+    let h2 = (dist2_3d_components_le_32 px py pz qx qy qz hr).4 in
+    ≤_trans _ _ _ h1 h2
+
+pub kd_prune_no_closer_32 : (best_d2 diff2 d2 : Float)
+    → IsFinite best_d2 → IsFinite d2
+    → 𝟘 ≤ℚ val best_d2
+    → val best_d2 ≤ℚ val diff2 → val diff2 ≤ℚ val d2
+    → InRange binary32 (root_to_round (val best_d2))
+    → InRange binary32 (root_to_round (val d2))
+    → (F.lt d2 best_d2 ≡ false) × (F.lt (F.sqrt binary32 d2) (F.sqrt binary32 best_d2) ≡ false)
+kd_prune_no_closer_32 best_d2 diff2 d2 fbest fd2 nnbest le1 le2 rbest rd2 =
+    let le_bd : val best_d2 ≤ℚ val d2 = ≤_trans _ _ _ le1 le2 in
+    let h_d2 : F.lt d2 best_d2 ≡ false =
+      elim (F.lt d2 best_d2) as (λ t. (F.lt d2 best_d2 ≡ t) → F.lt d2 best_d2 ≡ false) [
+        | false ↦ λ e. e
+        | true ↦ λ e. absurd ((lt_iff d2 best_d2 fd2 fbest).0 (T_of_true _ e) le_bd)
+      ] refl in
+    let (fsb, fsd, le_sqrt) = sqrt_val_mono binary32 best_d2 d2 fbest fd2 nnbest le_bd rbest rd2 in
+    let h_sq : F.lt (F.sqrt binary32 d2) (F.sqrt binary32 best_d2) ≡ false =
+      elim (F.lt (F.sqrt binary32 d2) (F.sqrt binary32 best_d2))
+        as (λ t. (F.lt (F.sqrt binary32 d2) (F.sqrt binary32 best_d2) ≡ t)
+            → F.lt (F.sqrt binary32 d2) (F.sqrt binary32 best_d2) ≡ false) [
+        | false ↦ λ e. e
+        | true ↦ λ e. absurd ((lt_iff _ _ fsd fsb).0 (T_of_true _ e) le_sqrt)
+      ] refl in
+    (h_d2, h_sq)
+
+pub kd_box_prune_sound_32 : (px py pz qx qy qz bx by bz : Float)
+    → IsFinite bx → IsFinite by → IsFinite bz
+    → Dist2InRange px py pz qx qy qz
+    → val bx ≤ℚ val (F.mul binary32 (F.sub binary32 qx px) (F.sub binary32 qx px))
+    → val by ≤ℚ val (F.mul binary32 (F.sub binary32 qy py) (F.sub binary32 qy py))
+    → val bz ≤ℚ val (F.mul binary32 (F.sub binary32 qz pz) (F.sub binary32 qz pz))
+    → InRange binary32 (val bx +ℚ val by)
+    → InRange binary32 (val (F.add binary32 bx by) +ℚ val bz)
+    → IsFinite (F.add binary32 (F.add binary32 bx by) bz)
+      × (val (F.add binary32 (F.add binary32 bx by) bz) ≤ℚ val (dist2_3d_spec px py pz qx qy qz))
+kd_box_prune_sound_32 px py pz qx qy qz bx by bz fbx fby fbz hr lbx lby lbz rbxy rbxyz =
+    let dx = F.sub binary32 qx px in
+    let dy = F.sub binary32 qy py in
+    let dz = F.sub binary32 qz pz in
+    let dx2 = F.mul binary32 dx dx in
+    let dy2 = F.mul binary32 dy dy in
+    let dz2 = F.mul binary32 dz dz in
+    let sxy = F.add binary32 dx2 dy2 in
+    let bxy = F.add binary32 bx by in
+    let (fdx, _) = sub_val binary32 qx px hr.3 hr.0 hr.6 in
+    let (fdy, _) = sub_val binary32 qy py hr.4 hr.1 hr.7 in
+    let (fdz, _) = sub_val binary32 qz pz hr.5 hr.2 hr.8 in
+    let (fdx2, _) = mul_val binary32 dx dx fdx fdx hr.9 in
+    let (fdy2, _) = mul_val binary32 dy dy fdy fdy hr.10 in
+    let (fdz2, _) = mul_val binary32 dz dz fdz fdz hr.11 in
+    let (fsxy, vsxy) = add_val binary32 dx2 dy2 fdx2 fdy2 hr.12 in
+    let (_, vd2) = add_val binary32 sxy dz2 fsxy fdz2 hr.13 in
+    let (fbxy, vbxy) = add_val binary32 bx by fbx fby rbxy in
+    let (fbxyz, vbxyz) = add_val binary32 bxy bz fbxy fbz rbxyz in
+    let hxy_q : val bx +ℚ val by ≤ℚ val dx2 +ℚ val dy2 =
+      lin (lbx & lby) (reify atom) unfold follows in tt in
+    let hxy : val bxy ≤ℚ val sxy =
+      subst₂ ◌≤ℚ◌ (sym vbxy) (sym vsxy) (fl_mono binary32 _ _ hxy_q) in
+    let hxyz_q : val bxy +ℚ val bz ≤ℚ val sxy +ℚ val dz2 =
+      lin (hxy & lbz) (reify atom) unfold follows in tt in
+    let hxyz : val (F.add binary32 bxy bz) ≤ℚ val (dist2_3d_spec px py pz qx qy qz) =
+      subst₂ ◌≤ℚ◌ (sym vbxyz) (sym vd2) (fl_mono binary32 _ _ hxyz_q) in
+    (fbxyz, hxyz)
+
+-- ============================================================================
+-- 4. 2D toroidal coordinate wrap bijection & injectivity
+-- ============================================================================
+
+pub torus_fwd_lt : (size radius c p : ℕ) → 0 < size → torus_fwd size radius c p < size
+torus_fwd_lt size radius c p hs = grind
+
+pub torus_inv_fwd :
+    (size radius c p : ℕ) → radius < size → c < size → p < size
+    → torus_inv size radius c (torus_fwd size radius c p) ≡ p
+torus_inv_fwd size radius c p hr hc hp =
+    let s = c + size + p - radius in
+    let c1 : (s < size) ⊎ (size ≤ s) = omega in
+    elim c1 [
+      inl hlt ↦
+        let m1 : s % size ≡ s = grind in
+        let m2 : s + size + radius - c ≡ 2 * size + p = omega in
+        let m3 : (2 * size + p) % size ≡ p = grind in
+        grind (m1, m2, m3)
+    | inr hge ↦
+      let c2 : (s < 2 * size) ⊎ (2 * size ≤ s) = omega in
+      elim c2 [
+        inl hlt2 ↦
+          let m1 : s % size ≡ s - size = grind in
+          let m2 : (s - size) + size + radius - c ≡ size + p = omega in
+          let m3 : (size + p) % size ≡ p = grind in
+          grind (m1, m2, m3)
+      | inr hge2 ↦
+          let m1 : s % size ≡ s - 2 * size = grind in
+          let m2 : (s - 2 * size) + size + radius - c ≡ p = omega in
+          let m3 : p % size ≡ p = grind in
+          grind (m1, m2, m3)
+      ]
+    ]
+
+pub torus_fwd_inv :
+    (size radius c s : ℕ) → radius < size → c < size → s < size
+    → torus_fwd size radius c (torus_inv size radius c s) ≡ s
+torus_fwd_inv size radius c s hr hc hs =
+    let t = s + size + radius - c in
+    let c1 : (t < size) ⊎ (size ≤ t) = omega in
+    elim c1 [
+      inl hlt ↦
+        let m1 : t % size ≡ t = grind in
+        let m2 : c + size + t - radius ≡ 2 * size + s = omega in
+        let m3 : (2 * size + s) % size ≡ s = grind in
+        grind (m1, m2, m3)
+    | inr hge ↦
+      let c2 : (t < 2 * size) ⊎ (2 * size ≤ t) = omega in
+      elim c2 [
+        inl hlt2 ↦
+          let m1 : t % size ≡ t - size = grind in
+          let m2 : c + size + (t - size) - radius ≡ size + s = omega in
+          let m3 : (size + s) % size ≡ s = grind in
+          grind (m1, m2, m3)
+      | inr hge2 ↦
+          let m1 : t % size ≡ t - 2 * size = grind in
+          let m2 : c + size + (t - 2 * size) - radius ≡ s = omega in
+          let m3 : s % size ≡ s = grind in
+          grind (m1, m2, m3)
+      ]
+    ]
+
+pub torus_fwd_inj :
+    (size radius c p1 p2 : ℕ) → radius < size → c < size → p1 < size → p2 < size
+    → torus_fwd size radius c p1 ≡ torus_fwd size radius c p2 → p1 ≡ p2
+torus_fwd_inj size radius c p1 p2 hr hc hp1 hp2 eq =
+    sym (torus_inv_fwd size radius c p1 hr hc hp1)
+    ∙ ap (torus_inv size radius c) eq
+    ∙ torus_inv_fwd size radius c p2 hr hc hp2
+
+-- ============================================================================
+-- 5. 16x16 2D Hi-Z tile column-wise ≡ row-wise reduction transpose equivalence
+-- ============================================================================
+
+pub min_split_16 :
+    (f : ℕ → ℕ)
+    → min16_fn f
+      ≡ min (min (min (min (min (min (min (min (f 0) (f 1)) (f 2)) (f 3)) (f 4)) (f 5)) (f 6)) (f 7))
+            (min (min (min (min (min (min (min (f 8) (f 9)) (f 10)) (f 11)) (f 12)) (f 13)) (f 14)) (f 15))
+min_split_16 f =
+    let a = min (min (min (min (min (min (min (f 0) (f 1)) (f 2)) (f 3)) (f 4)) (f 5)) (f 6)) (f 7) in
+    let b0 = min (min (min (f 8) (f 9)) (f 10)) (f 11) in
+    let b1 = min (min (min (f 12) (f 13)) (f 14)) (f 15) in
+    let h1 = min_left_assoc_4 a (f 8) (f 9) (f 10) (f 11) in
+    let h2 = min_left_assoc_4 (min (min (min (min a (f 8)) (f 9)) (f 10)) (f 11)) (f 12) (f 13) (f 14) (f 15) in
+    let h3 = min_left_assoc_4 b0 (f 12) (f 13) (f 14) (f 15) in
+    let h4 : min (min a b0) b1 ≡ min a (min b0 b1) = omega in
+    grind only (h1, h2, h3, h4)
+
+pub max_split_16 :
+    (f : ℕ → ℕ)
+    → max16_fn f
+      ≡ max (max (max (max (max (max (max (max (f 0) (f 1)) (f 2)) (f 3)) (f 4)) (f 5)) (f 6)) (f 7))
+            (max (max (max (max (max (max (max (f 8) (f 9)) (f 10)) (f 11)) (f 12)) (f 13)) (f 14)) (f 15))
+max_split_16 f =
+    let a = max (max (max (max (max (max (max (f 0) (f 1)) (f 2)) (f 3)) (f 4)) (f 5)) (f 6)) (f 7) in
+    let b0 = max (max (max (f 8) (f 9)) (f 10)) (f 11) in
+    let b1 = max (max (max (f 12) (f 13)) (f 14)) (f 15) in
+    let h1 = max_left_assoc_4 a (f 8) (f 9) (f 10) (f 11) in
+    let h2 = max_left_assoc_4 (max (max (max (max a (f 8)) (f 9)) (f 10)) (f 11)) (f 12) (f 13) (f 14) (f 15) in
+    let h3 = max_left_assoc_4 b0 (f 12) (f 13) (f 14) (f 15) in
+    let h4 : max (max a b0) b1 ≡ max a (max b0 b1) = omega in
+    grind only (h1, h2, h3, h4)
+
+pub min_pair_8_split :
+    (f g : ℕ → ℕ) (off : ℕ)
+    → min (min (min (min (min (min (min (min (f off) (g off)) (min (f (off + 1)) (g (off + 1))))
+          (min (f (off + 2)) (g (off + 2)))) (min (f (off + 3)) (g (off + 3))))
+          (min (f (off + 4)) (g (off + 4)))) (min (f (off + 5)) (g (off + 5))))
+          (min (f (off + 6)) (g (off + 6)))) (min (f (off + 7)) (g (off + 7)))
+      ≡ min (min (min (min (min (min (min (min (f off) (f (off + 1))) (f (off + 2))) (f (off + 3)))
+              (f (off + 4))) (f (off + 5))) (f (off + 6))) (f (off + 7)))
+            (min (min (min (min (min (min (min (g off) (g (off + 1))) (g (off + 2))) (g (off + 3)))
+              (g (off + 4))) (g (off + 5))) (g (off + 6))) (g (off + 7)))
+min_pair_8_split f g off =
+    let p = min_pair_8_eq
+        (f off) (f (off + 1)) (f (off + 2)) (f (off + 3)) (f (off + 4)) (f (off + 5)) (f (off + 6)) (f (off + 7))
+        (g off) (g (off + 1)) (g (off + 2)) (g (off + 3)) (g (off + 4)) (g (off + 5)) (g (off + 6)) (g (off + 7)) in
+    let fa = min (min (min (min (min (min (min (f off) (f (off + 1))) (f (off + 2))) (f (off + 3)))
+                  (f (off + 4))) (f (off + 5))) (f (off + 6))) (f (off + 7)) in
+    let g0 = min (min (min (g off) (g (off + 1))) (g (off + 2))) (g (off + 3)) in
+    let g1 = min (min (min (g (off + 4)) (g (off + 5))) (g (off + 6))) (g (off + 7)) in
+    let h1 = min_left_assoc_4 fa (g off) (g (off + 1)) (g (off + 2)) (g (off + 3)) in
+    let h2 = min_left_assoc_4 (min (min (min (min fa (g off)) (g (off + 1))) (g (off + 2))) (g (off + 3)))
+                              (g (off + 4)) (g (off + 5)) (g (off + 6)) (g (off + 7)) in
+    let h3 = min_left_assoc_4 g0 (g (off + 4)) (g (off + 5)) (g (off + 6)) (g (off + 7)) in
+    let h4 : min (min fa g0) g1 ≡ min fa (min g0 g1) = omega in
+    grind only (p, h1, h2, h3, h4)
+
+pub max_pair_8_split :
+    (f g : ℕ → ℕ) (off : ℕ)
+    → max (max (max (max (max (max (max (max (f off) (g off)) (max (f (off + 1)) (g (off + 1))))
+          (max (f (off + 2)) (g (off + 2)))) (max (f (off + 3)) (g (off + 3))))
+          (max (f (off + 4)) (g (off + 4)))) (max (f (off + 5)) (g (off + 5))))
+          (max (f (off + 6)) (g (off + 6)))) (max (f (off + 7)) (g (off + 7)))
+      ≡ max (max (max (max (max (max (max (max (f off) (f (off + 1))) (f (off + 2))) (f (off + 3)))
+              (f (off + 4))) (f (off + 5))) (f (off + 6))) (f (off + 7)))
+            (max (max (max (max (max (max (max (g off) (g (off + 1))) (g (off + 2))) (g (off + 3)))
+              (g (off + 4))) (g (off + 5))) (g (off + 6))) (g (off + 7)))
+max_pair_8_split f g off =
+    let p = max_pair_8_eq
+        (f off) (f (off + 1)) (f (off + 2)) (f (off + 3)) (f (off + 4)) (f (off + 5)) (f (off + 6)) (f (off + 7))
+        (g off) (g (off + 1)) (g (off + 2)) (g (off + 3)) (g (off + 4)) (g (off + 5)) (g (off + 6)) (g (off + 7)) in
+    let fa = max (max (max (max (max (max (max (f off) (f (off + 1))) (f (off + 2))) (f (off + 3)))
+                  (f (off + 4))) (f (off + 5))) (f (off + 6))) (f (off + 7)) in
+    let g0 = max (max (max (g off) (g (off + 1))) (g (off + 2))) (g (off + 3)) in
+    let g1 = max (max (max (g (off + 4)) (g (off + 5))) (g (off + 6))) (g (off + 7)) in
+    let h1 = max_left_assoc_4 fa (g off) (g (off + 1)) (g (off + 2)) (g (off + 3)) in
+    let h2 = max_left_assoc_4 (max (max (max (max fa (g off)) (g (off + 1))) (g (off + 2))) (g (off + 3)))
+                              (g (off + 4)) (g (off + 5)) (g (off + 6)) (g (off + 7)) in
+    let h3 = max_left_assoc_4 g0 (g (off + 4)) (g (off + 5)) (g (off + 6)) (g (off + 7)) in
+    let h4 : max (max fa g0) g1 ≡ max fa (max g0 g1) = omega in
+    grind only (p, h1, h2, h3, h4)
+
+pub min16_pair_fn :
+    (f g : ℕ → ℕ)
+    → min16_fn (λ c. min (f c) (g c)) ≡ min (min16_fn f) (min16_fn g)
+min16_pair_fn f g =
+    let sfg = min_split_16 (λ c. min (f c) (g c)) in
+    let sf = min_split_16 f in
+    let sg = min_split_16 g in
+    let lo = min_pair_8_split f g 0 in
+    let hi = min_pair_8_split f g 8 in
+    let fl = min (min (min (min (min (min (min (f 0) (f 1)) (f 2)) (f 3)) (f 4)) (f 5)) (f 6)) (f 7) in
+    let fh = min (min (min (min (min (min (min (f 8) (f 9)) (f 10)) (f 11)) (f 12)) (f 13)) (f 14)) (f 15) in
+    let gl = min (min (min (min (min (min (min (g 0) (g 1)) (g 2)) (g 3)) (g 4)) (g 5)) (g 6)) (g 7) in
+    let gh = min (min (min (min (min (min (min (g 8) (g 9)) (g 10)) (g 11)) (g 12)) (g 13)) (g 14)) (g 15) in
+    let sw : min (min fl gl) (min fh gh) ≡ min (min fl fh) (min gl gh) = omega in
+    grind only (sfg, sf, sg, lo, hi, sw)
+
+pub max16_pair_fn :
+    (f g : ℕ → ℕ)
+    → max16_fn (λ c. max (f c) (g c)) ≡ max (max16_fn f) (max16_fn g)
+max16_pair_fn f g =
+    let sfg = max_split_16 (λ c. max (f c) (g c)) in
+    let sf = max_split_16 f in
+    let sg = max_split_16 g in
+    let lo = max_pair_8_split f g 0 in
+    let hi = max_pair_8_split f g 8 in
+    let fl = max (max (max (max (max (max (max (f 0) (f 1)) (f 2)) (f 3)) (f 4)) (f 5)) (f 6)) (f 7) in
+    let fh = max (max (max (max (max (max (max (f 8) (f 9)) (f 10)) (f 11)) (f 12)) (f 13)) (f 14)) (f 15) in
+    let gl = max (max (max (max (max (max (max (g 0) (g 1)) (g 2)) (g 3)) (g 4)) (g 5)) (g 6)) (g 7) in
+    let gh = max (max (max (max (max (max (max (g 8) (g 9)) (g 10)) (g 11)) (g 12)) (g 13)) (g 14)) (g 15) in
+    let sw : max (max fl gl) (max fh gh) ≡ max (max fl fh) (max gl gh) = omega in
+    grind only (sfg, sf, sg, lo, hi, sw)
+
+pub min16_cols_eq_tile_min :
+    (zbuf : List ℕ) (base_off pitch k : ℕ)
+    → min16_fn (λ c. col_min_rows zbuf base_off pitch c k) ≡ tile_min_rows zbuf base_off pitch k
+min16_cols_eq_tile_min zbuf base_off pitch zero =
+    let e0 : base_off + 0 ≡ base_off = omega in
+    grind only (e0)
+min16_cols_eq_tile_min zbuf base_off pitch (suc k) =
+    let ih = min16_cols_eq_tile_min zbuf base_off pitch k in
+    let hp = min16_pair_fn
+        (λ c. col_min_rows zbuf base_off pitch c k)
+        (λ c. get_or zbuf (base_off + suc k * pitch + c) 0) in
+    let e0 : base_off + suc k * pitch + 0 ≡ base_off + suc k * pitch = omega in
+    grind only (ih, hp, e0)
+
+pub max16_cols_eq_tile_max :
+    (zbuf : List ℕ) (base_off pitch k : ℕ)
+    → max16_fn (λ c. col_max_rows zbuf base_off pitch c k) ≡ tile_max_rows zbuf base_off pitch k
+max16_cols_eq_tile_max zbuf base_off pitch zero =
+    let e0 : base_off + 0 ≡ base_off = omega in
+    grind only (e0)
+max16_cols_eq_tile_max zbuf base_off pitch (suc k) =
+    let ih = max16_cols_eq_tile_max zbuf base_off pitch k in
+    let hp = max16_pair_fn
+        (λ c. col_max_rows zbuf base_off pitch c k)
+        (λ c. get_or zbuf (base_off + suc k * pitch + c) 0) in
+    let e0 : base_off + suc k * pitch + 0 ≡ base_off + suc k * pitch = omega in
+    grind only (ih, hp, e0)

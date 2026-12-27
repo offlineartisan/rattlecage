@@ -1,9 +1,12 @@
 -- Exact complex-number identities over ℚ, each closed by the ring solver.
 
+from Prim.Native.Nat use ℕ
 from Rattle.dsp_core.specs.Complex use
     cmac_q_im, cmac_q_re, cmul_q_im, cmul_q_re, conj_mul_q_im, conj_mul_q_re, magsq_q
+from Rattle.dsp_core.specs.Dot use dot_4way_q, dot_seq_q, dot8_q
+from Rattle.dsp_core.specs.Lemmas.DotAlgebra use dot_4way_n_eq_seq_q, dot8_eq_seq_q
 from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring
-from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌*◌ as ◌*ℚ◌
+from reals.Rational.Rat use neg as negℚ, ℚ, 𝟘, 𝟙, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌*◌ as ◌*ℚ◌
 from std.Path use ◌≡◌
 
 -- Brahmagupta-Fibonacci: |a b|^2 = |a|^2 |b|^2.
@@ -91,3 +94,58 @@ pub givens_norm_preserve_q : (x y c s : ℚ)
 givens_norm_preserve_q x y c s hunit =
     let h1 = multiple (magsq_q x y) hunit in
     lin h1 (reify atom) unfold follows in tt
+
+-- 4-way and 8-way striped complex dot product real/imag reductions & conjugate-toggle
+-- identities over ℚ (promoted from flame/blis, BSD-3-Clause).
+pub cdotv_4way_re_eq_seq_q :
+    (xr xi yr yi : ℕ → ℚ) (n : ℕ)
+    → (dot_4way_q xr yr n -ℚ dot_4way_q xi yi n)
+      ≡ (dot_seq_q xr yr n -ℚ dot_seq_q xi yi n)
+cdotv_4way_re_eq_seq_q xr xi yr yi n =
+    let hr = dot_4way_n_eq_seq_q xr yr n in
+    let hi = dot_4way_n_eq_seq_q xi yi n in
+    λ j. hr j -ℚ hi j
+
+pub cdotv_4way_im_eq_seq_q :
+    (xr xi yr yi : ℕ → ℚ) (n : ℕ)
+    → (dot_4way_q xr yi n +ℚ dot_4way_q xi yr n)
+      ≡ (dot_seq_q xr yi n +ℚ dot_seq_q xi yr n)
+cdotv_4way_im_eq_seq_q xr xi yr yi n =
+    let h1 = dot_4way_n_eq_seq_q xr yi n in
+    let h2 = dot_4way_n_eq_seq_q xi yr n in
+    λ j. h1 j +ℚ h2 j
+
+pub cdotv_8way_re_eq_seq_q :
+    (xr xi yr yi : ℕ → ℚ) (n : ℕ)
+    → (dot8_q xr yr n -ℚ dot8_q xi yi n)
+      ≡ (dot_seq_q xr yr n -ℚ dot_seq_q xi yi n)
+cdotv_8way_re_eq_seq_q xr xi yr yi n =
+    let hr = dot8_eq_seq_q xr yr n in
+    let hi = dot8_eq_seq_q xi yi n in
+    λ j. hr j -ℚ hi j
+
+pub cdotv_8way_im_eq_seq_q :
+    (xr xi yr yi : ℕ → ℚ) (n : ℕ)
+    → (dot8_q xr yi n +ℚ dot8_q xi yr n)
+      ≡ (dot_seq_q xr yi n +ℚ dot_seq_q xi yr n)
+cdotv_8way_im_eq_seq_q xr xi yr yi n =
+    let h1 = dot8_eq_seq_q xr yi n in
+    let h2 = dot8_eq_seq_q xi yr n in
+    λ j. h1 j +ℚ h2 j
+
+-- Indirect `conjy` toggle identities: conj(conj(x) * y) = x * conj(y), conj(x * y) = conj(x) * conj(y).
+pub conjy_toggle_noconj_re_q : (xr xi yr yi : ℚ)
+    → (xr *ℚ yr -ℚ (negℚ xi) *ℚ yi) ≡ (xr *ℚ yr +ℚ xi *ℚ yi)
+conjy_toggle_noconj_re_q xr xi yr yi = ring (reify atom) unfold alike in tt
+
+pub conjy_toggle_noconj_im_q : (xr xi yr yi : ℚ)
+    → negℚ (xr *ℚ yi +ℚ (negℚ xi) *ℚ yr) ≡ (xi *ℚ yr -ℚ xr *ℚ yi)
+conjy_toggle_noconj_im_q xr xi yr yi = ring (reify atom) unfold alike in tt
+
+pub conjy_toggle_both_re_q : (xr xi yr yi : ℚ)
+    → (xr *ℚ yr -ℚ xi *ℚ yi) ≡ (xr *ℚ yr -ℚ (negℚ xi) *ℚ (negℚ yi))
+conjy_toggle_both_re_q xr xi yr yi = ring (reify atom) unfold alike in tt
+
+pub conjy_toggle_both_im_q : (xr xi yr yi : ℚ)
+    → negℚ (xr *ℚ yi +ℚ xi *ℚ yr) ≡ (xr *ℚ (negℚ yi) +ℚ (negℚ xi) *ℚ yr)
+conjy_toggle_both_im_q xr xi yr yi = ring (reify atom) unfold alike in tt

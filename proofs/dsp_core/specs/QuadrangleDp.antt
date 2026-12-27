@@ -1,0 +1,111 @@
+-- SPDX-License-Identifier: MIT
+-- Portable specifications for 1D weighted SSE clustering, Yao's Quadrangle Inequality (ℚ & ℕ),
+-- and Divide-and-Conquer DP optimal split-point monotonicity.
+-- Promoted from permissive GPU-stream proofs (`playcanvas/splat-transform` MIT).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Lanes use lane_f64, zero64
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use le as fle
+from RattleIeee.Float use Float, binary64
+from native.List use get_or
+from reals.Rational.Rat use inv, ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- ============================================================================
+-- 1. IEEE-754 binary64 prefix sums & weighted SSE range cost
+-- ============================================================================
+
+abbrev pub prefix_w_at : List Float → ℕ → Float
+prefix_w_at _ zero = zero64
+prefix_w_at ws (suc i) = add binary64 (prefix_w_at ws i) (lane_f64 ws i)
+
+abbrev pub prefix_wx_at : List Float → List Float → ℕ → Float
+prefix_wx_at _ _ zero = zero64
+prefix_wx_at ws xs (suc i) = add binary64 (prefix_wx_at ws xs i) (mul binary64 (lane_f64 ws i) (lane_f64 xs i))
+
+abbrev pub prefix_wxx_at : List Float → List Float → ℕ → Float
+prefix_wxx_at _ _ zero = zero64
+prefix_wxx_at ws xs (suc i) =
+    add binary64 (prefix_wxx_at ws xs i) (mul binary64 (mul binary64 (lane_f64 ws i) (lane_f64 xs i)) (lane_f64 xs i))
+
+abbrev pub range_cost64 : Float → Float → Float → Float → Float → Float → Float
+range_cost64 w_a wx_a wxx_a w_b wx_b wxx_b =
+    let w = sub binary64 w_b w_a in
+    let wx = sub binary64 wx_b wx_a in
+    let wxx = sub binary64 wxx_b wxx_a in
+    cond (fle w zero64) zero64 (sub binary64 wxx (div binary64 (mul binary64 wx wx) w))
+
+abbrev pub range_cost_at : List Float → List Float → List Float → ℕ → ℕ → Float
+range_cost_at pw pwx pwxx a b =
+    range_cost64 (lane_f64 pw a) (lane_f64 pwx a) (lane_f64 pwxx a)
+                 (lane_f64 pw (b + 1)) (lane_f64 pwx (b + 1)) (lane_f64 pwxx (b + 1))
+
+-- ============================================================================
+-- 2. Exact rational (ℚ) weighted SSE specs & Quadrangle Inequality
+-- ============================================================================
+
+abbrev pub sum_w_list_q : List (ℚ × ℚ) → ℚ
+sum_w_list_q [] = 𝟘
+sum_w_list_q ((w, _) ∷ rest) = w +ℚ sum_w_list_q rest
+
+abbrev pub sum_wx_q : List (ℚ × ℚ) → ℚ
+sum_wx_q [] = 𝟘
+sum_wx_q ((w, x) ∷ rest) = w *ℚ x +ℚ sum_wx_q rest
+
+abbrev pub sum_wxx_q : List (ℚ × ℚ) → ℚ
+sum_wxx_q [] = 𝟘
+sum_wxx_q ((w, x) ∷ rest) = w *ℚ (x *ℚ x) +ℚ sum_wxx_q rest
+
+abbrev pub sum_sq_dev_q : List (ℚ × ℚ) → ℚ → ℚ
+sum_sq_dev_q [] _ = 𝟘
+sum_sq_dev_q ((w, x) ∷ rest) mu = w *ℚ ((x -ℚ mu) *ℚ (x -ℚ mu)) +ℚ sum_sq_dev_q rest mu
+
+abbrev pub block_cost_q : ℚ → ℚ → ℚ → ℚ
+block_cost_q W S Q = Q -ℚ (S *ℚ S) *ℚ inv W
+
+abbrev pub QI_q : (ℕ → ℕ → ℚ) → Type 0
+QI_q cost = (a b c d : ℕ) → a ≤ b → b ≤ c → c ≤ d → cost a c +ℚ cost b d ≤ℚ cost a d +ℚ cost b c
+
+abbrev pub IsMinSplit_q : (ℕ → ℕ → ℚ) → ℕ → ℕ → ℕ → Type 0
+IsMinSplit_q f lo j s =
+    (lo ≤ s)
+    × (s < j)
+    × ((t : ℕ) → lo ≤ t → t < j → f s j ≤ℚ f t j)
+    × ((t : ℕ) → lo ≤ t → t < s → f s j <ℚ f t j)
+
+-- ============================================================================
+-- 3. Discrete ℕ (u64) cost-table DP & Divide-and-Conquer range restriction
+-- ============================================================================
+
+abbrev pub cost_at : List ℕ → ℕ → ℕ → ℕ → ℕ
+cost_at table h a b = get_or table (a * h + b) 0
+
+abbrev pub cand_cost_u64 : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ
+cand_cost_u64 dp_prev table h s j = get_or dp_prev s 0 + cost_at table h (s + 1) j
+
+abbrev pub QI_table : List ℕ → ℕ → Type 0
+QI_table table h =
+    (a b c d : ℕ) → a ≤ b → b ≤ c → c ≤ d → d < h
+    → cost_at table h a c + cost_at table h b d ≤ cost_at table h a d + cost_at table h b c
+
+abbrev pub CostsBounded : List ℕ → List ℕ → ℕ → ℕ → Type 0
+CostsBounded dp_prev table h cap =
+    ((s : ℕ) → s < h → get_or dp_prev s 0 < cap)
+    × ((a b : ℕ) → a < h → b < h → cost_at table h a b < cap)
+
+abbrev pub IsSmallestMinU64 : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+IsSmallestMinU64 dp_prev table h lo hi j best_c best_s =
+    (lo ≤ best_s)
+    × (best_s ≤ hi)
+    × (best_c ≡ cand_cost_u64 dp_prev table h best_s j)
+    × ((t : ℕ) → lo ≤ t → t ≤ hi → best_c ≤ cand_cost_u64 dp_prev table h t j)
+    × ((t : ℕ) → lo ≤ t → t < best_s → best_c < cand_cost_u64 dp_prev table h t j)
+
+abbrev pub GlobalOptIn : List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+GlobalOptIn dp_prev table h m_lo s_lo s_hi j =
+    (c_glob s_glob : ℕ)
+    → IsSmallestMinU64 dp_prev table h m_lo (j - 1) j c_glob s_glob
+    → (s_lo ≤ s_glob) × (s_glob ≤ s_hi)
