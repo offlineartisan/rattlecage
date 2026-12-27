@@ -15,16 +15,22 @@ PANEL, RAISED = "1F7A68", "3A8A7A"
 TEAL, CYAN, PINK, YELLOW = "6CC5B2", "A5DFE6", "E3A9D8", "E4C98D"
 
 c = None
+_cur_font = None
+_RGB_CACHE = {}
+_TEXT_CACHE = {}
+_TEXT_CACHE_MAX = 8192
+
+_FONT_OPTIONS = ca.FontOptions()
+_FONT_OPTIONS.set_hint_style(ca.HINT_STYLE_NONE)
+_FONT_OPTIONS.set_hint_metrics(ca.HINT_METRICS_OFF)
+_FONT_OPTIONS.set_antialias(ca.ANTIALIAS_GRAY)
 
 
 def begin(surface):
-    global c
+    global c, _cur_font
     c = ca.Context(surface)
-    opt = ca.FontOptions()
-    opt.set_hint_style(ca.HINT_STYLE_NONE)
-    opt.set_hint_metrics(ca.HINT_METRICS_OFF)
-    opt.set_antialias(ca.ANTIALIAS_GRAY)
-    c.set_font_options(opt)
+    c.set_font_options(_FONT_OPTIONS)
+    _cur_font = None
     return c
 
 
@@ -32,13 +38,23 @@ def stepped(t, duration, count):
     return floor(ramp(t, duration) * count) / count
 
 
+def _rgb(v):
+    rgb = _RGB_CACHE.get(v)
+    if rgb is None:
+        rgb = (int(v[0:2], 16) / 255.0, int(v[2:4], 16) / 255.0, int(v[4:6], 16) / 255.0)
+        _RGB_CACHE[v] = rgb
+    return rgb
+
+
 def color(v, a=1.0):
-    c.set_source_rgba(*(int(v[i : i + 2], 16) / 255 for i in (0, 2, 4)), a)
+    r, g, b = _rgb(v)
+    c.set_source_rgba(r, g, b, a)
 
 
 def box(x, y, w, h, col, a=1.0):
     if w > 0 and h > 0:
-        color(col, a)
+        r, g, b = _rgb(col)
+        c.set_source_rgba(r, g, b, a)
         c.rectangle(x, y, w, h)
         c.fill()
 
@@ -54,21 +70,49 @@ def path(points, col, width=3, a=1.0, dash=None):
     c.set_dash([])
 
 
+def _set_font(size, bold):
+    global _cur_font
+    key = (size, bold)
+    if _cur_font != key:
+        weight = ca.FONT_WEIGHT_BOLD if bold else ca.FONT_WEIGHT_NORMAL
+        c.select_font_face("JuliaMono", ca.FONT_SLANT_NORMAL, weight)
+        c.set_font_size(size)
+        _cur_font = key
+
+
+def _text_info(s, size, bold):
+    key = (s, size, bold)
+    info = _TEXT_CACHE.get(key)
+    if info is not None:
+        return info
+    _set_font(size, bold)
+    adv = c.text_extents(s).x_advance
+    glyphs = tuple(c.get_scaled_font().text_to_glyphs(0, 0, s, False))
+    info = (adv, glyphs)
+    if len(_TEXT_CACHE) >= _TEXT_CACHE_MAX:
+        _TEXT_CACHE.clear()
+    _TEXT_CACHE[key] = info
+    return info
+
+
 def measure(s, size, bold=False, spacing=0.0):
-    weight = ca.FONT_WEIGHT_BOLD if bold else ca.FONT_WEIGHT_NORMAL
-    c.select_font_face("JuliaMono", ca.FONT_SLANT_NORMAL, weight)
-    c.set_font_size(size)
-    return c.text_extents(s).x_advance + spacing * max(0, len(s) - 1)
+    adv, _ = _text_info(s, size, bold)
+    return adv + spacing * max(0, len(s) - 1)
 
 
 def text(x, y, s, size, col=INK, *, alpha=1.0, bold=False, spacing=0.0, right=False, centre=False):
-    width = measure(s, size, bold, spacing)
+    adv, glyphs = _text_info(s, size, bold)
+    width = adv + spacing * max(0, len(s) - 1)
     x -= width if right else width / 2 if centre else 0
     if x < 0 or x + width > W:
         raise ValueError(f"Text leaves frame: {s}")
-    color(col, alpha)
-    glyphs = c.get_scaled_font().text_to_glyphs(0, 0, s, False)
-    c.show_glyphs([(g, x + dx + i * spacing, y + dy) for i, (g, dx, dy) in enumerate(glyphs)])
+    _set_font(size, bold)
+    r, g, b = _rgb(col)
+    c.set_source_rgba(r, g, b, alpha)
+    if spacing:
+        c.show_glyphs([(g_id, x + dx + i * spacing, y + dy) for i, (g_id, dx, dy) in enumerate(glyphs)])
+    else:
+        c.show_glyphs([(g_id, x + dx, y + dy) for g_id, dx, dy in glyphs])
     return width
 
 
@@ -91,8 +135,23 @@ def window(t, x, y, w, h, title=None, note=None, border=RULE, gone=None):
     offset = 10 + 22 * (1 - stepped(t, 0.32, 4))
     if gone is not None and gone > 0:
         offset += 30 * stepped(gone, 0.2, 4)
-    box(x + offset, y + offset, w, h, "000000", 0.5)
-    box(x, y, w, h, border)
+    # Integer-aligned opaque panels occlude the interior of their shadow and border; draw only visible strips.
+    aligned = int(x) == x and int(y) == y and int(w) == w and int(h) == h and int(offset) == offset
+    if aligned and 0 < offset < w and 0 < offset < h:
+        box(x + w, y + offset, offset, h - offset, "000000", 0.5)
+        box(x + offset, y + h, w, offset, "000000", 0.5)
+    else:
+        box(x + offset, y + offset, w, h, "000000", 0.5)
+    if aligned and w > 4 and h > 4:
+        r, g, b = _rgb(border)
+        c.set_source_rgba(r, g, b, 1.0)
+        c.rectangle(x, y, w, 2)
+        c.rectangle(x, y + h - 2, w, 2)
+        c.rectangle(x, y + 2, 2, h - 4)
+        c.rectangle(x + w - 2, y + 2, 2, h - 4)
+        c.fill()
+    else:
+        box(x, y, w, h, border)
     box(x + 2, y + 2, w - 4, h - 4, SURFACE)
     if title:
         box(x + 2, y + 2, w - 4, 50, ALT)
