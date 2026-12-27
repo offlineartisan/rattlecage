@@ -1,13 +1,19 @@
--- Exact algebraic FFT butterfly theorems over ℚ (involution, Parseval, W_8 twiddle factoring,
--- and unit-twiddle DIT butterfly Parseval & inversion).
+-- Exact algebraic FFT butterfly theorems over ℚ (radix-2 & radix-4 involution/Parseval,
+-- W_8 twiddle factoring, FFT8 neg-twiddle identity, unit-twiddle DIT/DIF Parseval & inversion)
+-- and radix-4 digit-reversal permutation theorems over ℕ.
 
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.dsp_core.specs.Complex use cmul_q_im, cmul_q_re, conj_mul_q_im, conj_mul_q_re, magsq_q
 from Rattle.dsp_core.specs.Fft use
-    dft2_q_y0i, dft2_q_y0r, dft2_q_y1i, dft2_q_y1r, dit_butterfly_q_y0i, dit_butterfly_q_y0r,
-    dit_butterfly_q_y1i, dit_butterfly_q_y1r
+    dft2_q_y0i, dft2_q_y0r, dft2_q_y1i, dft2_q_y1r, dft4_q_y0i, dft4_q_y0r, dft4_q_y1i,
+    dft4_q_y1r, dft4_q_y2i, dft4_q_y2r, dft4_q_y3i, dft4_q_y3r, dit_butterfly_q_y0i,
+    dit_butterfly_q_y0r, dit_butterfly_q_y1i, dit_butterfly_q_y1r, rev4
+from Rattle.dsp_core.specs.Lemmas.ComplexAlgebra use cmul_norm_multiplicative_q
 from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring
-from reals.Rational.Rat use ℚ, 𝟙, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌*◌ as ◌*ℚ◌
-from std.Path use ◌≡◌
+from native.Bits use bit_and-two-pow-sub-one
+from native.Nat use mul-le-mul_right, pow-add, pow-le-pow_right, pow-succ'
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌*◌ as ◌*ℚ◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- Radix-2 involution: dft2(dft2(x)) = 2 * x.
 pub dft2_involution_0_q : (x0 x1 : ℚ) → dft2_q_y0r (dft2_q_y0r x0 x1) (dft2_q_y1r x0 x1) ≡ x0 +ℚ x0
@@ -74,3 +80,223 @@ w8_twiddle_factor_re_q a b c = ring (reify atom) unfold alike in tt
 
 pub w8_twiddle_factor_im_q : (a b c : ℚ) → cmul_q_im a b c c ≡ c *ℚ (a +ℚ b)
 w8_twiddle_factor_im_q a b c = ring (reify atom) unfold alike in tt
+
+-- ============================================================================
+-- Radix-4 DFT Parseval, Twiddled DIF Parseval & FFT8 Neg-Twiddle Identities (ℚ)
+-- Promoted from DirectXMath (MIT).
+-- ============================================================================
+
+-- Exact Parseval energy conservation for 4-point DFT:
+--   |Y0|^2 + |Y1|^2 + |Y2|^2 + |Y3|^2 = 4 * (|x0|^2 + |x1|^2 + |x2|^2 + |x3|^2)
+pub dft4_parseval_q :
+    (r0 i0 r1 i1 r2 i2 r3 i3 : ℚ)
+    → (magsq_q (dft4_q_y0r r0 r1 r2 r3) (dft4_q_y0i i0 i1 i2 i3)
+       +ℚ magsq_q (dft4_q_y1r r0 r2 i1 i3) (dft4_q_y1i i0 i2 r1 r3))
+      +ℚ (magsq_q (dft4_q_y2r r0 r1 r2 r3) (dft4_q_y2i i0 i1 i2 i3)
+          +ℚ magsq_q (dft4_q_y3r r0 r2 i1 i3) (dft4_q_y3i i0 i2 r1 r3))
+      ≡ ((𝟙 +ℚ 𝟙) +ℚ (𝟙 +ℚ 𝟙))
+        *ℚ ((magsq_q r0 i0 +ℚ magsq_q r1 i1) +ℚ (magsq_q r2 i2 +ℚ magsq_q r3 i3))
+dft4_parseval_q r0 i0 r1 i1 r2 i2 r3 i3 = ring (reify atom) unfold alike in tt
+
+-- Twiddled radix-4 DIF butterfly Parseval conservation for unit twiddles |w1|^2 = |w2|^2 = |w3|^2 = 1.
+pub dft4_dif_twiddled_parseval_q :
+    (r0 i0 r1 i1 r2 i2 r3 i3 w1r w1i w2r w2i w3r w3i : ℚ)
+    → magsq_q w1r w1i ≡ 𝟙
+    → magsq_q w2r w2i ≡ 𝟙
+    → magsq_q w3r w3i ≡ 𝟙
+    → (magsq_q (dft4_q_y0r r0 r1 r2 r3) (dft4_q_y0i i0 i1 i2 i3)
+       +ℚ magsq_q (cmul_q_re (dft4_q_y1r r0 r2 i1 i3) (dft4_q_y1i i0 i2 r1 r3) w1r w1i)
+                  (cmul_q_im (dft4_q_y1r r0 r2 i1 i3) (dft4_q_y1i i0 i2 r1 r3) w1r w1i))
+      +ℚ (magsq_q (cmul_q_re (dft4_q_y2r r0 r1 r2 r3) (dft4_q_y2i i0 i1 i2 i3) w2r w2i)
+                  (cmul_q_im (dft4_q_y2r r0 r1 r2 r3) (dft4_q_y2i i0 i1 i2 i3) w2r w2i)
+          +ℚ magsq_q (cmul_q_re (dft4_q_y3r r0 r2 i1 i3) (dft4_q_y3i i0 i2 r1 r3) w3r w3i)
+                     (cmul_q_im (dft4_q_y3r r0 r2 i1 i3) (dft4_q_y3i i0 i2 r1 r3) w3r w3i))
+      ≡ ((𝟙 +ℚ 𝟙) +ℚ (𝟙 +ℚ 𝟙))
+        *ℚ ((magsq_q r0 i0 +ℚ magsq_q r1 i1) +ℚ (magsq_q r2 i2 +ℚ magsq_q r3 i3))
+dft4_dif_twiddled_parseval_q r0 i0 r1 i1 r2 i2 r3 i3 w1r w1i w2r w2i w3r w3i hw1 hw2 hw3 =
+    let y1r = dft4_q_y1r r0 r2 i1 i3 in
+    let y1i = dft4_q_y1i i0 i2 r1 r3 in
+    let y2r = dft4_q_y2r r0 r1 r2 r3 in
+    let y2i = dft4_q_y2i i0 i1 i2 i3 in
+    let y3r = dft4_q_y3r r0 r2 i1 i3 in
+    let y3i = dft4_q_y3i i0 i2 r1 r3 in
+    let m1 = cmul_norm_multiplicative_q y1r y1i w1r w1i in
+    let m2 = cmul_norm_multiplicative_q y2r y2i w2r w2i in
+    let m3 = cmul_norm_multiplicative_q y3r y3i w3r w3i in
+    let s1 : magsq_q (cmul_q_re y1r y1i w1r w1i) (cmul_q_im y1r y1i w1r w1i) ≡ magsq_q y1r y1i =
+        m1 ∙ ap (λ u. magsq_q y1r y1i *ℚ u) hw1 ∙ ring (reify atom) unfold alike in tt in
+    let s2 : magsq_q (cmul_q_re y2r y2i w2r w2i) (cmul_q_im y2r y2i w2r w2i) ≡ magsq_q y2r y2i =
+        m2 ∙ ap (λ u. magsq_q y2r y2i *ℚ u) hw2 ∙ ring (reify atom) unfold alike in tt in
+    let s3 : magsq_q (cmul_q_re y3r y3i w3r w3i) (cmul_q_im y3r y3i w3r w3i) ≡ magsq_q y3r y3i =
+        m3 ∙ ap (λ u. magsq_q y3r y3i *ℚ u) hw3 ∙ ring (reify atom) unfold alike in tt in
+    let hcomb :
+        (magsq_q (dft4_q_y0r r0 r1 r2 r3) (dft4_q_y0i i0 i1 i2 i3)
+         +ℚ magsq_q (cmul_q_re y1r y1i w1r w1i) (cmul_q_im y1r y1i w1r w1i))
+        +ℚ (magsq_q (cmul_q_re y2r y2i w2r w2i) (cmul_q_im y2r y2i w2r w2i)
+            +ℚ magsq_q (cmul_q_re y3r y3i w3r w3i) (cmul_q_im y3r y3i w3r w3i))
+        ≡ (magsq_q (dft4_q_y0r r0 r1 r2 r3) (dft4_q_y0i i0 i1 i2 i3) +ℚ magsq_q y1r y1i)
+          +ℚ (magsq_q y2r y2i +ℚ magsq_q y3r y3i) =
+        (λ j. (magsq_q (dft4_q_y0r r0 r1 r2 r3) (dft4_q_y0i i0 i1 i2 i3) +ℚ s1 j)
+              +ℚ (s2 j +ℚ s3 j)) in
+    hcomb ∙ dft4_parseval_q r0 i0 r1 i1 r2 i2 r3 i3
+
+-- FFT8 negative twiddle identity: evens + odds * (-w) = evens - odds * w.
+pub fft8_neg_twiddle_re_q : (er or_ oi wr wi : ℚ)
+    → er +ℚ cmul_q_re or_ oi (𝟘 -ℚ wr) (𝟘 -ℚ wi) ≡ er -ℚ cmul_q_re or_ oi wr wi
+fft8_neg_twiddle_re_q er or_ oi wr wi = ring (reify atom) unfold alike in tt
+
+pub fft8_neg_twiddle_im_q : (ei or_ oi wr wi : ℚ)
+    → ei +ℚ cmul_q_im or_ oi (𝟘 -ℚ wr) (𝟘 -ℚ wi) ≡ ei -ℚ cmul_q_im or_ oi wr wi
+fft8_neg_twiddle_im_q ei or_ oi wr wi = ring (reify atom) unfold alike in tt
+
+-- ============================================================================
+-- Radix-4 Digit Reversal & 4x4 Block-Transpose Permutation Theorems (ℕ)
+-- Promoted from DirectXMath (MIT).
+-- ============================================================================
+
+pow4_pos : (m : ℕ) → 0 < 4 ^ m
+pow4_pos zero = omega
+pow4_pos (suc m) =
+    let ih = pow4_pos m in
+    let hstep : 4 ^ suc m ≡ 4 * 4 ^ m = pow-succ' 4 m in
+    omega only (ih, hstep)
+
+pub rev4_bound : (m x : ℕ) → rev4 m x < 4 ^ m
+unfolding rev4
+rev4_bound zero _ = omega
+rev4_bound (suc m) x =
+    let ih = rev4_bound m (x / 4) in
+    let hm : x % 4 ≤ 3 = omega in
+    let hprod : (x % 4) * 4 ^ m ≤ 3 * 4 ^ m = mul-le-mul_right (4 ^ m) hm in
+    let hstep : 4 ^ suc m ≡ 4 * 4 ^ m = pow-succ' 4 m in
+    omega only (ih, hprod, hstep)
+
+-- Splitting rev4 on low base-4 digit vs high digits:
+--   rev4 (m + 1) (x + d * 4^m) = rev4 m x * 4 + d   when x < 4^m and d < 4.
+pub rev4_snoc : (m x d : ℕ)
+    → x < 4 ^ m → d < 4
+    → rev4 (suc m) (x + d * 4 ^ m) ≡ rev4 m x * 4 + d
+unfolding rev4
+rev4_snoc zero x d hx hd =
+    let h0 : x ≡ 0 = omega only (hx) in
+    let h1 : (0 + d * 1) % 4 ≡ d = omega only (hd) in
+    rw h0 (omega only (h1))
+rev4_snoc (suc m) x d hx hd =
+    let hp : 0 < 4 ^ m = pow4_pos m in
+    let h4 : 4 ^ suc m ≡ 4 * 4 ^ m = pow-succ' 4 m in
+    let hmod : (x + d * 4 ^ suc m) % 4 ≡ x % 4 =
+        let q = d * 4 ^ m in
+        let eq : x + d * 4 ^ suc m ≡ x + q * 4 = omega only (h4) in
+        ap (λ u. u % 4) eq ∙ omega in
+    let hdiv : (x + d * 4 ^ suc m) / 4 ≡ x / 4 + d * 4 ^ m =
+        let q = d * 4 ^ m in
+        let eq : x + d * 4 ^ suc m ≡ x + q * 4 = omega only (h4) in
+        ap (λ u. u / 4) eq ∙ omega in
+    let hx_div : x / 4 < 4 ^ m = omega only (hx, h4) in
+    let ih = rev4_snoc m (x / 4) d hx_div hd in
+    let hmul_pow : (x % 4) * 4 ^ suc m ≡ ((x % 4) * 4 ^ m) * 4 = omega only (h4) in
+    let hcomb : (x % 4) * 4 ^ suc m + rev4 (suc m) ((x + d * 4 ^ suc m) / 4)
+                ≡ ((x % 4) * 4 ^ m + rev4 m (x / 4)) * 4 + d =
+        ap (λ u. (x % 4) * 4 ^ suc m + rev4 (suc m) u) hdiv
+        ∙ ap (λ v. (x % 4) * 4 ^ suc m + v) ih
+        ∙ omega only (hmul_pow) in
+    ap (λ u. u * 4 ^ suc m + rev4 (suc m) ((x + d * 4 ^ suc m) / 4)) hmod ∙ hcomb
+
+-- Universal radix-4 digit-reversal involution: rev4 m (rev4 m x) = x for all x < 4^m.
+pub rev4_involution : (m x : ℕ) → x < 4 ^ m → rev4 m (rev4 m x) ≡ x
+unfolding rev4
+rev4_involution zero x hx = omega only (hx)
+rev4_involution (suc m) x hx =
+    let h4 : 4 ^ suc m ≡ 4 * 4 ^ m = pow-succ' 4 m in
+    let hx_div : x / 4 < 4 ^ m = omega only (hx, h4) in
+    let hrb : rev4 m (x / 4) < 4 ^ m = rev4_bound m (x / 4) in
+    let hd : x % 4 < 4 = omega in
+    let hcomm : (x % 4) * 4 ^ m + rev4 m (x / 4) ≡ rev4 m (x / 4) + (x % 4) * 4 ^ m = omega in
+    let hsn = rev4_snoc m (rev4 m (x / 4)) (x % 4) hrb hd in
+    let ih = rev4_involution m (x / 4) hx_div in
+    ap (rev4 (suc m)) hcomm
+    ∙ hsn
+    ∙ ap (λ u. u * 4 + x % 4) ih
+    ∙ omega
+
+-- Radix-4 digit-reversal is injective on [0, 4^m).
+pub rev4_injective : (m x y : ℕ)
+    → x < 4 ^ m → y < 4 ^ m
+    → rev4 m x ≡ rev4 m y
+    → x ≡ y
+rev4_injective m x y hx hy eq =
+    sym (rev4_involution m x hx) ∙ ap (rev4 m) eq ∙ rev4_involution m y hy
+
+-- 4x4 SIMD Block-Transpose Unswizzle Theorem:
+-- For any m >= 2 (N = 4^m >= 16), let x = hi * 4^(m-1) + mid * 4 + lo (hi, lo < 4, mid < 4^(m-2)).
+-- Then rev4 m x = lo * 4^(m-1) + rev4 (m-2) mid * 4 + hi.
+pub rev4_block_transpose : (k hi mid lo : ℕ)
+    → hi < 4 → mid < 4 ^ k → lo < 4
+    → rev4 (suc (suc k)) (hi * 4 ^ suc k + mid * 4 + lo)
+      ≡ lo * 4 ^ suc k + rev4 k mid * 4 + hi
+unfolding rev4
+rev4_block_transpose k hi mid lo hhi hmid hlo =
+    let hq : 4 ^ suc k ≡ 4 * 4 ^ k = pow-succ' 4 k in
+    let hmod : (hi * 4 ^ suc k + mid * 4 + lo) % 4 ≡ lo =
+        let eq : hi * 4 ^ suc k + mid * 4 + lo ≡ lo + (hi * 4 ^ k + mid) * 4 = omega only (hq) in
+        ap (λ u. u % 4) eq ∙ omega only (hlo) in
+    let hdiv : (hi * 4 ^ suc k + mid * 4 + lo) / 4 ≡ mid + hi * 4 ^ k =
+        let eq : hi * 4 ^ suc k + mid * 4 + lo ≡ lo + (mid + hi * 4 ^ k) * 4 = omega only (hq) in
+        ap (λ u. u / 4) eq ∙ omega only (hlo) in
+    let hsn = rev4_snoc k mid hi hmid hhi in
+    let hbody : rev4 (suc k) ((hi * 4 ^ suc k + mid * 4 + lo) / 4) ≡ rev4 k mid * 4 + hi =
+        ap (rev4 (suc k)) hdiv ∙ hsn in
+    ap (λ u. u * 4 ^ suc k + rev4 (suc k) ((hi * 4 ^ suc k + mid * 4 + lo) / 4)) hmod
+    ∙ ap (λ v. lo * 4 ^ suc k + v) hbody
+    ∙ omega
+
+-- Iterative radix-4 accumulator invariant lemmas for executable rev4_u32.
+pub rev4_acc_step : (acc cur r : ℕ)
+    → (acc * 4 + cur % 4) * 4 ^ r + rev4 r (cur / 4)
+      ≡ acc * 4 ^ suc r + rev4 (suc r) cur
+unfolding rev4
+rev4_acc_step acc cur r =
+    let h4 : 4 ^ suc r ≡ 4 * 4 ^ r = pow-succ' 4 r in
+    let h1 : (acc * 4 + cur % 4) * 4 ^ r ≡ acc * (4 * 4 ^ r) + (cur % 4) * 4 ^ r = omega in
+    omega only (h4, h1)
+
+pub rev4_acc_init : (m x : ℕ) → 0 * 4 ^ m + rev4 m x ≡ rev4 m x
+rev4_acc_init m x = omega
+
+pub rev4_acc_done : (acc cur : ℕ) → acc * 4 ^ 0 + rev4 0 cur ≡ acc
+unfolding rev4
+rev4_acc_done acc cur = omega
+
+pub rev4_acc_bound : (acc cur k : ℕ) → acc < 4 ^ k → acc * 4 + cur % 4 < 4 ^ suc k
+rev4_acc_bound acc cur k hlt =
+    let h4 : 4 ^ suc k ≡ 4 * 4 ^ k = pow-succ' 4 k in
+    omega only (hlt, h4)
+
+-- Power-of-2 / power-of-4 bridge helpers for radix-4 FFT stages and unswizzling.
+pub pow2_double : (m : ℕ) → 2 ^ (2 * m) ≡ 4 ^ m
+pow2_double zero = refl
+pow2_double (suc m) =
+    let ih = pow2_double m in
+    let hsplit : 2 * suc m ≡ 2 + 2 * m = omega in
+    let hadd : 2 ^ (2 + 2 * m) ≡ 2 ^ 2 * 2 ^ (2 * m) = pow-add 2 2 (2 * m) in
+    let h4 : 4 ^ suc m ≡ 4 * 4 ^ m = pow-succ' 4 m in
+    ap (λ e. 2 ^ e) hsplit ∙ hadd ∙ ap (λ v. 4 * v) ih ∙ sym h4
+
+pub pow2_step2 : (k : ℕ) → 2 ≤ k → 2 ^ k ≡ 4 * 2 ^ (k - 2)
+pow2_step2 k hk =
+    let hsplit : k ≡ 2 + (k - 2) = omega only (hk) in
+    ap (λ e. 2 ^ e) hsplit ∙ pow-add 2 2 (k - 2)
+
+pub pow2_step3 : (k : ℕ) → 3 ≤ k → 2 ^ k ≡ 8 * 2 ^ (k - 3)
+pow2_step3 k hk =
+    let hsplit : k ≡ 3 + (k - 3) = omega only (hk) in
+    ap (λ e. 2 ^ e) hsplit ∙ pow-add 2 3 (k - 3)
+
+pub pow2_mono : (a b : ℕ) → a ≤ b → 2 ^ a ≤ 2 ^ b
+pow2_mono a b hab = pow-le-pow_right omega hab
+
+pub pow4_mono : (a b : ℕ) → a ≤ b → 4 ^ a ≤ 4 ^ b
+pow4_mono a b hab = pow-le-pow_right omega hab
+
+pub bit_and_1_eq_mod_2 : (k : ℕ) → bit_and k 1 ≡ k % 2
+bit_and_1_eq_mod_2 k = bit_and-two-pow-sub-one 1 k

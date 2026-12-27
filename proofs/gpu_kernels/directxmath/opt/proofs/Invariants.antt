@@ -1,0 +1,185 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.directxmath_opt.crate.given use
+    sh_add_opt-given, sh_dot_opt-given, sh_scale_opt-given, xdsp_fft16_opt-given,
+    xdsp_fft4_opt-given, xdsp_fft8_opt-given, xdsp_fft_opt-given,
+    xdsp_fft_polar_scaled_fma_opt-given, xdsp_fft_polar_scaled_opt-given,
+    xdsp_fft_stage_opt-given, xdsp_fft_unswizzle_opt-given
+from Rattle.directxmath_opt.specs use
+    clane_f32, lane_f32, polar_fma32, polar_unfused32
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use binary32
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub xdsp_fft4_opt {𝓁} : xdsp_fft4_opt-given {𝓁, _}
+xdsp_fft4_opt = record {
+  fft4_vec = λ now.
+    (now.c ≤ now.count)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft4_vec-measure = λ now. now.count - now.c;
+  fft4_tail = λ now.
+    (now.c ≤ now.count)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft4_tail-measure = λ now. now.count - now.c;
+}
+
+abbrev pub xdsp_fft8_opt {𝓁} : xdsp_fft8_opt-given {𝓁, _}
+xdsp_fft8_opt = record {
+  fft8_vec = λ now.
+    (now.c ≤ now.count)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft8_vec-measure = λ now. now.count - now.c;
+  fft8_tail = λ now.
+    (now.c ≤ now.count)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft8_tail-measure = λ now. now.count - now.c;
+}
+
+abbrev pub xdsp_fft16_opt {𝓁} : xdsp_fft16_opt-given {𝓁, _}
+xdsp_fft16_opt = record {
+  fft16_vec = λ now.
+    (now.c ≤ now.count)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft16_vec-measure = λ now. now.count - now.c;
+  fft16_tail1 = λ now.
+    (now.k ≤ 4)
+    × (length now.r_tmp ≡ 16)
+    × (length now.i_tmp ≡ 16);
+  fft16_tail1-measure = λ now. 4 - now.k;
+  fft16_tail2 = λ now.
+    (now.q ≤ 4)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft16_tail2-measure = λ now. 4 - now.q;
+}
+
+abbrev pub xdsp_fft_stage_opt {𝓁} : xdsp_fft_stage_opt-given {𝓁, _}
+xdsp_fft_stage_opt = record {
+  stage_g = λ now.
+    (now.g ≤ now.cur_count)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  stage_g-measure = λ now. now.cur_count - now.g;
+  stage_f = λ now.
+    (now.f ≤ now.stride)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  stage_f-measure = λ now. now.stride - now.f;
+}
+
+abbrev pub xdsp_fft_opt {𝓁} : xdsp_fft_opt-given {𝓁, _}
+xdsp_fft_opt = record {
+  fft_stages = λ now.
+    (2 ≤ now.cur_log2)
+    × (now.cur_log2 ≤ now.log2_len)
+    × (now.cur_len ≡ 2 ^ now.cur_log2)
+    × (1 ≤ now.cur_count)
+    × (now.cur_count * now.cur_len ≡ now.count * (2 ^ now.log2_len))
+    × (3 * now.u_off + 8 * now.cur_len ≤ 8 * (2 ^ now.log2_len))
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft_stages-measure = λ now. now.cur_log2;
+}
+
+abbrev pub xdsp_fft_unswizzle_opt {𝓁} : xdsp_fft_unswizzle_opt-given {𝓁, _}
+xdsp_fft_unswizzle_opt = record {
+  unswiz_even_blk = λ now.
+    (now.mid ≤ now.n_mid)
+    × (length now.out.old ≡ length now.args.out.old);
+  unswiz_even_blk-measure = λ now. now.n_mid - now.mid;
+  unswiz_odd_blk = λ now.
+    (now.mid ≤ now.step)
+    × (length now.out.old ≡ length now.args.out.old);
+  unswiz_odd_blk-measure = λ now. now.step - now.mid;
+}
+
+abbrev pub xdsp_fft_polar_scaled_opt {𝓁} : xdsp_fft_polar_scaled_opt-given {𝓁, _}
+xdsp_fft_polar_scaled_opt = record {
+  polar_vec = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ polar_unfused32 now.inv_len (lane_f32 now.re.now k) (lane_f32 now.im.now k));
+  polar_vec-measure = λ now. now.n - now.i;
+  polar_tail = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ polar_unfused32 now.inv_len (lane_f32 now.re.now k) (lane_f32 now.im.now k));
+  polar_tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub xdsp_fft_polar_scaled_fma_opt {𝓁} : xdsp_fft_polar_scaled_fma_opt-given {𝓁, _}
+xdsp_fft_polar_scaled_fma_opt = record {
+  polar_fma_vec = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ polar_fma32 now.inv_len (lane_f32 now.re.now k) (lane_f32 now.im.now k));
+  polar_fma_vec-measure = λ now. now.n - now.i;
+  polar_fma_tail = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ polar_fma32 now.inv_len (lane_f32 now.re.now k) (lane_f32 now.im.now k));
+  polar_fma_tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub sh_add_opt {𝓁} : sh_add_opt-given {𝓁, _}
+sh_add_opt = record {
+  add_vec = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ add binary32 (lane_f32 now.a.now k) (lane_f32 now.b.now k));
+  add_vec-measure = λ now. now.n - now.i;
+  add_tail = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ add binary32 (lane_f32 now.a.now k) (lane_f32 now.b.now k));
+  add_tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub sh_scale_opt {𝓁} : sh_scale_opt-given {𝓁, _}
+sh_scale_opt = record {
+  scale_vec = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ mul binary32 now.scale (lane_f32 now.a.now k));
+  scale_vec-measure = λ now. now.n - now.i;
+  scale_tail = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ mul binary32 now.scale (lane_f32 now.a.now k));
+  scale_tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub sh_dot_opt {𝓁} : sh_dot_opt-given {𝓁, _}
+sh_dot_opt = record {
+  dot_small = λ now. now.i ≤ now.n;
+  dot_small-measure = λ now. now.n - now.i;
+  dot_vec = λ now. now.i ≤ now.n;
+  dot_vec-measure = λ now. now.n - now.i;
+  dot_tail = λ now. now.i ≤ now.n;
+  dot_tail-measure = λ now. now.n - now.i;
+}

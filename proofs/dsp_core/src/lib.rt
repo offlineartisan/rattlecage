@@ -2701,6 +2701,198 @@ pub fn poly8_estrin64(
     add64(q0, mul64(z4, hi))
 }
 
+// ============================================================================
+// Radix-4 DFT & DIF Butterfly, Total binary32 Sqrt, Scale & Base-4 Reversal
+// Promoted from DirectXMath (MIT).
+// ============================================================================
+
+/// Total IEEE-754 binary32 square root (`sqrtss` under `-O3`, safe).
+/// Promoted from DirectXMath (`MIT`).
+#[inline(always)]
+pub fn sqrt32_total(x: f32) -> f32
+    ensures { canonicalize result ≡ sqrt binary32 x }
+{
+    f32x4::from_array([x, 0.0_f32, 0.0_f32, 0.0_f32]).sqrt().to_array()[0]
+}
+
+/// a * b with fnmadd FMA order: re = fma(-ai, bi, ar*br), im = fma(ai, br, ar*bi), binary32.
+/// Promoted from DirectXMath (`MIT`).
+#[inline(always)]
+pub fn cmul_fnmadd32(ar: f32, ai: f32, br: f32, bi: f32) -> (f32, f32)
+    ensures { (canonicalize result.0, canonicalize result.1) ≡ specs.cmul_fnmadd32 ar ai br bi }
+{
+    let neg_ai = neg32(ai);
+    let arbr = mul32(ar, br);
+    let re = neg_ai.mul_add(bi, arbr);
+    let arbi = mul32(ar, bi);
+    let im = ai.mul_add(br, arbi);
+    (re, im)
+}
+
+/// Scalar 4-point DFT butterfly, binary32.
+/// Promoted from DirectXMath (`MIT`).
+#[inline(always)]
+pub fn dft4_32(
+    r0: f32, i0: f32,
+    r1: f32, i1: f32,
+    r2: f32, i2: f32,
+    r3: f32, i3: f32,
+) -> ((f32, f32), (f32, f32), (f32, f32), (f32, f32))
+    ensures {
+        ( (canonicalize result.0.0, canonicalize result.0.1)
+        , (canonicalize result.1.0, canonicalize result.1.1)
+        , (canonicalize result.2.0, canonicalize result.2.1)
+        , (canonicalize result.3.0, canonicalize result.3.1) )
+        ≡ specs.dft4_32 r0 i0 r1 i1 r2 i2 r3 i3
+    }
+{
+    let t0r = add32(r0, r2);
+    let t0i = add32(i0, i2);
+    let t2r = add32(r1, r3);
+    let t2i = add32(i1, i3);
+    let t1r = sub32(r0, r2);
+    let t1i = sub32(i0, i2);
+    let t3r = sub32(r1, r3);
+    let t3i = sub32(i1, i3);
+
+    let y0r = add32(t0r, t2r);
+    let y0i = add32(t0i, t2i);
+    let y1r = add32(t1r, t3i);
+    let y1i = sub32(t1i, t3r);
+    let y2r = sub32(t0r, t2r);
+    let y2i = sub32(t0i, t2i);
+    let y3r = sub32(t1r, t3i);
+    let y3i = add32(t1i, t3r);
+
+    ((y0r, y0i), (y1r, y1i), (y2r, y2i), (y3r, y3i))
+}
+
+/// Scalar twiddled radix-4 DIF butterfly in fnmadd FMA order, binary32.
+/// Promoted from DirectXMath (`MIT`).
+#[inline(always)]
+pub fn butterfly_dit4_fma32(
+    r0: f32, i0: f32,
+    r1: f32, i1: f32,
+    r2: f32, i2: f32,
+    r3: f32, i3: f32,
+    w1r: f32, w1i: f32,
+    w2r: f32, w2i: f32,
+    w3r: f32, w3i: f32,
+) -> ((f32, f32), (f32, f32), (f32, f32), (f32, f32))
+    ensures {
+        ( (canonicalize result.0.0, canonicalize result.0.1)
+        , (canonicalize result.1.0, canonicalize result.1.1)
+        , (canonicalize result.2.0, canonicalize result.2.1)
+        , (canonicalize result.3.0, canonicalize result.3.1) )
+        ≡ specs.butterfly_dit4_fma32 r0 i0 r1 i1 r2 i2 r3 i3 w1r w1i w2r w2i w3r w3i
+    }
+{
+    let (y0, y1, y2, y3) = dft4_32(r0, i0, r1, i1, r2, i2, r3, i3);
+    let z1 = cmul_fnmadd32(y1.0, y1.1, w1r, w1i);
+    let z2 = cmul_fnmadd32(y2.0, y2.1, w2r, w2i);
+    let z3 = cmul_fnmadd32(y3.0, y3.1, w3r, w3i);
+    (y0, z1, z2, z3)
+}
+
+/// 8-lane AVX2 4-point DFT butterfly, proved 0-ULP lane-exact against `dft4_32`.
+/// Promoted from DirectXMath (`MIT`).
+#[inline(always)]
+pub fn dft4_f32x8(
+    r0: f32x8, i0: f32x8,
+    r1: f32x8, i1: f32x8,
+    r2: f32x8, i2: f32x8,
+    r3: f32x8, i3: f32x8,
+) -> ((f32x8, f32x8), (f32x8, f32x8), (f32x8, f32x8), (f32x8, f32x8))
+    ensures {
+        (l : ℕ) → l < 8 →
+            ( (specs.clane_f32 result.0.0 l, specs.clane_f32 result.0.1 l)
+            , (specs.clane_f32 result.1.0 l, specs.clane_f32 result.1.1 l)
+            , (specs.clane_f32 result.2.0 l, specs.clane_f32 result.2.1 l)
+            , (specs.clane_f32 result.3.0 l, specs.clane_f32 result.3.1 l) )
+            ≡ specs.dft4_32
+                (specs.lane_f32 r0 l) (specs.lane_f32 i0 l)
+                (specs.lane_f32 r1 l) (specs.lane_f32 i1 l)
+                (specs.lane_f32 r2 l) (specs.lane_f32 i2 l)
+                (specs.lane_f32 r3 l) (specs.lane_f32 i3 l)
+    }
+{
+    let ((t0r, t0i), (t1r, t1i)) = dft2_f32x8(r0, i0, r2, i2);
+    let ((t2r, t2i), (t3r, t3i)) = dft2_f32x8(r1, i1, r3, i3);
+    let ((y0r, y0i), (y2r, y2i)) = dft2_f32x8(t0r, t0i, t2r, t2i);
+    let y1r = t1r + t3i;
+    let y1i = t1i - t3r;
+    let y3r = t1r - t3i;
+    let y3i = t1i + t3r;
+    ((y0r, y0i), (y1r, y1i), (y2r, y2i), (y3r, y3i))
+}
+
+/// 8-lane AVX2+FMA twiddled radix-4 DIF butterfly, proved 0-ULP lane-exact against
+/// `butterfly_dit4_fma32`.
+/// Promoted from DirectXMath (`MIT`).
+#[inline(always)]
+pub fn butterfly_dit4_fma_f32x8(
+    r0: f32x8, i0: f32x8,
+    r1: f32x8, i1: f32x8,
+    r2: f32x8, i2: f32x8,
+    r3: f32x8, i3: f32x8,
+    w1r: f32x8, w1i: f32x8,
+    w2r: f32x8, w2i: f32x8,
+    w3r: f32x8, w3i: f32x8,
+) -> ((f32x8, f32x8), (f32x8, f32x8), (f32x8, f32x8), (f32x8, f32x8))
+    ensures {
+        (l : ℕ) → l < 8 →
+            ( (specs.clane_f32 result.0.0 l, specs.clane_f32 result.0.1 l)
+            , (specs.clane_f32 result.1.0 l, specs.clane_f32 result.1.1 l)
+            , (specs.clane_f32 result.2.0 l, specs.clane_f32 result.2.1 l)
+            , (specs.clane_f32 result.3.0 l, specs.clane_f32 result.3.1 l) )
+            ≡ specs.butterfly_dit4_fma32
+                (specs.lane_f32 r0 l) (specs.lane_f32 i0 l)
+                (specs.lane_f32 r1 l) (specs.lane_f32 i1 l)
+                (specs.lane_f32 r2 l) (specs.lane_f32 i2 l)
+                (specs.lane_f32 r3 l) (specs.lane_f32 i3 l)
+                (specs.lane_f32 w1r l) (specs.lane_f32 w1i l)
+                (specs.lane_f32 w2r l) (specs.lane_f32 w2i l)
+                (specs.lane_f32 w3r l) (specs.lane_f32 w3i l)
+    }
+{
+    let (y0, y1, y2, y3) = dft4_f32x8(r0, i0, r1, i1, r2, i2, r3, i3);
+    let z1 = cmul_fnmadd_f32x8(y1.0, y1.1, w1r, w1i);
+    let z2 = cmul_fnmadd_f32x8(y2.0, y2.1, w2r, w2i);
+    let z3 = cmul_fnmadd_f32x8(y3.0, y3.1, w3r, w3i);
+    (y0, z1, z2, z3)
+}
+
+/// 8-lane AVX2 scalar-vector multiply (`scale * v`), proved 0-ULP lane-exact.
+/// Promoted from DirectXMath (`MIT`).
+#[inline(always)]
+pub fn scale_f32x8(scale: f32, v: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l ≡ mul binary32 scale (specs.lane_f32 v l)
+    }
+{
+    f32x8::splat(scale) * v
+}
+
+/// Exact radix-4 digit reversal of the lowest `m` base-4 digits (`2*m` bits) of `x`.
+/// Promoted from DirectXMath (`MIT`).
+#[inline(always)]
+pub fn rev4_u32(m: u32, x: u32) -> u32
+    requires { (m ≤ 8) × (x < 4 ^ m) }
+    ensures { (result ≡ specs.rev4 m x) × (result < 4 ^ m) }
+{
+    let mut acc: u32 = 0;
+    let mut cur: u32 = x;
+    let mut rem: u32 = m;
+    'rev4_loop: while rem > 0 {
+        rem = rem - 1;
+        let d = cur & 3u32;
+        acc = (acc << 2) + d;
+        cur = cur >> 2;
+    }
+    acc
+}
+
 #[test]
 fn test_dsp_core_kernels()
     panics_only_if { ⊤ }
@@ -3258,4 +3450,75 @@ fn test_estrin_binary64()
     assert_eq!(poly6_estrin64(-0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0), 0.484375);
     assert_eq!(poly7_estrin64(-0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0), 0.421875);
     assert_eq!(poly8_estrin64(-0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0), 0.45703125);
+}
+
+#[test]
+fn test_directxmath_promoted_primitives()
+    panics_only_if { ⊤ }
+{
+    // Total binary32 sqrt
+    assert_eq!(sqrt32_total(9.0), 3.0);
+    assert!(sqrt32_total(-1.0).is_nan());
+
+    // Scalar cmul_fnmadd32: (3 + 4i) * (1 - 2i) = (11, -2)
+    let (cr, ci) = cmul_fnmadd32(3.0, 4.0, 1.0, -2.0);
+    assert_eq!(cr, 11.0);
+    assert_eq!(ci, -2.0);
+
+    // Radix-4 DFT scalar and 8-wide AVX2 parity: x = [(1,5), (2,6), (3,7), (4,8)]
+    let (y0, y1, y2, y3) = dft4_32(1.0, 5.0, 2.0, 6.0, 3.0, 7.0, 4.0, 8.0);
+    assert_eq!(y0, (10.0, 26.0));
+    assert_eq!(y1, (-4.0, 0.0));
+    assert_eq!(y2, (-2.0, -2.0));
+    assert_eq!(y3, (0.0, -4.0));
+
+    let (v0, v1, v2, v3) = dft4_f32x8(
+        f32x8::splat(1.0), f32x8::splat(5.0),
+        f32x8::splat(2.0), f32x8::splat(6.0),
+        f32x8::splat(3.0), f32x8::splat(7.0),
+        f32x8::splat(4.0), f32x8::splat(8.0),
+    );
+    assert_eq!(v0.0.to_array()[0], 10.0);
+    assert_eq!(v0.1.to_array()[7], 26.0);
+    assert_eq!(v1.0.to_array()[0], -4.0);
+    assert_eq!(v1.1.to_array()[7], 0.0);
+    assert_eq!(v2.0.to_array()[0], -2.0);
+    assert_eq!(v2.1.to_array()[7], -2.0);
+    assert_eq!(v3.0.to_array()[0], 0.0);
+    assert_eq!(v3.1.to_array()[7], -4.0);
+
+    // Twiddled radix-4 DIF butterfly scalar & 8-wide AVX2 parity (twiddles: -i, -1, +i)
+    let (b0, b1, b2, b3) = butterfly_dit4_fma32(
+        1.0, 5.0, 2.0, 6.0, 3.0, 7.0, 4.0, 8.0,
+        0.0, -1.0, -1.0, 0.0, 0.0, 1.0,
+    );
+    assert_eq!(b0, (10.0, 26.0));
+    assert_eq!(b1, (0.0, 4.0));
+    assert_eq!(b2, (2.0, 2.0));
+    assert_eq!(b3, (4.0, 0.0));
+
+    let (bv0, bv1, bv2, bv3) = butterfly_dit4_fma_f32x8(
+        f32x8::splat(1.0), f32x8::splat(5.0),
+        f32x8::splat(2.0), f32x8::splat(6.0),
+        f32x8::splat(3.0), f32x8::splat(7.0),
+        f32x8::splat(4.0), f32x8::splat(8.0),
+        f32x8::splat(0.0), f32x8::splat(-1.0),
+        f32x8::splat(-1.0), f32x8::splat(0.0),
+        f32x8::splat(0.0), f32x8::splat(1.0),
+    );
+    assert_eq!(bv0.0.to_array()[0], 10.0);
+    assert_eq!(bv1.1.to_array()[7], 4.0);
+    assert_eq!(bv2.0.to_array()[0], 2.0);
+    assert_eq!(bv3.0.to_array()[7], 4.0);
+
+    // 8-lane scalar-vector scaling
+    let sv = scale_f32x8(2.5, f32x8::from_array([1.0, 2.0, 3.0, 4.0, -1.0, -2.0, 0.0, 8.0])).to_array();
+    assert_eq!(sv[0], 2.5);
+    assert_eq!(sv[3], 10.0);
+    assert_eq!(sv[7], 20.0);
+
+    // Radix-4 digit reversal involution checks
+    assert_eq!(rev4_u32(2, 1), 4);
+    assert_eq!(rev4_u32(2, 4), 1);
+    assert_eq!(rev4_u32(3, rev4_u32(3, 37)), 37);
 }

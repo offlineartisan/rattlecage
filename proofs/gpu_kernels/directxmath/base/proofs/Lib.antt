@@ -1,0 +1,221 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+use Rattle.directxmath_base.crate.needs
+from Rattle.directxmath_base.specs use fir_mac32, lane_f32, sh_dot_seq32
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.FftAlgebra use
+    bit_and_1_eq_mod_2, pow2_double, pow2_mono, pow2_step2, pow2_step3
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use elem_lane_f32_rec
+from RattleIeee.Float use Float
+from RattleLanguage.Target use address_space
+from native.Bits use bit_and-two-pow-sub-one, digit_laws
+from native.List use elements
+from native.Nat use mod-eq_of_lt, mul-le-mul_right, mul_assoc
+from std.List use List
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub sh_dot_seq32_step : (xs ys : List Float) (k : ℕ) → 1 ≤ k
+    → sh_dot_seq32 xs ys (k + 1) ≡ fir_mac32 (sh_dot_seq32 xs ys k) (lane_f32 xs k) (lane_f32 ys k)
+sh_dot_seq32_step _ _ zero h = absurd omega
+sh_dot_seq32_step xs ys (suc k) _ =
+    let next : suc k + 1 ≡ suc (suc k) = omega in
+    ap (sh_dot_seq32 xs ys) next
+
+pub ruleset default_tactic =
+    ( auto, with_elements, with_powers, lanes, canon, digit_laws, elements
+    , elem_lane_f32_rec, sh_dot_seq32_step )
+
+-- ============================================================================
+-- xdsp_fft_base proofs
+-- ============================================================================
+
+pub xdsp_fft_base-xdsp_fft_stage_base-requires {𝓁} : needs.xdsp_fft_base-xdsp_fft_stage_base-requires-goal {𝓁}
+xdsp_fft_base-xdsp_fft_stage_base-requires known =
+    let h5 = pow2_mono 5 known.fft_stages.cur_log2 omega in
+    let h16 = pow2_mono known.fft_stages.cur_log2 16 omega in
+    let hstep = pow2_step2 known.fft_stages.cur_log2 omega in
+    let hmod : known.fft_stages.cur_len % 4 ≡ 0 = omega only (known.fft_stages.invariant.2, hstep) in
+    ( omega only (known.fft_stages.invariant.2, h5)
+    , omega only (known.fft_stages.invariant.2, h16)
+    , hmod
+    , known.fft_stages.invariant.3
+    , omega only (known.fft_stages.invariant.4, known.requires.3)
+    , omega only (known.fft_stages.invariant.4, known.requires.4, known.fft_stages.invariant.6)
+    , omega only (known.fft_stages.invariant.4, known.requires.5, known.fft_stages.invariant.7)
+    , omega only (known.fft_stages.invariant.5, known.requires.6)
+    )
+
+pub xdsp_fft_base-fft_stages-preserved {𝓁} : needs.xdsp_fft_base-fft_stages-preserved-goal {𝓁}
+xdsp_fft_base-fft_stages-preserved known =
+    let hstep = pow2_step2 known.fft_stages.cur_log2 omega in
+    let hlen_eq : known.cur_len-2.result ≡ 2 ^ known.cur_log2.result =
+        let hcur : known.fft_stages.cur_len ≡ 4 * 2 ^ known.cur_log2.result =
+            known.fft_stages.invariant.2 ∙ hstep ∙ ap (λ e. 4 * 2 ^ e) (sym known.cur_log2.is) in
+        omega only (known.cur_len-2.is, hcur) in
+    let hcur : known.fft_stages.cur_len ≡ 4 * known.cur_len-2.result =
+        known.fft_stages.invariant.2 ∙ hstep ∙ ap (λ e. 4 * 2 ^ e) (sym known.cur_log2.is) ∙ ap (λ v. 4 * v) (sym hlen_eq) in
+    let hprod : known.cur_count.result * known.cur_len-2.result ≡ known.args.count * 2 ^ known.args.log2_len =
+        ap (λ c. c * known.cur_len-2.result) known.cur_count.is
+        ∙ mul_assoc known.fft_stages.cur_count 4 known.cur_len-2.result
+        ∙ ap (λ l. known.fft_stages.cur_count * l) (sym hcur)
+        ∙ known.fft_stages.invariant.4 in
+    let huoff : 3 * known.u_off.result + 8 * known.cur_len-2.result ≤ 8 * 2 ^ known.args.log2_len =
+        omega only (known.u_off.is, hcur, known.fft_stages.invariant.5) in
+    ( omega
+    , omega
+    , hlen_eq
+    , omega
+    , hprod
+    , huoff
+    , known.xdsp_fft_stage_base.ensures.value.0 ∙ known.fft_stages.invariant.6
+    , known.xdsp_fft_stage_base.ensures.value.1 ∙ known.fft_stages.invariant.7
+    )
+
+-- ============================================================================
+-- xdsp_fft_unswizzle_base proofs
+-- ============================================================================
+
+pub xdsp_fft_unswizzle_base-rev4_u32-requires {𝓁} : needs.xdsp_fft_unswizzle_base-rev4_u32-requires-goal {𝓁}
+xdsp_fft_unswizzle_base-rev4_u32-requires known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let heven : known.args.log2_len ≡ 2 * known.m.result =
+        omega only (known.if-log2_len-eq0.is, hmod, known.m.is) in
+    let hpow : 2 ^ known.args.log2_len ≡ 4 ^ known.m.result =
+        ap (λ e. 2 ^ e) heven ∙ pow2_double known.m.result in
+    let h16 = pow2_mono known.args.log2_len 16 known.requires.1 in
+    let hlt : 1 * 2 ^ known.args.log2_len < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ known.args.log2_len) % address_space known.target ≡ 1 * 2 ^ known.args.log2_len =
+        mod-eq_of_lt hlt in
+    let hn : known.n.result ≡ 2 ^ known.args.log2_len =
+        omega only (known.n.is, hmod_as) in
+    (omega, omega only (known.unswiz_even-test.is, hn, hpow))
+
+pub xdsp_fft_unswizzle_base-in_bounds-out {𝓁} : needs.xdsp_fft_unswizzle_base-in_bounds-out-goal {𝓁}
+xdsp_fft_unswizzle_base-in_bounds-out known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let heven : known.args.log2_len ≡ 2 * known.m.result =
+        omega only (known.if-log2_len-eq0.is, hmod, known.m.is) in
+    let hpow : 2 ^ known.args.log2_len ≡ 4 ^ known.m.result =
+        ap (λ e. 2 ^ e) heven ∙ pow2_double known.m.result in
+    omega only (known.dst.is, known.rev4_u32.ensures.value.1, hpow, known.requires.3, known.unswiz_even.invariant.1)
+
+pub xdsp_fft_unswizzle_base-rev4_u32-else-log2_len-eq0-requires {𝓁} :
+    needs.xdsp_fft_unswizzle_base-rev4_u32-else-log2_len-eq0-requires-goal {𝓁}
+xdsp_fft_unswizzle_base-rev4_u32-else-log2_len-eq0-requires known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let hge3 : 3 ≤ known.args.log2_len = omega only (known.requires.0, known.if-log2_len-eq0.is, hmod) in
+    let hodd : known.args.log2_len - 3 ≡ 2 * known.m_sub.result =
+        omega only (known.requires.0, known.if-log2_len-eq0.is, hmod, known.m_sub.is) in
+    let hpow_sub : 2 ^ (known.args.log2_len - 3) ≡ 4 ^ known.m_sub.result =
+        ap (λ e. 2 ^ e) hodd ∙ pow2_double known.m_sub.result in
+    let hsplit = pow2_step3 known.args.log2_len hge3 in
+    let h16 = pow2_mono known.args.log2_len 16 known.requires.1 in
+    let hlt : 1 * 2 ^ known.args.log2_len < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ known.args.log2_len) % address_space known.target ≡ 1 * 2 ^ known.args.log2_len =
+        mod-eq_of_lt hlt in
+    let hn : known.n.result ≡ 8 * 4 ^ known.m_sub.result =
+        omega only (known.n.is, hmod_as, hsplit, hpow_sub) in
+    (omega, omega only (known.q.is, known.unswiz_odd-test.is, known.n_vecs.is, hn))
+
+pub xdsp_fft_unswizzle_base-in_bounds-out-2 {𝓁} : needs.xdsp_fft_unswizzle_base-in_bounds-out-2-goal {𝓁}
+xdsp_fft_unswizzle_base-in_bounds-out-2 known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let hge3 : 3 ≤ known.args.log2_len = omega only (known.requires.0, known.if-log2_len-eq0.is, hmod) in
+    let hodd : known.args.log2_len - 3 ≡ 2 * known.m_sub.result =
+        omega only (known.requires.0, known.if-log2_len-eq0.is, hmod, known.m_sub.is) in
+    let hpow_sub : 2 ^ (known.args.log2_len - 3) ≡ 4 ^ known.m_sub.result =
+        ap (λ e. 2 ^ e) hodd ∙ pow2_double known.m_sub.result in
+    let hsplit = pow2_step3 known.args.log2_len hge3 in
+    let h16 = pow2_mono (known.args.log2_len - 3) 16 omega in
+    let hlt : 1 * 2 ^ (known.args.log2_len - 3) < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ (known.args.log2_len - 3)) % address_space known.target ≡ 1 * 2 ^ (known.args.log2_len - 3) =
+        mod-eq_of_lt hlt in
+    let hu : known.u_rev7.result ≡ 4 ^ known.m_sub.result =
+        omega only (known.u_rev7.is, hmod_as, hpow_sub) in
+    let hp : known.p.result ≤ 1 =
+        let hbit = bit_and-two-pow-sub-one 1 known.unswiz_odd.v in
+        omega only (known.p.is, hbit) in
+    let hph : known.p.result * known.half.result ≤ known.half.result =
+        omega only (mul-le-mul_right known.half.result hp) in
+    omega only (known.base.is, known.rev_q.is, known.rev4_u32-else-log2_len-eq0.ensures.value.1,
+                known.half.is, hu, hph, hsplit, hpow_sub, known.requires.3, known.unswiz_odd.invariant.1)
+
+pub xdsp_fft_unswizzle_base-in_bounds-out-3 {𝓁} : needs.xdsp_fft_unswizzle_base-in_bounds-out-3-goal {𝓁}
+xdsp_fft_unswizzle_base-in_bounds-out-3 known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let hge3 : 3 ≤ known.args.log2_len = omega only (known.requires.0, known.if-log2_len-eq0.is, hmod) in
+    let hodd : known.args.log2_len - 3 ≡ 2 * known.m_sub.result =
+        omega only (known.requires.0, known.if-log2_len-eq0.is, hmod, known.m_sub.is) in
+    let hpow_sub : 2 ^ (known.args.log2_len - 3) ≡ 4 ^ known.m_sub.result =
+        ap (λ e. 2 ^ e) hodd ∙ pow2_double known.m_sub.result in
+    let hsplit = pow2_step3 known.args.log2_len hge3 in
+    let h16 = pow2_mono (known.args.log2_len - 3) 16 omega in
+    let hlt : 1 * 2 ^ (known.args.log2_len - 3) < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ (known.args.log2_len - 3)) % address_space known.target ≡ 1 * 2 ^ (known.args.log2_len - 3) =
+        mod-eq_of_lt hlt in
+    let hu : known.u_rev7.result ≡ 4 ^ known.m_sub.result =
+        omega only (known.u_rev7.is, hmod_as, hpow_sub) in
+    let hp : known.p.result ≤ 1 =
+        let hbit = bit_and-two-pow-sub-one 1 known.unswiz_odd.v in
+        omega only (known.p.is, hbit) in
+    let hph : known.p.result * known.half.result ≤ known.half.result =
+        omega only (mul-le-mul_right known.half.result hp) in
+    grind (default_tactic, known.base.is, known.rev_q.is, known.rev4_u32-else-log2_len-eq0.ensures.value.1,
+           known.half.is, hu, hph, hsplit, hpow_sub, known.requires.3, known.unswiz_odd.invariant.1)
+
+pub xdsp_fft_unswizzle_base-in_bounds-out-4 {𝓁} : needs.xdsp_fft_unswizzle_base-in_bounds-out-4-goal {𝓁}
+xdsp_fft_unswizzle_base-in_bounds-out-4 known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let hge3 : 3 ≤ known.args.log2_len = omega only (known.requires.0, known.if-log2_len-eq0.is, hmod) in
+    let hodd : known.args.log2_len - 3 ≡ 2 * known.m_sub.result =
+        omega only (known.requires.0, known.if-log2_len-eq0.is, hmod, known.m_sub.is) in
+    let hpow_sub : 2 ^ (known.args.log2_len - 3) ≡ 4 ^ known.m_sub.result =
+        ap (λ e. 2 ^ e) hodd ∙ pow2_double known.m_sub.result in
+    let hsplit = pow2_step3 known.args.log2_len hge3 in
+    let h16 = pow2_mono (known.args.log2_len - 3) 16 omega in
+    let hlt : 1 * 2 ^ (known.args.log2_len - 3) < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ (known.args.log2_len - 3)) % address_space known.target ≡ 1 * 2 ^ (known.args.log2_len - 3) =
+        mod-eq_of_lt hlt in
+    let hu : known.u_rev7.result ≡ 4 ^ known.m_sub.result =
+        omega only (known.u_rev7.is, hmod_as, hpow_sub) in
+    let hp : known.p.result ≤ 1 =
+        let hbit = bit_and-two-pow-sub-one 1 known.unswiz_odd.v in
+        omega only (known.p.is, hbit) in
+    let hph : known.p.result * known.half.result ≤ known.half.result =
+        omega only (mul-le-mul_right known.half.result hp) in
+    grind (default_tactic, known.base.is, known.rev_q.is, known.rev4_u32-else-log2_len-eq0.ensures.value.1,
+           known.half.is, hu, hph, hsplit, hpow_sub, known.requires.3, known.unswiz_odd.invariant.1)
+
+pub xdsp_fft_unswizzle_base-in_bounds-out-5 {𝓁} : needs.xdsp_fft_unswizzle_base-in_bounds-out-5-goal {𝓁}
+xdsp_fft_unswizzle_base-in_bounds-out-5 known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let hge3 : 3 ≤ known.args.log2_len = omega only (known.requires.0, known.if-log2_len-eq0.is, hmod) in
+    let hodd : known.args.log2_len - 3 ≡ 2 * known.m_sub.result =
+        omega only (known.requires.0, known.if-log2_len-eq0.is, hmod, known.m_sub.is) in
+    let hpow_sub : 2 ^ (known.args.log2_len - 3) ≡ 4 ^ known.m_sub.result =
+        ap (λ e. 2 ^ e) hodd ∙ pow2_double known.m_sub.result in
+    let hsplit = pow2_step3 known.args.log2_len hge3 in
+    let h16 = pow2_mono (known.args.log2_len - 3) 16 omega in
+    let hlt : 1 * 2 ^ (known.args.log2_len - 3) < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ (known.args.log2_len - 3)) % address_space known.target ≡ 1 * 2 ^ (known.args.log2_len - 3) =
+        mod-eq_of_lt hlt in
+    let hu : known.u_rev7.result ≡ 4 ^ known.m_sub.result =
+        omega only (known.u_rev7.is, hmod_as, hpow_sub) in
+    let hp : known.p.result ≤ 1 =
+        let hbit = bit_and-two-pow-sub-one 1 known.unswiz_odd.v in
+        omega only (known.p.is, hbit) in
+    let hph : known.p.result * known.half.result ≤ known.half.result =
+        omega only (mul-le-mul_right known.half.result hp) in
+    grind (default_tactic, known.base.is, known.rev_q.is, known.rev4_u32-else-log2_len-eq0.ensures.value.1,
+           known.half.is, hu, hph, hsplit, hpow_sub, known.requires.3, known.unswiz_odd.invariant.1)

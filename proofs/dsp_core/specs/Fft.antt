@@ -1,7 +1,10 @@
--- FFT butterfly building blocks: radix-2 complex butterfly (binary32, binary64, ℚ)
--- and twiddled radix-2 DIT butterfly (FMA binary32, binary64, ℚ).
+-- FFT butterfly building blocks: radix-2 & radix-4 complex butterflies (binary32, binary64, ℚ),
+-- twiddled radix-2 DIT & radix-4 DIF butterflies (FMA binary32, binary64, ℚ), and base-4
+-- digit reversal (`rev4`, promoted from DirectXMath, MIT).
 
-from Rattle.dsp_core.specs.Complex use cmul_fma32, cmul_fma64, cmul_q_im, cmul_q_re
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.dsp_core.specs.Complex use
+    cmul_fma32, cmul_fma64, cmul_fnmadd32, cmul_q_im, cmul_q_re
 from RattleIeee.Arithmetic use add, sub
 from RattleIeee.Float use Float, Format, binary32, binary64
 from reals.Rational.Rat use ℚ, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌*◌ as ◌*ℚ◌
@@ -55,3 +58,70 @@ dit_butterfly_q_y1r x0r x1r x1i wr wi = x0r -ℚ cmul_q_re x1r x1i wr wi
 
 abbrev pub dit_butterfly_q_y1i : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
 dit_butterfly_q_y1i x0i x1r x1i wr wi = x0i -ℚ cmul_q_im x1r x1i wr wi
+
+-- ============================================================================
+-- Radix-4 DFT & Twiddled DIF Butterfly (binary32, ℚ) & Base-4 Digit Reversal
+-- Promoted from DirectXMath (MIT).
+-- ============================================================================
+
+-- 4-point DFT butterfly (binary32, unfused add/sub order).
+abbrev pub dft4_32 :
+    Float → Float → Float → Float → Float → Float → Float → Float
+    → ((Float × Float) × (Float × Float) × (Float × Float) × (Float × Float))
+dft4_32 r0 i0 r1 i1 r2 i2 r3 i3 =
+    let t0r = add binary32 r0 r2 in
+    let t0i = add binary32 i0 i2 in
+    let t2r = add binary32 r1 r3 in
+    let t2i = add binary32 i1 i3 in
+    let t1r = sub binary32 r0 r2 in
+    let t1i = sub binary32 i0 i2 in
+    let t3r = sub binary32 r1 r3 in
+    let t3i = sub binary32 i1 i3 in
+    ( (add binary32 t0r t2r, add binary32 t0i t2i)
+    , (add binary32 t1r t3i, sub binary32 t1i t3r)
+    , (sub binary32 t0r t2r, sub binary32 t0i t2i)
+    , (sub binary32 t1r t3i, add binary32 t1i t3r)
+    )
+
+-- Twiddled radix-4 DIF butterfly in fnmadd FMA order.
+abbrev pub butterfly_dit4_fma32 :
+    Float → Float → Float → Float → Float → Float → Float → Float
+    → Float → Float → Float → Float → Float → Float
+    → ((Float × Float) × (Float × Float) × (Float × Float) × (Float × Float))
+butterfly_dit4_fma32 r0 i0 r1 i1 r2 i2 r3 i3 w1r w1i w2r w2i w3r w3i =
+    let d = dft4_32 r0 i0 r1 i1 r2 i2 r3 i3 in
+    ( d.0
+    , cmul_fnmadd32 d.1.0 d.1.1 w1r w1i
+    , cmul_fnmadd32 d.2.0 d.2.1 w2r w2i
+    , cmul_fnmadd32 d.3.0 d.3.1 w3r w3i
+    )
+
+-- Exact 4-point DFT over ℚ.
+abbrev pub dft4_q_y0r : ℚ → ℚ → ℚ → ℚ → ℚ
+dft4_q_y0r r0 r1 r2 r3 = (r0 +ℚ r2) +ℚ (r1 +ℚ r3)
+
+abbrev pub dft4_q_y0i : ℚ → ℚ → ℚ → ℚ → ℚ
+dft4_q_y0i i0 i1 i2 i3 = (i0 +ℚ i2) +ℚ (i1 +ℚ i3)
+
+abbrev pub dft4_q_y1r : ℚ → ℚ → ℚ → ℚ → ℚ
+dft4_q_y1r r0 r2 i1 i3 = (r0 -ℚ r2) +ℚ (i1 -ℚ i3)
+
+abbrev pub dft4_q_y1i : ℚ → ℚ → ℚ → ℚ → ℚ
+dft4_q_y1i i0 i2 r1 r3 = (i0 -ℚ i2) -ℚ (r1 -ℚ r3)
+
+abbrev pub dft4_q_y2r : ℚ → ℚ → ℚ → ℚ → ℚ
+dft4_q_y2r r0 r1 r2 r3 = (r0 +ℚ r2) -ℚ (r1 +ℚ r3)
+
+abbrev pub dft4_q_y2i : ℚ → ℚ → ℚ → ℚ → ℚ
+dft4_q_y2i i0 i1 i2 i3 = (i0 +ℚ i2) -ℚ (i1 +ℚ i3)
+
+abbrev pub dft4_q_y3r : ℚ → ℚ → ℚ → ℚ → ℚ
+dft4_q_y3r r0 r2 i1 i3 = (r0 -ℚ r2) -ℚ (i1 -ℚ i3)
+
+abbrev pub dft4_q_y3i : ℚ → ℚ → ℚ → ℚ → ℚ
+dft4_q_y3i i0 i2 r1 r3 = (i0 -ℚ i2) +ℚ (r1 -ℚ r3)
+
+-- Radix-4 digit reversal of the lowest `m` base-4 digits (`2*m` bits) of `x`.
+unfoldable pub rev4 : ℕ → ℕ → ℕ
+rev4 zero _ = zero
+rev4 (suc m) x = (x % 4) * 4 ^ m + rev4 m (x / 4)

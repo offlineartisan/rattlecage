@@ -34,8 +34,9 @@ pub from Rattle.dsp_core.specs.Biquad use
     biquad_df2t_64, biquad_df2t_ma32, biquad_df2t_ma64, biquad_jury_p1, biquad_jury_pm1,
     biquad_lyapunov_det
 pub from Rattle.dsp_core.specs.Dot use
-    dot3_fma32, dot3_fma64, dot3_q, dot4_fma64, dot_lane4_q, dot_seq_q, dot_tail_q, dot_4way_q,
-    dot16_q, dot_seq64, fir_mac32, fir_mac64, fir_mac_fma32, fir_mac_fma64, fir_mac_q, hsum4_f64
+    dot3_fma32, dot3_fma64, dot3_q, dot4_fma64, dot_lane4_q, dot_lane8_q, dot_seq_q, dot_tail_q,
+    dot_4way_q, dot8_hsum_q, dot8_q, dot16_q, dot_seq64, fir_mac32, fir_mac64, fir_mac_fma32,
+    fir_mac_fma64, fir_mac_q, hsum4_f64
 pub from Rattle.dsp_core.specs.L2 use
     l2_diff_q, l2_seq_q, l2_step_fma32, l2_step_nofma32, l2sqr_simd32_q
 pub from Rattle.dsp_core.specs.Polynomial use
@@ -46,10 +47,12 @@ pub from Rattle.dsp_core.specs.Exp use
     cw_reduce_fma, cw_reduce_fma32, cw_reduce_fma64, cw_reduce_nofma, cw_reduce_nofma32,
     cw_reduce_nofma64, exp_estrin5_fma32, exp_horner5_fma32, poly5_estrin_q, poly5_horner_q,
     tanh_rational32, tanh_rational64
+unfoldable pub from Rattle.dsp_core.specs.Fft use rev4
 pub from Rattle.dsp_core.specs.Fft use
-    dft2_32, dft2_64, dft2_ieee, dft2_q_y0i, dft2_q_y0r, dft2_q_y1i, dft2_q_y1r,
-    dit_butterfly_fma32, dit_butterfly_fma64, dit_butterfly_q_y0i, dit_butterfly_q_y0r,
-    dit_butterfly_q_y1i, dit_butterfly_q_y1r
+    butterfly_dit4_fma32, dft2_32, dft2_64, dft2_ieee, dft2_q_y0i, dft2_q_y0r, dft2_q_y1i,
+    dft2_q_y1r, dft4_32, dft4_q_y0i, dft4_q_y0r, dft4_q_y1i, dft4_q_y1r, dft4_q_y2i, dft4_q_y2r,
+    dft4_q_y3i, dft4_q_y3r, dit_butterfly_fma32, dit_butterfly_fma64, dit_butterfly_q_y0i,
+    dit_butterfly_q_y0r, dit_butterfly_q_y1i, dit_butterfly_q_y1r
 pub from Rattle.dsp_core.specs.Hypot use hypot_core_fma32, hypot_core_fma64
 unfoldable pub from Rattle.dsp_core.specs.Schedule use subframe_total_work
 pub from Rattle.dsp_core.specs.Schedule use

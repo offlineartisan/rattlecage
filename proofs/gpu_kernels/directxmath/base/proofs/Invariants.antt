@@ -1,0 +1,134 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.directxmath_base.crate.given use
+    sh_add_base-given, sh_dot_base-given, sh_scale_base-given, xdsp_fft16_base-given,
+    xdsp_fft4_base-given, xdsp_fft8_base-given, xdsp_fft_base-given,
+    xdsp_fft_polar_scaled_base-given, xdsp_fft_stage_base-given, xdsp_fft_unswizzle_base-given
+from Rattle.directxmath_base.specs use
+    clane_f32, lane_f32, polar_unfused32, sh_dot_seq32
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use binary32, canonicalize
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub xdsp_fft4_base {𝓁} : xdsp_fft4_base-given {𝓁, _}
+xdsp_fft4_base = record {
+  fft4_loop = λ now.
+    (now.c ≤ now.count)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft4_loop-measure = λ now. now.count - now.c;
+}
+
+abbrev pub xdsp_fft8_base {𝓁} : xdsp_fft8_base-given {𝓁, _}
+xdsp_fft8_base = record {
+  fft8_loop = λ now.
+    (now.c ≤ now.count)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft8_loop-measure = λ now. now.count - now.c;
+}
+
+abbrev pub xdsp_fft16_base {𝓁} : xdsp_fft16_base-given {𝓁, _}
+xdsp_fft16_base = record {
+  fft16_loop = λ now.
+    (now.c ≤ now.count)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft16_loop-measure = λ now. now.count - now.c;
+  fft16_stage1 = λ now.
+    (now.k ≤ 4)
+    × (length now.r_tmp ≡ 16)
+    × (length now.i_tmp ≡ 16);
+  fft16_stage1-measure = λ now. 4 - now.k;
+  fft16_stage2 = λ now.
+    (now.q ≤ 4)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft16_stage2-measure = λ now. 4 - now.q;
+}
+
+abbrev pub xdsp_fft_stage_base {𝓁} : xdsp_fft_stage_base-given {𝓁, _}
+xdsp_fft_stage_base = record {
+  stage_g = λ now.
+    (now.g ≤ now.cur_count)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  stage_g-measure = λ now. now.cur_count - now.g;
+  stage_f = λ now.
+    (now.f ≤ now.stride)
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  stage_f-measure = λ now. now.stride - now.f;
+}
+
+abbrev pub xdsp_fft_base {𝓁} : xdsp_fft_base-given {𝓁, _}
+xdsp_fft_base = record {
+  fft_stages = λ now.
+    (2 ≤ now.cur_log2)
+    × (now.cur_log2 ≤ now.log2_len)
+    × (now.cur_len ≡ 2 ^ now.cur_log2)
+    × (1 ≤ now.cur_count)
+    × (now.cur_count * now.cur_len ≡ now.count * (2 ^ now.log2_len))
+    × (3 * now.u_off + 8 * now.cur_len ≤ 8 * (2 ^ now.log2_len))
+    × (length now.re.old ≡ length now.args.re.old)
+    × (length now.im.old ≡ length now.args.im.old);
+  fft_stages-measure = λ now. now.cur_log2;
+}
+
+abbrev pub xdsp_fft_unswizzle_base {𝓁} : xdsp_fft_unswizzle_base-given {𝓁, _}
+xdsp_fft_unswizzle_base = record {
+  unswiz_even = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old);
+  unswiz_even-measure = λ now. now.n - now.i;
+  unswiz_odd = λ now.
+    (now.v ≤ now.n_vecs)
+    × (length now.out.old ≡ length now.args.out.old);
+  unswiz_odd-measure = λ now. now.n_vecs - now.v;
+}
+
+abbrev pub xdsp_fft_polar_scaled_base {𝓁} : xdsp_fft_polar_scaled_base-given {𝓁, _}
+xdsp_fft_polar_scaled_base = record {
+  polar_loop = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ polar_unfused32 now.inv_len (lane_f32 now.re.now k) (lane_f32 now.im.now k));
+  polar_loop-measure = λ now. now.n - now.i;
+}
+
+abbrev pub sh_add_base {𝓁} : sh_add_base-given {𝓁, _}
+sh_add_base = record {
+  sh_add_loop = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ add binary32 (lane_f32 now.a.now k) (lane_f32 now.b.now k));
+  sh_add_loop-measure = λ now. now.n - now.i;
+}
+
+abbrev pub sh_scale_base {𝓁} : sh_scale_base-given {𝓁, _}
+sh_scale_base = record {
+  sh_scale_loop = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.i →
+        clane_f32 now.out.old k
+        ≡ mul binary32 now.scale (lane_f32 now.a.now k));
+  sh_scale_loop-measure = λ now. now.n - now.i;
+}
+
+abbrev pub sh_dot_base {𝓁} : sh_dot_base-given {𝓁, _}
+sh_dot_base = record {
+  sh_dot_loop = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.n)
+    × (canonicalize now.acc ≡ sh_dot_seq32 now.a.now now.b.now now.i);
+  sh_dot_loop-measure = λ now. now.n - now.i;
+}

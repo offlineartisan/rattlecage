@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: MIT
+-- Optimized DirectXMath XDSP & SHMath specifications.
+-- Re-exports all shared specs from `directxmath_base` (and transitively `dsp_core`)
+-- with zero duplication.
+
+unfoldable pub from Rattle.directxmath_base.specs use rev4
+pub from Rattle.directxmath_base.specs use
+    butterfly_dit4_fma32, clane_f32, cmul32, cmul_fnmadd32, conj_cmul32, dft2_32, dft4_32,
+    fir_mac32, fir_mac_fma32, lane_f32, mag_fma32, magsq_fma32, polar_fma32, polar_unfused32,
+    sh_dot_seq32, zero32

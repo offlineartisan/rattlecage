@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "directxmath_opt",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//dsp_core",
+        "//gpu_kernels/directxmath/base:directxmath_base",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "directxmath_opt_test",
+    size = "small",
+    crate = ":directxmath_opt",
+    proved = True,
+)

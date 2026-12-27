@@ -2,8 +2,8 @@
 
 from Rattle.dsp_core.specs.Complex use
     cmac_q_im, cmac_q_re, cmul_q_im, cmul_q_re, conj_mul_q_im, conj_mul_q_re, magsq_q
-from RattleFloats.Solve.Rat use alike, atom, ring
-from reals.Rational.Rat use ℚ, 𝟘, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌*◌ as ◌*ℚ◌
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌*◌ as ◌*ℚ◌
 from std.Path use ◌≡◌
 
 -- Brahmagupta-Fibonacci: |a b|^2 = |a|^2 |b|^2.
@@ -82,3 +82,12 @@ pub cmac_distrib_im_q : (acc_i ar ai br bi cr ci : ℚ)
     → cmac_q_im acc_i (ar +ℚ br) (ai +ℚ bi) cr ci
       ≡ cmac_q_im (cmac_q_im acc_i ar ai cr ci) br bi cr ci
 cmac_distrib_im_q acc_i ar ai br bi cr ci = ring (reify atom) unfold alike in tt
+
+-- 2D Givens / conjugate rotation norm preservation over ℚ (promoted from DirectXMath, MIT):
+-- (x, y) -> (x*c + y*s, y*c - x*s) = conj_mul(x, y, c, s) preserves |.|^2 when c^2 + s^2 = 1.
+pub givens_norm_preserve_q : (x y c s : ℚ)
+    → magsq_q c s ≡ 𝟙
+    → magsq_q (conj_mul_q_re x y c s) (conj_mul_q_im x y c s) ≡ magsq_q x y
+givens_norm_preserve_q x y c s hunit =
+    let h1 = multiple (magsq_q x y) hunit in
+    lin h1 (reify atom) unfold follows in tt

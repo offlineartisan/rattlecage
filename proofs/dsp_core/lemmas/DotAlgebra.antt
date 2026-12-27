@@ -4,8 +4,8 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
 from Rattle.dsp_core.specs.Dot use
-    dot16_lane_q, dot16_merged_lane_q, dot16_q, dot4_rem_lane_q, dot_4way_q, dot_lane4_q,
-    dot_seq64, dot_seq_q, dot_tail_q, fir_mac64
+    dot16_lane_q, dot16_merged_lane_q, dot16_q, dot4_rem_lane_q, dot8_hsum_q, dot8_q, dot_4way_q,
+    dot_lane4_q, dot_lane8_q, dot_seq64, dot_seq_q, dot_tail_q, fir_mac64
 from Rattle.dsp_core.specs.Lanes use lane_f64
 from RattleIeee.Float use Float
 from std.List use List
@@ -152,3 +152,62 @@ dot16_eq_seq_q x y n =
     ap (λ acc. dot_tail_q x y acc (b * 16 + r * 4) t) (merge ∙ ap (dot_seq_q x y) hs)
     ∙ dot_tail_eq_seq_q x y (b * 16 + r * 4) t
     ∙ ap (dot_seq_q x y) hn
+
+-- 8-way AVX2 striped dot product equivalence over ℚ (promoted from DirectXMath, MIT).
+pub dot8_assoc_q :
+    (s0 s1 s2 s3 s4 s5 s6 s7 p0 p1 p2 p3 p4 p5 p6 p7 : ℚ)
+    → (((s0 +ℚ p0) +ℚ (s1 +ℚ p1)) +ℚ ((s2 +ℚ p2) +ℚ (s3 +ℚ p3)))
+      +ℚ (((s4 +ℚ p4) +ℚ (s5 +ℚ p5)) +ℚ ((s6 +ℚ p6) +ℚ (s7 +ℚ p7)))
+      ≡ ((((((((((s0 +ℚ s1) +ℚ (s2 +ℚ s3)) +ℚ ((s4 +ℚ s5) +ℚ (s6 +ℚ s7)))
+                +ℚ p0) +ℚ p1) +ℚ p2) +ℚ p3) +ℚ p4) +ℚ p5) +ℚ p6) +ℚ p7
+dot8_assoc_q s0 s1 s2 s3 s4 s5 s6 s7 p0 p1 p2 p3 p4 p5 p6 p7 =
+    ring (reify atom) unfold alike in tt
+
+pub dot8_blocks_eq_seq_q : (x y : ℕ → ℚ) (b : ℕ) → dot8_hsum_q x y b ≡ dot_seq_q x y (b * 8)
+dot8_blocks_eq_seq_q x y zero = ring (reify atom) unfold alike in tt
+dot8_blocks_eq_seq_q x y (suc b) =
+    let ih = dot8_blocks_eq_seq_q x y b in
+    let h0 : b * 8 + 0 ≡ b * 8 = omega in
+    let h1 : b * 8 + 1 ≡ suc (b * 8) = omega in
+    let h2 : b * 8 + 2 ≡ suc (suc (b * 8)) = omega in
+    let h3 : b * 8 + 3 ≡ suc (suc (suc (b * 8))) = omega in
+    let h4 : b * 8 + 4 ≡ suc (suc (suc (suc (b * 8)))) = omega in
+    let h5 : b * 8 + 5 ≡ suc (suc (suc (suc (suc (b * 8))))) = omega in
+    let h6 : b * 8 + 6 ≡ suc (suc (suc (suc (suc (suc (b * 8)))))) = omega in
+    let h7 : b * 8 + 7 ≡ suc (suc (suc (suc (suc (suc (suc (b * 8))))))) = omega in
+    let h8 : suc b * 8 ≡ suc (suc (suc (suc (suc (suc (suc (suc (b * 8)))))))) = omega in
+    let step =
+        dot8_assoc_q
+          (dot_lane8_q x y 0 b) (dot_lane8_q x y 1 b) (dot_lane8_q x y 2 b) (dot_lane8_q x y 3 b)
+          (dot_lane8_q x y 4 b) (dot_lane8_q x y 5 b) (dot_lane8_q x y 6 b) (dot_lane8_q x y 7 b)
+          (x (b * 8 + 0) *ℚ y (b * 8 + 0)) (x (b * 8 + 1) *ℚ y (b * 8 + 1))
+          (x (b * 8 + 2) *ℚ y (b * 8 + 2)) (x (b * 8 + 3) *ℚ y (b * 8 + 3))
+          (x (b * 8 + 4) *ℚ y (b * 8 + 4)) (x (b * 8 + 5) *ℚ y (b * 8 + 5))
+          (x (b * 8 + 6) *ℚ y (b * 8 + 6)) (x (b * 8 + 7) *ℚ y (b * 8 + 7)) in
+    step
+    ∙ ap (λ acc. (((((((acc
+                         +ℚ x (b * 8 + 0) *ℚ y (b * 8 + 0))
+                        +ℚ x (b * 8 + 1) *ℚ y (b * 8 + 1))
+                       +ℚ x (b * 8 + 2) *ℚ y (b * 8 + 2))
+                      +ℚ x (b * 8 + 3) *ℚ y (b * 8 + 3))
+                     +ℚ x (b * 8 + 4) *ℚ y (b * 8 + 4))
+                    +ℚ x (b * 8 + 5) *ℚ y (b * 8 + 5))
+                   +ℚ x (b * 8 + 6) *ℚ y (b * 8 + 6))
+                  +ℚ x (b * 8 + 7) *ℚ y (b * 8 + 7)) ih
+    ∙ (λ j. (((((((dot_seq_q x y (b * 8)
+                    +ℚ x (h0 j) *ℚ y (h0 j))
+                   +ℚ x (h1 j) *ℚ y (h1 j))
+                  +ℚ x (h2 j) *ℚ y (h2 j))
+                 +ℚ x (h3 j) *ℚ y (h3 j))
+                +ℚ x (h4 j) *ℚ y (h4 j))
+               +ℚ x (h5 j) *ℚ y (h5 j))
+              +ℚ x (h6 j) *ℚ y (h6 j))
+             +ℚ x (h7 j) *ℚ y (h7 j))
+    ∙ sym (ap (dot_seq_q x y) h8)
+
+pub dot8_eq_seq_q : (x y : ℕ → ℚ) (n : ℕ) → dot8_q x y n ≡ dot_seq_q x y n
+dot8_eq_seq_q x y n =
+    let split : (n / 8) * 8 + n % 8 ≡ n = omega in
+    ap (λ acc. dot_tail_q x y acc ((n / 8) * 8) (n % 8)) (dot8_blocks_eq_seq_q x y (n / 8))
+    ∙ dot_tail_eq_seq_q x y ((n / 8) * 8) (n % 8)
+    ∙ ap (dot_seq_q x y) split

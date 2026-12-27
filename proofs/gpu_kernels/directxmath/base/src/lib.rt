@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) scalar baseline
+//! kernels modeling `microsoft/DirectXMath`'s `XDSP` FFT suite and `SHMath` vector/rotation
+//! kernels, reusing `@rattle_dsp_proofs//dsp_core`.
+
+use dsp_core::{add32, conj_cmul32, div32, fir_mac32, mul32, sub32};
+pub use dsp_core::{butterfly_dit4_fma32, cmul_fnmadd32, dft4_32, rev4_u32, sqrt32_total};
+
+ghost { from RattleIeee.Arithmetic use add, mul };
+ghost { from RattleIeee.Float use binary32, canonicalize };
+
+// ============================================================================
+// XDSP FFT4, FFT8, FFT16, and full power-of-2 FFT (scalar baseline)
+// ============================================================================
+
+/// Scalar baseline for `XDSP::FFT4`: `count` independent 4-point FFTs.
+#[inline(never)]
+pub fn xdsp_fft4_base(re: &mut [f32], im: &mut [f32], count: usize)
+    requires {
+        (1 ≤ count) × (count ≤ 16384)
+        × (4 * count ≤ length re.old)
+        × (4 * count ≤ length im.old)
+    }
+    ensures { (length re.new ≡ length re.old) × (length im.new ≡ length im.old) }
+{
+    let mut c: usize = 0;
+    'fft4_loop: while c < count {
+        let b = c * 4;
+        let (y0, y1, y2, y3) = dft4_32(
+            re[b], im[b],
+            re[b + 1], im[b + 1],
+            re[b + 2], im[b + 2],
+            re[b + 3], im[b + 3],
+        );
+        re[b] = y0.0;
+        im[b] = y0.1;
+        re[b + 1] = y1.0;
+        im[b + 1] = y1.1;
+        re[b + 2] = y2.0;
+        im[b + 2] = y2.1;
+        re[b + 3] = y3.0;
+        im[b + 3] = y3.1;
+        c += 1;
+    }
+}
+
+/// Scalar baseline for `XDSP::FFT8`: `count` independent 8-point FFTs.
+#[inline(never)]
+pub fn xdsp_fft8_base(re: &mut [f32], im: &mut [f32], count: usize)
+    requires {
+        (1 ≤ count) × (count ≤ 8192)
+        × (8 * count ≤ length re.old)
+        × (8 * count ≤ length im.old)
+    }
+    ensures { (length re.new ≡ length re.old) × (length im.new ≡ length im.old) }
+{
+    let wr1: [f32; 4] = [1.0_f32, 0.70710677_f32, 0.0_f32, -0.70710677_f32];
+    let wi1: [f32; 4] = [0.0_f32, -0.70710677_f32, -1.0_f32, -0.70710677_f32];
+    let wr2: [f32; 4] = [-1.0_f32, -0.70710677_f32, 0.0_f32, 0.70710677_f32];
+    let wi2: [f32; 4] = [0.0_f32, 0.70710677_f32, 1.0_f32, 0.70710677_f32];
+
+    let mut c: usize = 0;
+    'fft8_loop: while c < count {
+        let b = c * 8;
+        let (o0, o1, o2, o3) = dft4_32(
+            re[b + 1], im[b + 1],
+            re[b + 3], im[b + 3],
+            re[b + 5], im[b + 5],
+            re[b + 7], im[b + 7],
+        );
+        let (e0, e1, e2, e3) = dft4_32(
+            re[b], im[b],
+            re[b + 2], im[b + 2],
+            re[b + 4], im[b + 4],
+            re[b + 6], im[b + 6],
+        );
+
+        let t0a = cmul_fnmadd32(o0.0, o0.1, wr1[0], wi1[0]);
+        let t1a = cmul_fnmadd32(o1.0, o1.1, wr1[1], wi1[1]);
+        let t2a = cmul_fnmadd32(o2.0, o2.1, wr1[2], wi1[2]);
+        let t3a = cmul_fnmadd32(o3.0, o3.1, wr1[3], wi1[3]);
+        re[b] = add32(e0.0, t0a.0);
+        im[b] = add32(e0.1, t0a.1);
+        re[b + 1] = add32(e1.0, t1a.0);
+        im[b + 1] = add32(e1.1, t1a.1);
+        re[b + 2] = add32(e2.0, t2a.0);
+        im[b + 2] = add32(e2.1, t2a.1);
+        re[b + 3] = add32(e3.0, t3a.0);
+        im[b + 3] = add32(e3.1, t3a.1);
+
+        let t0b = cmul_fnmadd32(o0.0, o0.1, wr2[0], wi2[0]);
+        let t1b = cmul_fnmadd32(o1.0, o1.1, wr2[1], wi2[1]);
+        let t2b = cmul_fnmadd32(o2.0, o2.1, wr2[2], wi2[2]);
+        let t3b = cmul_fnmadd32(o3.0, o3.1, wr2[3], wi2[3]);
+        re[b + 4] = add32(e0.0, t0b.0);
+        im[b + 4] = add32(e0.1, t0b.1);
+        re[b + 5] = add32(e1.0, t1b.0);
+        im[b + 5] = add32(e1.1, t1b.1);
+        re[b + 6] = add32(e2.0, t2b.0);
+        im[b + 6] = add32(e2.1, t2b.1);
+        re[b + 7] = add32(e3.0, t3b.0);
+        im[b + 7] = add32(e3.1, t3b.1);
+
+        c += 1;
+    }
+}
+
+/// Scalar baseline for `XDSP::FFT16`: `count` independent 16-point FFTs (bit-reversed output).
+#[inline(never)]
+pub fn xdsp_fft16_base(re: &mut [f32], im: &mut [f32], count: usize)
+    requires {
+        (1 ≤ count) × (count ≤ 4096)
+        × (16 * count ≤ length re.old)
+        × (16 * count ≤ length im.old)
+    }
+    ensures { (length re.new ≡ length re.old) × (length im.new ≡ length im.old) }
+{
+    let w1r: [f32; 4] = [1.0_f32, 0.92387950_f32, 0.70710677_f32, 0.38268343_f32];
+    let w1i: [f32; 4] = [-0.0_f32, -0.38268343_f32, -0.70710677_f32, -0.92387950_f32];
+    let w2r: [f32; 4] = [1.0_f32, 0.70710677_f32, -4.3711388e-08_f32, -0.70710677_f32];
+    let w2i: [f32; 4] = [-0.0_f32, -0.70710677_f32, -1.0_f32, -0.70710677_f32];
+    let w3r: [f32; 4] = [1.0_f32, 0.38268343_f32, -0.70710677_f32, -0.92387950_f32];
+    let w3i: [f32; 4] = [-0.0_f32, -0.92387950_f32, -0.70710677_f32, 0.38268343_f32];
+
+    let mut c: usize = 0;
+    'fft16_loop: while c < count {
+        let b = c * 16;
+        let mut r_tmp: [f32; 16] = [0.0_f32; 16];
+        let mut i_tmp: [f32; 16] = [0.0_f32; 16];
+
+        let mut k: usize = 0;
+        'fft16_stage1: while k < 4 {
+            let (z0, z1, z2, z3) = butterfly_dit4_fma32(
+                re[b + k], im[b + k],
+                re[b + 4 + k], im[b + 4 + k],
+                re[b + 8 + k], im[b + 8 + k],
+                re[b + 12 + k], im[b + 12 + k],
+                w1r[k], w1i[k],
+                w2r[k], w2i[k],
+                w3r[k], w3i[k],
+            );
+            r_tmp[k] = z0.0;
+            i_tmp[k] = z0.1;
+            r_tmp[4 + k] = z1.0;
+            i_tmp[4 + k] = z1.1;
+            r_tmp[8 + k] = z2.0;
+            i_tmp[8 + k] = z2.1;
+            r_tmp[12 + k] = z3.0;
+            i_tmp[12 + k] = z3.1;
+            k += 1;
+        }
+
+        let mut q: usize = 0;
+        'fft16_stage2: while q < 4 {
+            let qb = q * 4;
+            let (y0, y1, y2, y3) = dft4_32(
+                r_tmp[qb], i_tmp[qb],
+                r_tmp[qb + 1], i_tmp[qb + 1],
+                r_tmp[qb + 2], i_tmp[qb + 2],
+                r_tmp[qb + 3], i_tmp[qb + 3],
+            );
+            re[b + qb] = y0.0;
+            im[b + qb] = y0.1;
+            re[b + qb + 1] = y1.0;
+            im[b + qb + 1] = y1.1;
+            re[b + qb + 2] = y2.0;
+            im[b + qb + 2] = y2.1;
+            re[b + qb + 3] = y3.0;
+            im[b + qb + 3] = y3.1;
+            q += 1;
+        }
+        c += 1;
+    }
+}
+
+/// One radix-4 stage of `XDSP::FFT` (`cur_len >= 32`, `stride = cur_len / 4` floats).
+#[inline(never)]
+pub fn xdsp_fft_stage_base(
+    re: &mut [f32],
+    im: &mut [f32],
+    unity: &[f32],
+    u_off: usize,
+    cur_len: usize,
+    cur_count: usize,
+)
+    requires {
+        (32 ≤ cur_len) × (cur_len ≤ 65536)
+        × (cur_len % 4 ≡ 0)
+        × (1 ≤ cur_count) × (cur_count * cur_len ≤ 65536)
+        × (cur_count * cur_len ≤ length re.old)
+        × (cur_count * cur_len ≤ length im.old)
+        × (u_off + 2 * cur_len ≤ length unity.now)
+    }
+    ensures { (length re.new ≡ length re.old) × (length im.new ≡ length im.old) }
+{
+    let stride = cur_len / 4;
+    let stride2 = stride * 2;
+    let stride3 = stride * 3;
+    let u_im_off = u_off + cur_len;
+
+    let mut g: usize = 0;
+    'stage_g: while g < cur_count {
+        let g_base = g * cur_len;
+        let mut f: usize = 0;
+        'stage_f: while f < stride {
+            let p0 = g_base + f;
+            let p1 = p0 + stride;
+            let p2 = p0 + stride2;
+            let p3 = p0 + stride3;
+            let (z0, z1, z2, z3) = butterfly_dit4_fma32(
+                re[p0], im[p0],
+                re[p1], im[p1],
+                re[p2], im[p2],
+                re[p3], im[p3],
+                unity[u_off + stride + f], unity[u_im_off + stride + f],
+                unity[u_off + stride2 + f], unity[u_im_off + stride2 + f],
+                unity[u_off + stride3 + f], unity[u_im_off + stride3 + f],
+            );
+            re[p0] = z0.0;
+            im[p0] = z0.1;
+            re[p1] = z1.0;
+            im[p1] = z1.1;
+            re[p2] = z2.0;
+            im[p2] = z2.1;
+            re[p3] = z3.0;
+            im[p3] = z3.1;
+            f += 1;
+        }
+        g += 1;
+    }
+}
+
+/// Full iterative `XDSP::FFT` scalar baseline for power-of-2 length `2^log2_len` (`5 <= log2_len <= 16`).
+#[inline(never)]
+pub fn xdsp_fft_base(
+    re: &mut [f32],
+    im: &mut [f32],
+    unity: &[f32],
+    log2_len: usize,
+    count: usize,
+)
+    requires {
+        (5 ≤ log2_len) × (log2_len ≤ 16)
+        × (1 ≤ count) × (count * (2 ^ log2_len) ≤ 65536)
+        × (count * (2 ^ log2_len) ≤ length re.old)
+        × (count * (2 ^ log2_len) ≤ length im.old)
+        × (4 * (2 ^ log2_len) ≤ length unity.now)
+    }
+    ensures { (length re.new ≡ length re.old) × (length im.new ≡ length im.old) }
+{
+    let mut cur_log2: usize = log2_len;
+    let mut cur_len: usize = 1usize << log2_len;
+    let mut cur_count: usize = count;
+    let mut u_off: usize = 0;
+
+    'fft_stages: while cur_log2 > 4 {
+        xdsp_fft_stage_base(re, im, unity, u_off, cur_len, cur_count);
+        u_off = u_off + 2 * cur_len;
+        cur_len = cur_len >> 2;
+        cur_count = cur_count * 4;
+        cur_log2 = cur_log2 - 2;
+    }
+
+    if cur_log2 == 4 {
+        xdsp_fft16_base(re, im, cur_count);
+    } else if cur_log2 == 3 {
+        xdsp_fft8_base(re, im, cur_count);
+    } else {
+        xdsp_fft4_base(re, im, cur_count);
+    }
+}
+
+// ============================================================================
+// XDSP FFTUnswizzle (scalar baseline, reusing dsp_core::rev4_u32)
+// ============================================================================
+
+/// Scalar baseline for `XDSP::FFTUnswizzle` (even and odd `log2_len` in `[2, 16]`).
+#[inline(never)]
+pub fn xdsp_fft_unswizzle_base(out: &mut [f32], inp: &[f32], log2_len: usize)
+    requires {
+        (2 ≤ log2_len) × (log2_len ≤ 16)
+        × (2 ^ log2_len ≤ length inp.now)
+        × (2 ^ log2_len ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    let n: usize = 1usize << log2_len;
+    if (log2_len & 1usize) == 0 {
+        let m: u32 = (log2_len >> 1) as u32;
+        let mut i: usize = 0;
+        'unswiz_even: while i < n {
+            let dst = rev4_u32(m, i as u32) as usize;
+            out[dst] = inp[i];
+            i += 1;
+        }
+    } else {
+        let m_sub: u32 = ((log2_len - 3) >> 1) as u32;
+        let u_rev7: usize = 1usize << (log2_len - 3);
+        let half: usize = u_rev7 * 4;
+        let n_vecs: usize = n >> 2;
+        let mut v: usize = 0;
+        'unswiz_odd: while v < n_vecs {
+            let q = v >> 1;
+            let p = v & 1;
+            let rev_q = rev4_u32(m_sub, q as u32) as usize;
+            let base = rev_q + p * half;
+            let src = v * 4;
+            out[base] = inp[src];
+            out[base + u_rev7] = inp[src + 1];
+            out[base + u_rev7 * 2] = inp[src + 2];
+            out[base + u_rev7 * 3] = inp[src + 3];
+            v += 1;
+        }
+    }
+}
+
+// ============================================================================
+// XDSP FFTPolar (scalar baseline, Regime B exact)
+// ============================================================================
+
+/// Scalar baseline for `XDSP::FFTPolar` given precomputed `inv_len = 1.0f / n`.
+#[inline(never)]
+pub fn xdsp_fft_polar_scaled_base(
+    out: &mut [f32],
+    re: &[f32],
+    im: &[f32],
+    inv_len: f32,
+    n: usize,
+)
+    requires {
+        (4 ≤ n) × (n ≤ 65536)
+        × (n ≤ length re.now)
+        × (n ≤ length im.now)
+        × (n ≤ length out.old)
+    }
+    ensures len { length out.new ≡ length out.old }
+    ensures exact {
+        (k : ℕ) → k < n →
+            specs.clane_f32 out.new k
+            ≡ specs.polar_unfused32 inv_len (specs.lane_f32 re.now k) (specs.lane_f32 im.now k)
+    }
+{
+    let mut i: usize = 0;
+    'polar_loop: while i < n {
+        let vr = mul32(re[i], inv_len);
+        let vi = mul32(im[i], inv_len);
+        let rr = mul32(vr, vr);
+        let ii = mul32(vi, vi);
+        let s = sqrt32_total(add32(rr, ii));
+        out[i] = add32(s, s);
+        i += 1;
+    }
+}
+
+/// Scalar baseline for `XDSP::FFTPolar` (`inv_len = 1.0f / (n as f32)`).
+#[inline(never)]
+pub fn xdsp_fft_polar_base(out: &mut [f32], re: &[f32], im: &[f32], n: usize)
+    requires {
+        (4 ≤ n) × (n ≤ 65536)
+        × (n ≤ length re.now)
+        × (n ≤ length im.now)
+        × (n ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    let inv_len = div32(1.0_f32, n as f32);
+    xdsp_fft_polar_scaled_base(out, re, im, inv_len, n);
+}
+
+// ============================================================================
+// SHMath: XMSHAdd, XMSHScale, XMSHDot, XMSHRotateZ (scalar baselines)
+// ============================================================================
+
+/// Scalar baseline for `DirectX::XMSHAdd`: `out[k] = a[k] + b[k]` for `k < n`.
+#[inline(never)]
+pub fn sh_add_base(out: &mut [f32], a: &[f32], b: &[f32], n: usize)
+    requires {
+        (n ≤ 4096)
+        × (n ≤ length a.now)
+        × (n ≤ length b.now)
+        × (n ≤ length out.old)
+    }
+    ensures len { length out.new ≡ length out.old }
+    ensures exact {
+        (k : ℕ) → k < n →
+            specs.clane_f32 out.new k ≡ add binary32 (specs.lane_f32 a.now k) (specs.lane_f32 b.now k)
+    }
+{
+    let mut i: usize = 0;
+    'sh_add_loop: while i < n {
+        out[i] = add32(a[i], b[i]);
+        i += 1;
+    }
+}
+
+/// Scalar baseline for `DirectX::XMSHScale`: `out[k] = scale * a[k]` for `k < n`.
+#[inline(never)]
+pub fn sh_scale_base(out: &mut [f32], a: &[f32], scale: f32, n: usize)
+    requires {
+        (n ≤ 4096)
+        × (n ≤ length a.now)
+        × (n ≤ length out.old)
+    }
+    ensures len { length out.new ≡ length out.old }
+    ensures exact {
+        (k : ℕ) → k < n →
+            specs.clane_f32 out.new k ≡ mul binary32 scale (specs.lane_f32 a.now k)
+    }
+{
+    let mut i: usize = 0;
+    'sh_scale_loop: while i < n {
+        out[i] = mul32(scale, a[i]);
+        i += 1;
+    }
+}
+
+/// Scalar baseline for `DirectX::XMSHDot`: exact sequential `a[0]*b[0] + ... + a[n-1]*b[n-1]`.
+#[inline(never)]
+pub fn sh_dot_base(a: &[f32], b: &[f32], n: usize) -> f32
+    requires {
+        (1 ≤ n) × (n ≤ 4096)
+        × (n ≤ length a.now)
+        × (n ≤ length b.now)
+    }
+    ensures { canonicalize result ≡ specs.sh_dot_seq32 a.now b.now n }
+{
+    let mut acc = mul32(a[0], b[0]);
+    let mut i: usize = 1;
+    'sh_dot_loop: while i < n {
+        acc = fir_mac32(acc, a[i], b[i]);
+        i += 1;
+    }
+    acc
+}
+
+#[inline(always)]
+fn sh_rotz_band1(out: &mut [f32], inp: &[f32], ca: f32, sa: f32)
+    requires { (4 ≤ length inp.now) × (4 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    out[0] = inp[0];
+    out[2] = inp[2];
+    let (r1m, r1p) = conj_cmul32(inp[1], inp[3], ca, sa);
+    out[1] = r1m;
+    out[3] = r1p;
+}
+
+#[inline(always)]
+fn sh_rotz_band2(out: &mut [f32], inp: &[f32], ca: f32, sa: f32, c2: f32, s2: f32)
+    requires { (9 ≤ length inp.now) × (9 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    out[6] = inp[6];
+    let (b2_1m, b2_1p) = conj_cmul32(inp[5], inp[7], ca, sa);
+    out[5] = b2_1m;
+    out[7] = b2_1p;
+    let (b2_2m, b2_2p) = conj_cmul32(inp[4], inp[8], c2, s2);
+    out[4] = b2_2m;
+    out[8] = b2_2p;
+}
+
+#[inline(always)]
+fn sh_rotz_band3(out: &mut [f32], inp: &[f32], ca: f32, sa: f32, c2: f32, s2: f32, c3: f32, s3: f32)
+    requires { (16 ≤ length inp.now) × (16 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    out[12] = inp[12];
+    let (b3_1m, b3_1p) = conj_cmul32(inp[11], inp[13], ca, sa);
+    out[11] = b3_1m;
+    out[13] = b3_1p;
+    let (b3_2m, b3_2p) = conj_cmul32(inp[10], inp[14], c2, s2);
+    out[10] = b3_2m;
+    out[14] = b3_2p;
+    let (b3_3m, b3_3p) = conj_cmul32(inp[9], inp[15], c3, s3);
+    out[9] = b3_3m;
+    out[15] = b3_3p;
+}
+
+#[inline(always)]
+fn sh_rotz_band4(
+    out: &mut [f32], inp: &[f32],
+    ca: f32, sa: f32, c2: f32, s2: f32, c3: f32, s3: f32, c4: f32, s4: f32,
+)
+    requires { (25 ≤ length inp.now) × (25 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    out[20] = inp[20];
+    let (b4_1m, b4_1p) = conj_cmul32(inp[19], inp[21], ca, sa);
+    out[19] = b4_1m;
+    out[21] = b4_1p;
+    let (b4_2m, b4_2p) = conj_cmul32(inp[18], inp[22], c2, s2);
+    out[18] = b4_2m;
+    out[22] = b4_2p;
+    let (b4_3m, b4_3p) = conj_cmul32(inp[17], inp[23], c3, s3);
+    out[17] = b4_3m;
+    out[23] = b4_3p;
+    let (b4_4m, b4_4p) = conj_cmul32(inp[16], inp[24], c4, s4);
+    out[16] = b4_4m;
+    out[24] = b4_4p;
+}
+
+#[inline(always)]
+fn sh_rotz_band5(
+    out: &mut [f32], inp: &[f32],
+    ca: f32, sa: f32, c2: f32, s2: f32, c3: f32, s3: f32, c4: f32, s4: f32, c5: f32, s5: f32,
+)
+    requires { (36 ≤ length inp.now) × (36 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    out[30] = inp[30];
+    let (b5_1m, b5_1p) = conj_cmul32(inp[29], inp[31], ca, sa);
+    out[29] = b5_1m;
+    out[31] = b5_1p;
+    let (b5_2m, b5_2p) = conj_cmul32(inp[28], inp[32], c2, s2);
+    out[28] = b5_2m;
+    out[32] = b5_2p;
+    let (b5_3m, b5_3p) = conj_cmul32(inp[27], inp[33], c3, s3);
+    out[27] = b5_3m;
+    out[33] = b5_3p;
+    let (b5_4m, b5_4p) = conj_cmul32(inp[26], inp[34], c4, s4);
+    out[26] = b5_4m;
+    out[34] = b5_4p;
+    let (b5_5m, b5_5p) = conj_cmul32(inp[25], inp[35], c5, s5);
+    out[25] = b5_5m;
+    out[35] = b5_5p;
+}
+
+/// Scalar sparse Givens baseline for `DirectX::XMSHRotateZ` (`order in 2..=6`, given `ca = cos(angle), sa = sin(angle)`).
+/// Computes the exact multi-angle polynomials matching upstream `XMSHRotateZ` and applies
+/// sparse band rotations via `dsp_core::conj_cmul32`.
+#[inline(never)]
+pub fn sh_rotate_z_base(out: &mut [f32], inp: &[f32], order: usize, ca: f32, sa: f32)
+    requires {
+        (2 ≤ order) × (order ≤ 6)
+        × (order * order ≤ length inp.now)
+        × (order * order ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    sh_rotz_band1(out, inp, ca, sa);
+
+    if order > 2 {
+        let ca2 = mul32(ca, ca);
+        let sa2 = mul32(sa, sa);
+        let c2 = sub32(ca2, sa2);
+        let s2 = mul32(mul32(2.0_f32, ca), sa);
+        sh_rotz_band2(out, inp, ca, sa, c2, s2);
+
+        if order > 3 {
+            let ca3 = mul32(ca2, ca);
+            let sa3 = mul32(sa2, sa);
+            let c3 = sub32(ca3, mul32(mul32(3.0_f32, ca), sa2));
+            let s3 = sub32(mul32(mul32(3.0_f32, sa), ca2), sa3);
+            sh_rotz_band3(out, inp, ca, sa, c2, s2, c3, s3);
+
+            if order > 4 {
+                let ca4 = mul32(ca2, ca2);
+                let sa4 = mul32(sa2, sa2);
+                let c4 = sub32(add32(ca4, sa4), mul32(mul32(6.0_f32, sa2), ca2));
+                let s4 = mul32(4.0_f32, sub32(mul32(sa, ca3), mul32(sa3, ca)));
+                sh_rotz_band4(out, inp, ca, sa, c2, s2, c3, s3, c4, s4);
+
+                if order > 5 {
+                    let c5 = add32(
+                        sub32(mul32(mul32(5.0_f32, ca), sa4), mul32(mul32(10.0_f32, sa2), ca3)),
+                        mul32(ca4, ca),
+                    );
+                    let s5 = add32(
+                        add32(mul32(mul32(-10.0_f32, sa3), ca2), mul32(mul32(5.0_f32, sa), ca4)),
+                        mul32(sa4, sa),
+                    );
+                    sh_rotz_band5(out, inp, ca, sa, c2, s2, c3, s3, c4, s4, c5, s5);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_directxmath_base()
+    panics_only_if { ⊤ }
+{
+    // FFT4 check
+    let mut r4 = [1.0_f32, 2.0, 3.0, 4.0];
+    let mut i4 = [5.0_f32, 6.0, 7.0, 8.0];
+    xdsp_fft4_base(&mut r4, &mut i4, 1);
+    assert_eq!(r4[0], 10.0);
+    assert_eq!(r4[1], -4.0);
+    assert_eq!(r4[2], -2.0);
+    assert_eq!(r4[3], 0.0);
+    assert_eq!(i4[0], 26.0);
+    assert_eq!(i4[1], 0.0);
+    assert_eq!(i4[2], -2.0);
+    assert_eq!(i4[3], -4.0);
+
+    // rev4 check: 16-element radix-4 digit reversal is exact involution
+    assert_eq!(rev4_u32(2, 1), 4);
+    assert_eq!(rev4_u32(2, 4), 1);
+    assert_eq!(rev4_u32(3, rev4_u32(3, 37)), 37);
+
+    // Unswizzle L=4 (16 elements)
+    let inp16 = [
+        0.0_f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0,
+        8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
+    ];
+    let mut out16 = [0.0_f32; 16];
+    xdsp_fft_unswizzle_base(&mut out16, &inp16, 4);
+    assert_eq!(out16[0], 0.0);
+    assert_eq!(out16[1], 4.0);
+    assert_eq!(out16[2], 8.0);
+    assert_eq!(out16[3], 12.0);
+    assert_eq!(out16[4], 1.0);
+
+    // FFTPolar check: (3, 4) * (1/4) -> mag = 5/4 -> *2 = 2.5
+    let pr = [3.0_f32, 0.0, 6.0, 0.0];
+    let pi = [4.0_f32, 4.0, 8.0, 0.0];
+    let mut po = [0.0_f32; 4];
+    xdsp_fft_polar_base(&mut po, &pr, &pi, 4);
+    assert_eq!(po[0], 2.5);
+    assert_eq!(po[1], 2.0);
+    assert_eq!(po[2], 5.0);
+    assert_eq!(po[3], 0.0);
+
+    // SHMath checks
+    let a = [1.0_f32, 2.0, 3.0, 4.0];
+    let b = [5.0_f32, 6.0, 7.0, 8.0];
+    let mut c = [0.0_f32; 4];
+    sh_add_base(&mut c, &a, &b, 4);
+    assert_eq!(c[0], 6.0);
+    assert_eq!(c[3], 12.0);
+    sh_scale_base(&mut c, &a, 2.5, 4);
+    assert_eq!(c[0], 2.5);
+    assert_eq!(c[3], 10.0);
+    assert_eq!(sh_dot_base(&a, &b, 4), 70.0);
+
+    // SHRotateZ by pi/2 (ca=0, sa=1): (inp[1], inp[3]) -> (inp[3], -inp[1])
+    let mut rz = [0.0_f32; 4];
+    sh_rotate_z_base(&mut rz, &a, 2, 0.0, 1.0);
+    assert_eq!(rz[0], 1.0);
+    assert_eq!(rz[1], 4.0);
+    assert_eq!(rz[2], 3.0);
+    assert_eq!(rz[3], -2.0);
+}

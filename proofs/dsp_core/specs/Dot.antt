@@ -102,3 +102,20 @@ dot16_q x y n =
     let lane = dot4_rem_lane_q x y b in
     let hsum = (lane 0 r +ℚ lane 1 r) +ℚ (lane 2 r +ℚ lane 3 r) in
     dot_tail_q x y hsum (b * 16 + r * 4) ((n % 16) % 4)
+
+-- 8-way AVX2 striped dot product over ℚ (arbitrary length with scalar tail).
+-- Promoted from DirectXMath (MIT).
+abbrev pub dot_lane8_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℕ → ℚ
+dot_lane8_q _ _ _ zero = 𝟘
+dot_lane8_q x y lane (suc b) =
+    dot_lane8_q x y lane b +ℚ x (b * 8 + lane) *ℚ y (b * 8 + lane)
+
+abbrev pub dot8_hsum_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+dot8_hsum_q x y b =
+    ((dot_lane8_q x y 0 b +ℚ dot_lane8_q x y 1 b) +ℚ (dot_lane8_q x y 2 b +ℚ dot_lane8_q x y 3 b))
+    +ℚ ((dot_lane8_q x y 4 b +ℚ dot_lane8_q x y 5 b) +ℚ (dot_lane8_q x y 6 b +ℚ dot_lane8_q x y 7 b))
+
+abbrev pub dot8_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+dot8_q x y n =
+    let b = n / 8 in
+    dot_tail_q x y (dot8_hsum_q x y b) (b * 8) (n % 8)

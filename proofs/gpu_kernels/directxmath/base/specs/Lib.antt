@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: MIT
+-- DirectXMath XDSP & SHMath specification definitions.
+-- Re-exports shared primitives from `@rattle_dsp_proofs//dsp_core` (zero duplication).
+
+from Prim.Native.Nat use suc, zero, ℕ
+unfoldable pub from Rattle.dsp_core.specs use rev4
+pub from Rattle.dsp_core.specs use
+    butterfly_dit4_fma32, clane_f32, cmul32, cmul_fnmadd32, cmul_q_im, cmul_q_re, conj_cmul32,
+    conj_mul_q_im, conj_mul_q_re, dft2_32, dft4_32, dft4_q_y0i, dft4_q_y0r, dft4_q_y1i, dft4_q_y1r,
+    dft4_q_y2i, dft4_q_y2r, dft4_q_y3i, dft4_q_y3r, dot8_hsum_q, dot8_q, dot_lane8_q, dot_seq_q,
+    dot_tail_q, fir_mac32, fir_mac_fma32, lane_f32, mag_fma32, magsq_fma32, magsq_q, zero32
+from RattleIeee.Arithmetic use add, mul, sqrt
+from RattleIeee.Float use Float, binary32
+from std.List use List
+
+-- Unfused polar magnitude matching XDSP::FFTPolar bit-for-bit.
+abbrev pub polar_unfused32 : Float → Float → Float → Float
+polar_unfused32 inv re im =
+    let vr = mul binary32 re inv in
+    let vi = mul binary32 im inv in
+    let s = sqrt binary32 (add binary32 (mul binary32 vr vr) (mul binary32 vi vi)) in
+    add binary32 s s
+
+-- FMA polar magnitude reusing dsp_core::mag_fma32.
+abbrev pub polar_fma32 : Float → Float → Float → Float
+polar_fma32 inv re im =
+    let s = mag_fma32 (mul binary32 re inv) (mul binary32 im inv) in
+    add binary32 s s
+
+-- SHMath sequential dot product spec (binary32, matching DirectX::XMSHDot).
+abbrev pub sh_dot_seq32 : List Float → List Float → ℕ → Float
+sh_dot_seq32 _ _ zero = zero32
+sh_dot_seq32 xs ys (suc zero) = mul binary32 (lane_f32 xs 0) (lane_f32 ys 0)
+sh_dot_seq32 xs ys (suc (suc k)) =
+    fir_mac32 (sh_dot_seq32 xs ys (suc k)) (lane_f32 xs (suc k)) (lane_f32 ys (suc k))

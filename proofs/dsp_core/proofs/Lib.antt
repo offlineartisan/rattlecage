@@ -6,6 +6,7 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
 use Rattle.dsp_core.crate.contracts as contracts
 use Rattle.dsp_core.crate.needs
+from Rattle.dsp_core.specs.Fft use rev4
 from Rattle.dsp_core.specs.Lanes use U32_MOD, U64_MOD, clane_f64, lane_f32, lane_f64, lane_z
 from Rattle.dsp_core.specs.Morton use shl32, shl64
 from Rattle.dsp_core.specs.XorShift64 use xorshift64_state_after, xorshift64_step_state
@@ -22,13 +23,16 @@ from Rattle.dsp_core.specs.Lemmas.ComplexLanes use
 from Rattle.dsp_core.specs.Lemmas.DotAlgebra use dot_seq64_step
 from Rattle.dsp_core.specs.Lemmas.DotLanes use
     dot3_fma_f32x8_lane, dot3_fma_f64x4_lane, fir_mac_fma_f32x8_lane, fir_mac_fma_f64x4_lane
+from Rattle.dsp_core.specs.Lemmas.FftAlgebra use
+    pow4_mono, rev4_acc_bound, rev4_acc_done, rev4_acc_init, rev4_acc_step
 from Rattle.dsp_core.specs.Lemmas.R2cFftAlgebra use
     bitrev_acc_bound, bitrev_acc_done, bitrev_acc_init, bitrev_acc_step
 from Rattle.dsp_core.specs.Lemmas.ScheduleAlgebra use
     bit_and_two_pow_sub_one, fdl_slot_lt, subframe_in_bounds, subframe_monotone
 from Rattle.dsp_core.specs.Lemmas.SimdLanes use
-    get_or-map-lt, simd_add_cc, simd_add_rc, simd_f32_op, simd_fma, simd_mul, simd_mul_cc,
-    simd_mul_cr, simd_mul_rc, simd_sqrt, simd_sub_cc, splat_lane_eq, u_bin_lane, u_splat_lane
+    elem_lane_f32, get_or-map-lt, simd_add_cc, simd_add_rc, simd_f32_op, simd_fma, simd_mul,
+    simd_mul_cc, simd_mul_cr, simd_mul_rc, simd_sqrt, simd_sub_cc, splat_lane_eq, u_bin_lane,
+    u_splat_lane
 from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
     elem_lane_f64, elem_lane_f64_rec, simd_add64_rc, simd_fma64, simd_mul64, simd_op64, simd_sqrt64
 from RattleIeee.Arithmetic use add, div, mul, mul_add, sqrt, sub
@@ -37,14 +41,15 @@ from RattleIeee.Float use binary32, binary64, canonical_nan, canonicalize, neg
 from RattleIntegers.Integer use pos
 from RattleSep.Proofs.Floats use rounded_same
 from native.Bits use
-    bit_xor-lt-two-pow, digit_laws, eq_of_test_bit-eq, test_bit, test_bit-div-two-pow,
-    test_bit-mod-two-pow, test_bit-mul-two-pow, test_bit-two-pow, test_bit-two-pow-sub-one,
-    test_bit_of_lt-two-pow, two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
+    bit_and-two-pow-sub-one, bit_xor-lt-two-pow, digit_laws, eq_of_test_bit-eq, test_bit,
+    test_bit-div-two-pow, test_bit-mod-two-pow, test_bit-mul-two-pow, test_bit-two-pow,
+    test_bit-two-pow-sub-one, test_bit_of_lt-two-pow, two-pow-le-two-pow, two-pow-lt-two-pow,
+    two-pow-pos
 from native.Bool use ltb
 from native.List use
     drop, get_elem?, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-map_of_lt,
     get_or-take, length, length-append, length-drop, length-map, length-take_of_le, replicate, take
-from native.Nat use mod-eq_of_lt, mod-lt, mod_self, mul-le-mul_right
+from native.Nat use mod-eq_of_lt, mod-lt, mod_self, mul-le-mul_right, pow-succ'
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -1703,3 +1708,99 @@ xorshift64_step_u64x4_mul-returns known =
               known.splat-2.ensures.value, known.shl.ensures.value, known.bitxor-s-2.ensures.value,
               known.splat-3.ensures.value, known.shr-2.ensures.value, known.bitxor-s-3.ensures.value,
               known.splat-4.ensures.value, known.mul-out.ensures.value)
+
+-- ============================================================================
+-- Radix-4 DFT & DIF Butterfly, Total binary32 Sqrt, Scale & Base-4 Reversal
+-- Promoted from DirectXMath (MIT).
+-- ============================================================================
+
+pub sqrt32_total-returns {𝓁} : needs.sqrt32_total-returns-goal {𝓁}
+sqrt32_total-returns known =
+    let h0 = elem_lane_f32 known.to_array.result 0 0 known.element-value.value refl known.element-value.is in
+    let h1 = ap canonicalize (h0 ∙ ap (λ xs. lane_f32 xs 0) known.to_array.ensures.value) in
+    let h2 = simd_sqrt known.from_array.result known.sqrt.result 0 known.sqrt.ensures.value omega in
+    let h3 = ap (λ xs. sqrt binary32 (lane_f32 xs 0)) known.from_array.ensures.value in
+    h1 ∙ h2 ∙ h3
+
+pub dft4_f32x8-returns {𝓁} : needs.dft4_f32x8-returns-goal {𝓁}
+dft4_f32x8-returns known l hl =
+    let ht0 = known.dft2_f32x8-t0r.ensures.value l hl in
+    let ht2 = known.dft2_f32x8-t2r.ensures.value l hl in
+    let hy0 = known.dft2_f32x8-y0r.ensures.value l hl in
+    let lt1r : l < length known.dft2_f32x8-t0r.result.1.0 = omega only (hl, known.dft2_f32x8-t0r.range-field-1-field-0-length) in
+    let lt1i : l < length known.dft2_f32x8-t0r.result.1.1 = omega only (hl, known.dft2_f32x8-t0r.range-field-1-field-1-length) in
+    let lt3r : l < length known.dft2_f32x8-t2r.result.1.0 = omega only (hl, known.dft2_f32x8-t2r.range-field-1-field-0-length) in
+    let lt3i : l < length known.dft2_f32x8-t2r.result.1.1 = omega only (hl, known.dft2_f32x8-t2r.range-field-1-field-1-length) in
+    let hy1r = simd_add_cc known.dft2_f32x8-t0r.result.1.0 known.dft2_f32x8-t2r.result.1.1
+                           known.add-y1r.result l known.add-y1r.ensures.value lt1r lt3i in
+    let hy1i = simd_sub_cc known.dft2_f32x8-t0r.result.1.1 known.dft2_f32x8-t2r.result.1.0
+                           known.sub-y1i.result l known.sub-y1i.ensures.value lt1i lt3r in
+    let hy3r = simd_sub_cc known.dft2_f32x8-t0r.result.1.0 known.dft2_f32x8-t2r.result.1.1
+                           known.sub-y3r.result l known.sub-y3r.ensures.value lt1r lt3i in
+    let hy3i = simd_add_cc known.dft2_f32x8-t0r.result.1.1 known.dft2_f32x8-t2r.result.1.0
+                           known.add-y3i.result l known.add-y3i.ensures.value lt1i lt3r in
+    grind_qf only (ht0, ht2, hy0, hy1r, hy1i, hy3r, hy3i)
+
+pub scale_f32x8-returns {𝓁} : needs.scale_f32x8-returns-goal {𝓁}
+scale_f32x8-returns known l hl =
+    let hs = splat_lane_eq 8 known.args.scale known.splat.result l known.splat.ensures.value hl in
+    let hm = simd_mul known.splat.result known.args.v known.mul.result l
+                      known.mul.ensures.value
+                      (omega only (hl, known.splat.range-length))
+                      (omega only (hl, known.ranges.v-length)) in
+    grind_qf only (hs, hm)
+
+pub rev4_u32-rev4_loop-init {𝓁} : needs.rev4_u32-rev4_loop-init-goal {𝓁}
+rev4_u32-rev4_loop-init known =
+    ( omega
+    , let hm0 : known.args.m - known.args.m ≡ 0 = omega in
+      let hp : 4 ^ (known.args.m - known.args.m) ≡ 1 = ap (λ e. 4 ^ e) hm0 in
+      omega only (hp)
+    , known.requires.1
+    , rev4_acc_init known.args.m known.args.x
+    )
+
+pub rev4_u32-rev4_loop-preserved {𝓁} : needs.rev4_u32-rev4_loop-preserved-goal {𝓁}
+rev4_u32-rev4_loop-preserved known =
+    let r = known.rem.result in
+    let hrem : known.rev4_loop.rem ≡ suc r = omega in
+    let k = known.args.m - known.rev4_loop.rem in
+    let hk : known.args.m - r ≡ suc k = omega in
+    let h4r : 4 ^ suc r ≡ 4 * 4 ^ r = pow-succ' 4 r in
+    let hk_le : k ≤ 7 = omega in
+    let h4k : 4 ^ k ≤ 4 ^ 7 = pow4_mono k 7 hk_le in
+    let hsh_lt : known.rev4_loop.acc * 4 < 2 ^ 32 = omega only (known.rev4_loop.invariant.1, h4k) in
+    let hsh_mod : (known.rev4_loop.acc * 4) % 2 ^ 32 ≡ known.rev4_loop.acc * 4 = mod-eq_of_lt hsh_lt in
+    let hd : known.d.result ≡ known.rev4_loop.cur % 4 =
+        known.d.is ∙ bit_and-two-pow-sub-one 2 known.rev4_loop.cur in
+    let hval : known.acc.result ≡ known.rev4_loop.acc * 4 + known.rev4_loop.cur % 4 =
+        grind only (known.acc.is, hd, hsh_mod) in
+    let hacc_bound : known.acc.result < 4 ^ (known.args.m - r) =
+        let hstep = rev4_acc_bound known.rev4_loop.acc known.rev4_loop.cur k known.rev4_loop.invariant.1 in
+        let hpow : 4 ^ (known.args.m - r) ≡ 4 ^ suc k = ap (λ e. 4 ^ e) hk in
+        omega only (hstep, hval, hpow) in
+    let hcur_bound : known.cur.result < 4 ^ r =
+        let hcur_old : known.rev4_loop.cur < 4 * 4 ^ r =
+            let hpow : 4 ^ known.rev4_loop.rem ≡ 4 ^ suc r = ap (λ e. 4 ^ e) hrem in
+            omega only (known.rev4_loop.invariant.2, hpow, h4r) in
+        omega only (known.cur.is, hcur_old) in
+    let hinv : known.acc.result * 4 ^ r + rev4 r known.cur.result ≡ rev4 known.args.m known.args.x =
+        ap (λ a. a * 4 ^ r + rev4 r known.cur.result) hval
+        ∙ ap (λ c. (known.rev4_loop.acc * 4 + known.rev4_loop.cur % 4) * 4 ^ r + rev4 r c) known.cur.is
+        ∙ rev4_acc_step known.rev4_loop.acc known.rev4_loop.cur r
+        ∙ ap (λ e. known.rev4_loop.acc * 4 ^ e + rev4 e known.rev4_loop.cur) (sym hrem)
+        ∙ known.rev4_loop.invariant.3 in
+    (omega, hacc_bound, hcur_bound, hinv)
+
+pub rev4_u32-returns {𝓁} : needs.rev4_u32-returns-goal {𝓁}
+rev4_u32-returns known =
+    let hr0 : known.rev4_loop.rem ≡ 0 = omega in
+    let heq : known.rev4_loop.acc ≡ rev4 known.args.m known.args.x =
+        sym (rev4_acc_done known.rev4_loop.acc known.rev4_loop.cur)
+        ∙ ap (λ e. known.rev4_loop.acc * 4 ^ e + rev4 e known.rev4_loop.cur) (sym hr0)
+        ∙ known.rev4_loop.invariant.3 in
+    let hlt : known.rev4_loop.acc < 4 ^ known.args.m =
+        let hm0 : known.args.m - known.rev4_loop.rem ≡ known.args.m = omega only (hr0) in
+        let hpow : 4 ^ (known.args.m - known.rev4_loop.rem) ≡ 4 ^ known.args.m = ap (λ e. 4 ^ e) hm0 in
+        omega only (known.rev4_loop.invariant.1, hpow) in
+    (heq, hlt)

@@ -1,9 +1,10 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use bit_or, ℕ, ◌*◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.dsp_core.crate.given use bitrev_u32-given, dot_seq64-given, self_dot64-given
+from Prim.Native.Nat use bit_or, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.dsp_core.crate.given use bitrev_u32-given, dot_seq64-given, rev4_u32-given, self_dot64-given
 from Rattle.dsp_core.specs.Dot use dot_seq64 as prefix_dot
+from Rattle.dsp_core.specs.Fft use rev4
 from RattleIeee.Float use canonicalize
 from Rattle.dsp_core.specs.R2cFft use bitrev
 from std.Path use ◌≡◌
@@ -27,4 +28,14 @@ abbrev pub self_dot64 {𝓁} : self_dot64-given {𝓁, _}
 self_dot64 = record {
   loop-i = λ now. (now.i ≤ now.n) × (canonicalize now.sum ≡ prefix_dot now.x.now now.x.now now.i);
   loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub rev4_u32 {𝓁} : rev4_u32-given {𝓁, _}
+rev4_u32 = record {
+  rev4_loop = λ now.
+    (now.rem ≤ now.m)
+    × (now.acc < 4 ^ (now.m - now.rem))
+    × (now.cur < 4 ^ now.rem)
+    × (now.acc * 4 ^ now.rem + rev4 now.rem now.cur ≡ rev4 now.m now.x);
+  rev4_loop-measure = λ now. now.rem;
 }

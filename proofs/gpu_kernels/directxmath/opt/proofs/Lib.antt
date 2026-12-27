@@ -1,0 +1,324 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+use Rattle.directxmath_opt.crate.needs
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.FftAlgebra use
+    bit_and_1_eq_mod_2, pow2_double, pow2_mono, pow2_step2
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use
+    elem_lane_f32_rec, simd_add_cc, simd_mul, simd_mul_cc, simd_sqrt, splat_lane_eq
+from RattleLanguage.Target use address_space
+from native.Bits use digit_laws
+from native.List use elements, length
+from native.Nat use mod-eq_of_lt, mul_assoc, pow-add
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic =
+    ( auto, with_elements, with_powers, lanes, canon, digit_laws, elements
+    , elem_lane_f32_rec, simd_sqrt )
+
+pow2_step4 : (k : ℕ) → 4 ≤ k → 2 ^ k ≡ 16 * 2 ^ (k - 4)
+pow2_step4 k hk =
+    let hsplit : k ≡ 4 + (k - 4) = omega only (hk) in
+    ap (λ e. 2 ^ e) hsplit ∙ pow-add 2 4 (k - 4)
+
+pow2_step5 : (k : ℕ) → 5 ≤ k → 2 ^ k ≡ 32 * 2 ^ (k - 5)
+pow2_step5 k hk =
+    let hsplit : k ≡ 5 + (k - 5) = omega only (hk) in
+    ap (λ e. 2 ^ e) hsplit ∙ pow-add 2 5 (k - 5)
+
+-- ============================================================================
+-- Polar magnitude SIMD proofs
+-- ============================================================================
+
+pub polar_unfused_f32x8-returns {𝓁} : needs.polar_unfused_f32x8-returns-goal {𝓁}
+polar_unfused_f32x8-returns known l hl =
+    let hs = splat_lane_eq 8 known.args.inv known.splat-inv_v.result l known.splat-inv_v.ensures.value hl in
+    let hvr = simd_mul known.args.re known.splat-inv_v.result known.mul-vr.result l
+                       known.mul-vr.ensures.value
+                       (omega only (hl, known.ranges.re-length))
+                       (omega only (hl, known.splat-inv_v.range-length)) in
+    let hvi = simd_mul known.args.im known.splat-inv_v.result known.mul-vi.result l
+                       known.mul-vi.ensures.value
+                       (omega only (hl, known.ranges.im-length))
+                       (omega only (hl, known.splat-inv_v.range-length)) in
+    let lvr : l < length known.mul-vr.result = omega only (hl, known.mul-vr.range-length) in
+    let lvi : l < length known.mul-vi.result = omega only (hl, known.mul-vi.range-length) in
+    let hrr = simd_mul_cc known.mul-vr.result known.mul-vr.result known.mul.result l
+                          known.mul.ensures.value lvr lvr in
+    let hii = simd_mul_cc known.mul-vi.result known.mul-vi.result known.mul-2.result l
+                          known.mul-2.ensures.value lvi lvi in
+    let hsum = simd_add_cc known.mul.result known.mul-2.result known.add.result l
+                           known.add.ensures.value
+                           (omega only (hl, known.mul.range-length))
+                           (omega only (hl, known.mul-2.range-length)) in
+    let hsq = simd_sqrt known.add.result known.sqrt-s.result l
+                        known.sqrt-s.ensures.value
+                        (omega only (hl, known.add.range-length)) in
+    let lsq : l < length known.sqrt-s.result = omega only (hl, known.sqrt-s.range-length) in
+    let hadd = simd_add_cc known.sqrt-s.result known.sqrt-s.result known.add-2.result l
+                           known.add-2.ensures.value lsq lsq in
+    grind only (canon, hs, hvr, hvi, hrr, hii, hsum, hsq, hadd)
+
+pub polar_fma_f32x8-returns {𝓁} : needs.polar_fma_f32x8-returns-goal {𝓁}
+polar_fma_f32x8-returns known l hl =
+    let hs = splat_lane_eq 8 known.args.inv known.splat-inv_v.result l known.splat-inv_v.ensures.value hl in
+    let hvr = simd_mul known.args.re known.splat-inv_v.result known.mul-vr.result l
+                       known.mul-vr.ensures.value
+                       (omega only (hl, known.ranges.re-length))
+                       (omega only (hl, known.splat-inv_v.range-length)) in
+    let hvi = simd_mul known.args.im known.splat-inv_v.result known.mul-vi.result l
+                       known.mul-vi.ensures.value
+                       (omega only (hl, known.ranges.im-length))
+                       (omega only (hl, known.splat-inv_v.range-length)) in
+    let hmag = known.mag_fma_f32x8-s.ensures.value l hl in
+    let lmag : l < length known.mag_fma_f32x8-s.result = omega only (hl, known.mag_fma_f32x8-s.range-length) in
+    let hadd = simd_add_cc known.mag_fma_f32x8-s.result known.mag_fma_f32x8-s.result known.add.result l
+                           known.add.ensures.value lmag lmag in
+    grind only (canon, hs, hvr, hvi, hmag, hadd)
+
+-- ============================================================================
+-- xdsp_fft_opt proofs
+-- ============================================================================
+
+pub xdsp_fft_opt-xdsp_fft_stage_opt-requires {𝓁} : needs.xdsp_fft_opt-xdsp_fft_stage_opt-requires-goal {𝓁}
+xdsp_fft_opt-xdsp_fft_stage_opt-requires known =
+    let h5 = pow2_mono 5 known.fft_stages.cur_log2 omega in
+    let h16 = pow2_mono known.fft_stages.cur_log2 16 omega in
+    let hstep5 = pow2_step5 known.fft_stages.cur_log2 omega in
+    let hmod32 : known.fft_stages.cur_len % 32 ≡ 0 = omega only (known.fft_stages.invariant.2, hstep5) in
+    ( omega only (known.fft_stages.invariant.2, h5)
+    , omega only (known.fft_stages.invariant.2, h16)
+    , hmod32
+    , known.fft_stages.invariant.3
+    , omega only (known.fft_stages.invariant.4, known.requires.3)
+    , omega only (known.fft_stages.invariant.4, known.requires.4, known.fft_stages.invariant.6)
+    , omega only (known.fft_stages.invariant.4, known.requires.5, known.fft_stages.invariant.7)
+    , omega only (known.fft_stages.invariant.5, known.requires.6)
+    )
+
+pub xdsp_fft_opt-fft_stages-preserved {𝓁} : needs.xdsp_fft_opt-fft_stages-preserved-goal {𝓁}
+xdsp_fft_opt-fft_stages-preserved known =
+    let hstep = pow2_step2 known.fft_stages.cur_log2 omega in
+    let hlen_eq : known.cur_len-2.result ≡ 2 ^ known.cur_log2.result =
+        let hcur : known.fft_stages.cur_len ≡ 4 * 2 ^ known.cur_log2.result =
+            known.fft_stages.invariant.2 ∙ hstep ∙ ap (λ e. 4 * 2 ^ e) (sym known.cur_log2.is) in
+        omega only (known.cur_len-2.is, hcur) in
+    let hcur : known.fft_stages.cur_len ≡ 4 * known.cur_len-2.result =
+        known.fft_stages.invariant.2 ∙ hstep ∙ ap (λ e. 4 * 2 ^ e) (sym known.cur_log2.is) ∙ ap (λ v. 4 * v) (sym hlen_eq) in
+    let hprod : known.cur_count.result * known.cur_len-2.result ≡ known.args.count * 2 ^ known.args.log2_len =
+        ap (λ c. c * known.cur_len-2.result) known.cur_count.is
+        ∙ mul_assoc known.fft_stages.cur_count 4 known.cur_len-2.result
+        ∙ ap (λ l. known.fft_stages.cur_count * l) (sym hcur)
+        ∙ known.fft_stages.invariant.4 in
+    let huoff : 3 * known.u_off.result + 8 * known.cur_len-2.result ≤ 8 * 2 ^ known.args.log2_len =
+        omega only (known.u_off.is, hcur, known.fft_stages.invariant.5) in
+    ( omega
+    , omega
+    , hlen_eq
+    , omega
+    , hprod
+    , huoff
+    , known.xdsp_fft_stage_opt.ensures.value.0 ∙ known.fft_stages.invariant.6
+    , known.xdsp_fft_stage_opt.ensures.value.1 ∙ known.fft_stages.invariant.7
+    )
+
+-- ============================================================================
+-- xdsp_fft_unswizzle_opt proofs
+-- ============================================================================
+
+pub xdsp_fft_unswizzle_opt-rev4_u32-requires {𝓁} : needs.xdsp_fft_unswizzle_opt-rev4_u32-requires-goal {𝓁}
+xdsp_fft_unswizzle_opt-rev4_u32-requires known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let heven : known.args.log2_len - 4 ≡ 2 * known.m_inner.result =
+        omega only (known.if-log2_len-lt4.is, known.if-log2_len-eq0.is, hmod, known.m_inner.is) in
+    let hpow : 2 ^ (known.args.log2_len - 4) ≡ 4 ^ known.m_inner.result =
+        ap (λ e. 2 ^ e) heven ∙ pow2_double known.m_inner.result in
+    let h16 = pow2_mono (known.args.log2_len - 4) 16 omega in
+    let hlt : 1 * 2 ^ (known.args.log2_len - 4) < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ (known.args.log2_len - 4)) % address_space known.target ≡ 1 * 2 ^ (known.args.log2_len - 4) =
+        mod-eq_of_lt hlt in
+    let hn : known.n_mid.result ≡ 4 ^ known.m_inner.result =
+        omega only (known.n_mid.is, hmod_as, hpow) in
+    (omega, omega only (known.unswiz_even_blk-test.is, hn))
+
+pub xdsp_fft_unswizzle_opt-store4_strided-requires {𝓁} : needs.xdsp_fft_unswizzle_opt-store4_strided-requires-goal {𝓁}
+xdsp_fft_unswizzle_opt-store4_strided-requires known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let hge4 : 4 ≤ known.args.log2_len = omega only (known.if-log2_len-lt4.is) in
+    let heven : known.args.log2_len - 4 ≡ 2 * known.m_inner.result =
+        omega only (hge4, known.if-log2_len-eq0.is, hmod, known.m_inner.is) in
+    let hpow : 2 ^ (known.args.log2_len - 4) ≡ 4 ^ known.m_inner.result =
+        ap (λ e. 2 ^ e) heven ∙ pow2_double known.m_inner.result in
+    let hsplit = pow2_step4 known.args.log2_len hge4 in
+    let h16 = pow2_mono (known.args.log2_len - 4) 16 omega in
+    let hlt : 1 * 2 ^ (known.args.log2_len - 4) < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ (known.args.log2_len - 4)) % address_space known.target ≡ 1 * 2 ^ (known.args.log2_len - 4) =
+        mod-eq_of_lt hlt in
+    let hn : known.n_mid.result ≡ 4 ^ known.m_inner.result =
+        omega only (known.n_mid.is, hmod_as, hpow) in
+    omega only (known.d0.is, known.rm.is, known.rev4_u32.ensures.value.1,
+                known.q_stride.is, hn, hsplit, hpow, known.requires.3, known.unswiz_even_blk.invariant.1)
+
+pub xdsp_fft_unswizzle_opt-rev4_u32-else-log2_len-eq0-requires {𝓁} :
+    needs.xdsp_fft_unswizzle_opt-rev4_u32-else-log2_len-eq0-requires-goal {𝓁}
+xdsp_fft_unswizzle_opt-rev4_u32-else-log2_len-eq0-requires known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let hge5 : 5 ≤ known.args.log2_len = omega only (known.if-log2_len-lt4.is, known.if-log2_len-eq0.is, hmod) in
+    let hodd : known.args.log2_len - 5 ≡ 2 * known.m_inner.result =
+        omega only (hge5, known.if-log2_len-eq0.is, hmod, known.m_inner.is) in
+    let hpow : 2 ^ (known.args.log2_len - 5) ≡ 4 ^ known.m_inner.result =
+        ap (λ e. 2 ^ e) hodd ∙ pow2_double known.m_inner.result in
+    let h16 = pow2_mono (known.args.log2_len - 5) 16 omega in
+    let hlt : 1 * 2 ^ (known.args.log2_len - 5) < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ (known.args.log2_len - 5)) % address_space known.target ≡ 1 * 2 ^ (known.args.log2_len - 5) =
+        mod-eq_of_lt hlt in
+    let hs : known.step.result ≡ 4 ^ known.m_inner.result =
+        omega only (known.step.is, hmod_as, hpow) in
+    (omega, omega only (known.unswiz_odd_blk-test.is, hs))
+
+pub xdsp_fft_unswizzle_opt-store4_strided-else-log2_len-eq0-requires {𝓁} :
+    needs.xdsp_fft_unswizzle_opt-store4_strided-else-log2_len-eq0-requires-goal {𝓁}
+xdsp_fft_unswizzle_opt-store4_strided-else-log2_len-eq0-requires known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let hge5 : 5 ≤ known.args.log2_len = omega only (known.if-log2_len-lt4.is, known.if-log2_len-eq0.is, hmod) in
+    let hodd : known.args.log2_len - 5 ≡ 2 * known.m_inner.result =
+        omega only (hge5, known.if-log2_len-eq0.is, hmod, known.m_inner.is) in
+    let hpow : 2 ^ (known.args.log2_len - 5) ≡ 4 ^ known.m_inner.result =
+        ap (λ e. 2 ^ e) hodd ∙ pow2_double known.m_inner.result in
+    let hsplit = pow2_step5 known.args.log2_len hge5 in
+    let h16 = pow2_mono (known.args.log2_len - 5) 16 omega in
+    let hlt : 1 * 2 ^ (known.args.log2_len - 5) < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ (known.args.log2_len - 5)) % address_space known.target ≡ 1 * 2 ^ (known.args.log2_len - 5) =
+        mod-eq_of_lt hlt in
+    let hs : known.step.result ≡ 4 ^ known.m_inner.result =
+        omega only (known.step.is, hmod_as, hpow) in
+    omega only (known.rm4.is, known.rev4_u32-else-log2_len-eq0.ensures.value.1,
+                known.u_rev7.is, hs, hsplit, hpow, known.requires.3, known.unswiz_odd_blk.invariant.1)
+
+pub xdsp_fft_unswizzle_opt-store4_strided-else-log2_len-eq0-2-requires {𝓁} :
+    needs.xdsp_fft_unswizzle_opt-store4_strided-else-log2_len-eq0-2-requires-goal {𝓁}
+xdsp_fft_unswizzle_opt-store4_strided-else-log2_len-eq0-2-requires known =
+    let hmod = bit_and_1_eq_mod_2 known.args.log2_len in
+    let hge5 : 5 ≤ known.args.log2_len = omega only (known.if-log2_len-lt4.is, known.if-log2_len-eq0.is, hmod) in
+    let hodd : known.args.log2_len - 5 ≡ 2 * known.m_inner.result =
+        omega only (hge5, known.if-log2_len-eq0.is, hmod, known.m_inner.is) in
+    let hpow : 2 ^ (known.args.log2_len - 5) ≡ 4 ^ known.m_inner.result =
+        ap (λ e. 2 ^ e) hodd ∙ pow2_double known.m_inner.result in
+    let hsplit = pow2_step5 known.args.log2_len hge5 in
+    let h16 = pow2_mono (known.args.log2_len - 5) 16 omega in
+    let hlt : 1 * 2 ^ (known.args.log2_len - 5) < address_space known.target =
+        omega only (h16, known.wide_words.address_space) in
+    let hmod_as : (1 * 2 ^ (known.args.log2_len - 5)) % address_space known.target ≡ 1 * 2 ^ (known.args.log2_len - 5) =
+        mod-eq_of_lt hlt in
+    let hs : known.step.result ≡ 4 ^ known.m_inner.result =
+        omega only (known.step.is, hmod_as, hpow) in
+    omega only (known.rm4.is, known.rev4_u32-else-log2_len-eq0.ensures.value.1,
+                known.u_rev7.is, known.half.is, hs, hsplit, hpow, known.requires.3,
+                known.unswiz_odd_blk.invariant.1, known.store4_strided-else-log2_len-eq0.ensures.value)
+
+-- ============================================================================
+-- Vector loop preservation proofs (polar, polar_fma, sh_add, sh_scale)
+-- ============================================================================
+
+pub xdsp_fft_polar_scaled_opt-polar_vec-preserved {𝓁} :
+    needs.xdsp_fft_polar_scaled_opt-polar_vec-preserved-goal {𝓁}
+xdsp_fft_polar_scaled_opt-polar_vec-preserved known =
+    ( omega
+    , known.store_f32x8.ensures.len ∙ known.polar_vec.invariant.1
+    , λ k hlt.
+        let split : (k < known.polar_vec.i) ⊎ (known.polar_vec.i ≤ k) = omega in
+        elim split [
+          | inl lt ↦
+              let hb = known.store_f32x8.ensures.before k lt in
+              let hp = known.polar_vec.invariant.2 k lt in
+              grind_qf only (hb, hp)
+          | inr ge ↦
+              let l : ℕ = k - known.polar_vec.i in
+              let hl : l < 8 = omega in
+              let hk : known.polar_vec.i + l ≡ k = omega in
+              let hwr = known.store_f32x8.ensures.inside l hl in
+              let hre = known.load_f32x8.ensures.value l hl in
+              let him = known.load_f32x8-2.ensures.value l hl in
+              let hop = known.polar_unfused_f32x8-out_v.ensures.value l hl in
+              grind_qf only (hk, hwr, hre, him, hop)
+        ]
+    )
+
+pub xdsp_fft_polar_scaled_fma_opt-polar_fma_vec-preserved {𝓁} :
+    needs.xdsp_fft_polar_scaled_fma_opt-polar_fma_vec-preserved-goal {𝓁}
+xdsp_fft_polar_scaled_fma_opt-polar_fma_vec-preserved known =
+    ( omega
+    , known.store_f32x8.ensures.len ∙ known.polar_fma_vec.invariant.1
+    , λ k hlt.
+        let split : (k < known.polar_fma_vec.i) ⊎ (known.polar_fma_vec.i ≤ k) = omega in
+        elim split [
+          | inl lt ↦
+              let hb = known.store_f32x8.ensures.before k lt in
+              let hp = known.polar_fma_vec.invariant.2 k lt in
+              grind_qf only (hb, hp)
+          | inr ge ↦
+              let l : ℕ = k - known.polar_fma_vec.i in
+              let hl : l < 8 = omega in
+              let hk : known.polar_fma_vec.i + l ≡ k = omega in
+              let hwr = known.store_f32x8.ensures.inside l hl in
+              let hre = known.load_f32x8.ensures.value l hl in
+              let him = known.load_f32x8-2.ensures.value l hl in
+              let hop = known.polar_fma_f32x8-out_v.ensures.value l hl in
+              grind_qf only (hk, hwr, hre, him, hop)
+        ]
+    )
+
+pub sh_add_opt-add_vec-preserved {𝓁} : needs.sh_add_opt-add_vec-preserved-goal {𝓁}
+sh_add_opt-add_vec-preserved known =
+    ( omega
+    , known.store_f32x8.ensures.len ∙ known.add_vec.invariant.1
+    , λ k hlt.
+        let split : (k < known.add_vec.i) ⊎ (known.add_vec.i ≤ k) = omega in
+        elim split [
+          | inl lt ↦
+              let hb = known.store_f32x8.ensures.before k lt in
+              let hp = known.add_vec.invariant.2 k lt in
+              grind_qf only (hb, hp)
+          | inr ge ↦
+              let l : ℕ = k - known.add_vec.i in
+              let hl : l < 8 = omega in
+              let hk : known.add_vec.i + l ≡ k = omega in
+              let hwr = known.store_f32x8.ensures.inside l hl in
+              let ha = known.load_f32x8.ensures.value l hl in
+              let hb = known.load_f32x8-2.ensures.value l hl in
+              let hadd = known.mix_add_f32x8-s.ensures.value l hl in
+              grind_qf only (hk, hwr, ha, hb, hadd)
+        ]
+    )
+
+pub sh_scale_opt-scale_vec-preserved {𝓁} : needs.sh_scale_opt-scale_vec-preserved-goal {𝓁}
+sh_scale_opt-scale_vec-preserved known =
+    ( omega
+    , known.store_f32x8.ensures.len ∙ known.scale_vec.invariant.1
+    , λ k hlt.
+        let split : (k < known.scale_vec.i) ⊎ (known.scale_vec.i ≤ k) = omega in
+        elim split [
+          | inl lt ↦
+              let hb = known.store_f32x8.ensures.before k lt in
+              let hp = known.scale_vec.invariant.2 k lt in
+              grind_qf only (hb, hp)
+          | inr ge ↦
+              let l : ℕ = k - known.scale_vec.i in
+              let hl : l < 8 = omega in
+              let hk : known.scale_vec.i + l ≡ k = omega in
+              let hwr = known.store_f32x8.ensures.inside l hl in
+              let ha = known.load_f32x8.ensures.value l hl in
+              let hop = known.scale_f32x8-s.ensures.value l hl in
+              grind_qf only (hk, hwr, ha, hop)
+        ]
+    )

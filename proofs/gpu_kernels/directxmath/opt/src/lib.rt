@@ -1,0 +1,1111 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) AVX2+FMA `f32x8`
+//! kernels for `microsoft/DirectXMath`'s `XDSP` FFT suite and `SHMath` vector/rotation
+//! kernels, reusing `@rattle_dsp_proofs//dsp_core` and proved against `directxmath_base::specs`.
+
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+use directxmath_base::xdsp_fft_unswizzle_base;
+use dsp_core::{
+    add32, butterfly_dit4_fma32, cmul_fnmadd_f32x4, cmul_fnmadd_f32x8, conj_cmul32,
+    conj_cmul_f32x4, conj_cmul_f32x8, dft4_32, div32, fir_mac_fma32, fir_mac_fma_f32x8, load_f32x8,
+    mag_fma_f32x8, mix_add_f32x8, mul32, rev4_u32, sqrt32_total, store_f32x8, sub32,
+};
+pub use dsp_core::{butterfly_dit4_fma_f32x8, dft4_f32x8, scale_f32x8};
+
+ghost { from RattleIeee.Arithmetic use add, mul };
+ghost { from RattleIeee.Float use binary32 };
+
+// ============================================================================
+// Internal 4-float slice helpers & 1-cycle in-lane 4x4 SIMD transposes
+// ============================================================================
+
+#[inline(always)]
+fn load_f32x4(s: &[f32], off: usize) -> f32x4
+    requires { off + 4 ≤ length s.now }
+{
+    f32x4::from_array(copy_chunk_at::<f32, 4>(s, off))
+}
+
+#[inline(always)]
+fn store_f32x4(s: &mut [f32], off: usize, v: f32x4)
+    requires { off + 4 ≤ length s.old }
+    ensures { length s.new ≡ length s.old }
+{
+    *chunk_at_mut::<f32, 4>(s, off) = v.to_array();
+}
+
+#[inline(always)]
+fn store4_strided(
+    out: &mut [f32],
+    base: usize,
+    stride: usize,
+    v0: f32x4,
+    v1: f32x4,
+    v2: f32x4,
+    v3: f32x4,
+)
+    requires { base + stride * 3 + 4 ≤ length out.old }
+    ensures { length out.new ≡ length out.old }
+{
+    store_f32x4(out, base, v0);
+    store_f32x4(out, base + stride, v1);
+    store_f32x4(out, base + stride * 2, v2);
+    store_f32x4(out, base + stride * 3, v3);
+}
+
+/// 1-cycle in-lane 4x4 transpose on two independent 4x4 matrices packed in `f32x8`
+/// (`vunpcklps`/`vunpckhps`/`vshufps`, zero cross-lane shuffles; self-inverse).
+#[inline(always)]
+fn transpose4x4_inlane_f32x8(
+    v0: f32x8,
+    v1: f32x8,
+    v2: f32x8,
+    v3: f32x8,
+) -> (f32x8, f32x8, f32x8, f32x8) {
+    let u0 = simd_swizzle!(v0, v1, [0, 8, 1, 9, 4, 12, 5, 13]);
+    let u1 = simd_swizzle!(v0, v1, [2, 10, 3, 11, 6, 14, 7, 15]);
+    let u2 = simd_swizzle!(v2, v3, [0, 8, 1, 9, 4, 12, 5, 13]);
+    let u3 = simd_swizzle!(v2, v3, [2, 10, 3, 11, 6, 14, 7, 15]);
+    let r0 = simd_swizzle!(u0, u2, [0, 1, 8, 9, 4, 5, 12, 13]);
+    let r1 = simd_swizzle!(u0, u2, [2, 3, 10, 11, 6, 7, 14, 15]);
+    let r2 = simd_swizzle!(u1, u3, [0, 1, 8, 9, 4, 5, 12, 13]);
+    let r3 = simd_swizzle!(u1, u3, [2, 3, 10, 11, 6, 7, 14, 15]);
+    (r0, r1, r2, r3)
+}
+
+/// 4x4 transpose on four `f32x4` vectors (self-inverse).
+#[inline(always)]
+fn transpose4x4_f32x4(v0: f32x4, v1: f32x4, v2: f32x4, v3: f32x4) -> (f32x4, f32x4, f32x4, f32x4) {
+    let u0 = simd_swizzle!(v0, v1, [0, 4, 1, 5]);
+    let u1 = simd_swizzle!(v0, v1, [2, 6, 3, 7]);
+    let u2 = simd_swizzle!(v2, v3, [0, 4, 1, 5]);
+    let u3 = simd_swizzle!(v2, v3, [2, 6, 3, 7]);
+    let o0 = simd_swizzle!(u0, u2, [0, 1, 4, 5]);
+    let o1 = simd_swizzle!(u0, u2, [2, 3, 6, 7]);
+    let o2 = simd_swizzle!(u1, u3, [0, 1, 4, 5]);
+    let o3 = simd_swizzle!(u1, u3, [2, 3, 6, 7]);
+    (o0, o1, o2, o3)
+}
+
+// ============================================================================
+// XDSP FFT4, FFT8, FFT16, and full power-of-2 FFT (AVX2+FMA 8-wide)
+// ============================================================================
+
+/// In-lane 2x parallel `ButterflyDIT4_1` on `f32x8` (2 independent 4-point FFTs in
+/// lo/hi 128-bit lanes; zero cross-lane ops, zero register spills, 0-ULP match with `XDSP::ButterflyDIT4_1`).
+#[inline(always)]
+fn butterfly_dit4_1_f32x8(r1: f32x8, i1: f32x8) -> (f32x8, f32x8) {
+    let sign1 = f32x8::from_array([1.0_f32, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0]);
+    let sign2 = f32x8::from_array([1.0_f32, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0]);
+    let sign3 = f32x8::from_array([1.0_f32, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0]);
+
+    let r1l = simd_swizzle!(r1, [0, 0, 1, 1, 4, 4, 5, 5]);
+    let r1h = simd_swizzle!(r1, [2, 2, 3, 3, 6, 6, 7, 7]);
+    let i1l = simd_swizzle!(i1, [0, 0, 1, 1, 4, 4, 5, 5]);
+    let i1h = simd_swizzle!(i1, [2, 2, 3, 3, 6, 6, 7, 7]);
+
+    let r_temp = r1h.mul_add(sign1, r1l);
+    let i_temp = i1h.mul_add(sign1, i1l);
+
+    let rzrw = simd_swizzle!(r_temp, i_temp, [2, 3, 10, 11, 6, 7, 14, 15]);
+    let rziw = simd_swizzle!(rzrw, [0, 3, 0, 3, 4, 7, 4, 7]);
+    let izrw = simd_swizzle!(rzrw, [2, 1, 2, 1, 6, 5, 6, 5]);
+
+    let r_templ = simd_swizzle!(r_temp, [0, 1, 0, 1, 4, 5, 4, 5]);
+    let i_templ = simd_swizzle!(i_temp, [0, 1, 0, 1, 4, 5, 4, 5]);
+
+    (rziw.mul_add(sign2, r_templ), izrw.mul_add(sign3, i_templ))
+}
+
+/// AVX2 8-wide `XDSP::FFT4`: processes 2 independent 4-point FFTs per iteration
+/// in-lane via `butterfly_dit4_1_f32x8` (zero register spills, 0-ULP bit-exact).
+#[inline(never)]
+pub fn xdsp_fft4_opt(re: &mut [f32], im: &mut [f32], count: usize)
+    requires {
+        (1 ≤ count) × (count ≤ 16384)
+        × (4 * count ≤ length re.old)
+        × (4 * count ≤ length im.old)
+    }
+    ensures { (length re.new ≡ length re.old) × (length im.new ≡ length im.old) }
+{
+    let mut c: usize = 0;
+    'fft4_vec: while c + 2 <= count {
+        let b = c * 4;
+        let (or_, oi_) = butterfly_dit4_1_f32x8(load_f32x8(re, b), load_f32x8(im, b));
+        store_f32x8(re, b, or_);
+        store_f32x8(im, b, oi_);
+        c += 2;
+    }
+
+    'fft4_tail: while c < count {
+        let b = c * 4;
+        let (y0, y1, y2, y3) = dft4_32(
+            re[b], im[b],
+            re[b + 1], im[b + 1],
+            re[b + 2], im[b + 2],
+            re[b + 3], im[b + 3],
+        );
+        re[b] = y0.0;
+        im[b] = y0.1;
+        re[b + 1] = y1.0;
+        im[b + 1] = y1.1;
+        re[b + 2] = y2.0;
+        im[b + 2] = y2.1;
+        re[b + 3] = y3.0;
+        im[b + 3] = y3.1;
+        c += 1;
+    }
+}
+
+/// AVX2+FMA 8-wide `XDSP::FFT8`: processes 2 independent 8-point FFTs per iteration
+/// via `butterfly_dit4_1_f32x8` + ONE `cmul_fnmadd_f32x8` (halving complex multiplies
+/// via `dsp_core::FftAlgebra::fft8_neg_twiddle_{re,im}_q`: `evens + t` and `evens - t`).
+#[inline(never)]
+pub fn xdsp_fft8_opt(re: &mut [f32], im: &mut [f32], count: usize)
+    requires {
+        (1 ≤ count) × (count ≤ 8192)
+        × (8 * count ≤ length re.old)
+        × (8 * count ≤ length im.old)
+    }
+    ensures { (length re.new ≡ length re.old) × (length im.new ≡ length im.old) }
+{
+    let s = 0.70710677_f32;
+    let wr1_8 = f32x8::from_array([1.0_f32, s, 0.0_f32, -s, 1.0_f32, s, 0.0_f32, -s]);
+    let wi1_8 = f32x8::from_array([0.0_f32, -s, -1.0_f32, -s, 0.0_f32, -s, -1.0_f32, -s]);
+
+    let mut c: usize = 0;
+    'fft8_vec: while c + 2 <= count {
+        let b = c * 8;
+        let r0 = load_f32x8(re, b);
+        let r1 = load_f32x8(re, b + 8);
+        let i0 = load_f32x8(im, b);
+        let i1 = load_f32x8(im, b + 8);
+
+        // Pack B0[0..4], B1[0..4] in lo/hi and B0[4..8], B1[4..8] in lo/hi
+        let ra = simd_swizzle!(r0, r1, [0, 1, 2, 3, 8, 9, 10, 11]);
+        let rb = simd_swizzle!(r0, r1, [4, 5, 6, 7, 12, 13, 14, 15]);
+        let ia = simd_swizzle!(i0, i1, [0, 1, 2, 3, 8, 9, 10, 11]);
+        let ib = simd_swizzle!(i0, i1, [4, 5, 6, 7, 12, 13, 14, 15]);
+
+        // Deinterleave even/odd in-lane
+        let evens_r = simd_swizzle!(ra, rb, [0, 2, 8, 10, 4, 6, 12, 14]);
+        let odds_r = simd_swizzle!(ra, rb, [1, 3, 9, 11, 5, 7, 13, 15]);
+        let evens_i = simd_swizzle!(ia, ib, [0, 2, 8, 10, 4, 6, 12, 14]);
+        let odds_i = simd_swizzle!(ia, ib, [1, 3, 9, 11, 5, 7, 13, 15]);
+
+        let (er, ei) = butterfly_dit4_1_f32x8(evens_r, evens_i);
+        let (or_, oi_) = butterfly_dit4_1_f32x8(odds_r, odds_i);
+        let (pr, pi) = cmul_fnmadd_f32x8(or_, oi_, wr1_8, wi1_8);
+
+        let lor = er + pr;
+        let loi = ei + pi;
+        let hir = er - pr;
+        let hii = ei - pi;
+
+        store_f32x8(re, b, simd_swizzle!(lor, hir, [0, 1, 2, 3, 8, 9, 10, 11]));
+        store_f32x8(re, b + 8, simd_swizzle!(lor, hir, [4, 5, 6, 7, 12, 13, 14, 15]));
+        store_f32x8(im, b, simd_swizzle!(loi, hii, [0, 1, 2, 3, 8, 9, 10, 11]));
+        store_f32x8(im, b + 8, simd_swizzle!(loi, hii, [4, 5, 6, 7, 12, 13, 14, 15]));
+
+        c += 2;
+    }
+
+    let wr1 = f32x4::from_array([1.0_f32, s, 0.0_f32, -s]);
+    let wi1 = f32x4::from_array([0.0_f32, -s, -1.0_f32, -s]);
+    'fft8_tail: while c < count {
+        let b = c * 8;
+        let (o0, o1, o2, o3) = dft4_32(
+            re[b + 1], im[b + 1],
+            re[b + 3], im[b + 3],
+            re[b + 5], im[b + 5],
+            re[b + 7], im[b + 7],
+        );
+        let (e0, e1, e2, e3) = dft4_32(
+            re[b], im[b],
+            re[b + 2], im[b + 2],
+            re[b + 4], im[b + 4],
+            re[b + 6], im[b + 6],
+        );
+        let er = f32x4::from_array([e0.0, e1.0, e2.0, e3.0]);
+        let ei = f32x4::from_array([e0.1, e1.1, e2.1, e3.1]);
+        let or_ = f32x4::from_array([o0.0, o1.0, o2.0, o3.0]);
+        let oi_ = f32x4::from_array([o0.1, o1.1, o2.1, o3.1]);
+        let (pr, pi) = cmul_fnmadd_f32x4(or_, oi_, wr1, wi1);
+        store_f32x4(re, b, er + pr);
+        store_f32x4(im, b, ei + pi);
+        store_f32x4(re, b + 4, er - pr);
+        store_f32x4(im, b + 4, ei - pi);
+        c += 1;
+    }
+}
+
+/// AVX2+FMA 8-wide `XDSP::FFT16`: processes 2 independent 16-point FFTs per iteration
+/// in registers with ONE `dsp_core::butterfly_dit4_fma_f32x8` + ONE `dsp_core::dft4_f32x8`.
+#[inline(never)]
+pub fn xdsp_fft16_opt(re: &mut [f32], im: &mut [f32], count: usize)
+    requires {
+        (1 ≤ count) × (count ≤ 4096)
+        × (16 * count ≤ length re.old)
+        × (16 * count ≤ length im.old)
+    }
+    ensures { (length re.new ≡ length re.old) × (length im.new ≡ length im.old) }
+{
+    let w1r8 = f32x8::from_array([
+        1.0_f32, 0.92387950_f32, 0.70710677_f32, 0.38268343_f32,
+        1.0_f32, 0.92387950_f32, 0.70710677_f32, 0.38268343_f32,
+    ]);
+    let w1i8 = f32x8::from_array([
+        -0.0_f32, -0.38268343_f32, -0.70710677_f32, -0.92387950_f32,
+        -0.0_f32, -0.38268343_f32, -0.70710677_f32, -0.92387950_f32,
+    ]);
+    let w2r8 = f32x8::from_array([
+        1.0_f32, 0.70710677_f32, -4.3711388e-08_f32, -0.70710677_f32,
+        1.0_f32, 0.70710677_f32, -4.3711388e-08_f32, -0.70710677_f32,
+    ]);
+    let w2i8 = f32x8::from_array([
+        -0.0_f32, -0.70710677_f32, -1.0_f32, -0.70710677_f32,
+        -0.0_f32, -0.70710677_f32, -1.0_f32, -0.70710677_f32,
+    ]);
+    let w3r8 = f32x8::from_array([
+        1.0_f32, 0.38268343_f32, -0.70710677_f32, -0.92387950_f32,
+        1.0_f32, 0.38268343_f32, -0.70710677_f32, -0.92387950_f32,
+    ]);
+    let w3i8 = f32x8::from_array([
+        -0.0_f32, -0.92387950_f32, -0.70710677_f32, 0.38268343_f32,
+        -0.0_f32, -0.92387950_f32, -0.70710677_f32, 0.38268343_f32,
+    ]);
+
+    let mut c: usize = 0;
+    'fft16_vec: while c + 2 <= count {
+        let b = c * 16;
+        let pr0 = load_f32x8(re, b);
+        let pr1 = load_f32x8(re, b + 8);
+        let pr2 = load_f32x8(re, b + 16);
+        let pr3 = load_f32x8(re, b + 24);
+        let pi0 = load_f32x8(im, b);
+        let pi1 = load_f32x8(im, b + 8);
+        let pi2 = load_f32x8(im, b + 16);
+        let pi3 = load_f32x8(im, b + 24);
+
+        let r0 = simd_swizzle!(pr0, pr2, [0, 1, 2, 3, 8, 9, 10, 11]);
+        let r1 = simd_swizzle!(pr0, pr2, [4, 5, 6, 7, 12, 13, 14, 15]);
+        let r2 = simd_swizzle!(pr1, pr3, [0, 1, 2, 3, 8, 9, 10, 11]);
+        let r3 = simd_swizzle!(pr1, pr3, [4, 5, 6, 7, 12, 13, 14, 15]);
+        let i0 = simd_swizzle!(pi0, pi2, [0, 1, 2, 3, 8, 9, 10, 11]);
+        let i1 = simd_swizzle!(pi0, pi2, [4, 5, 6, 7, 12, 13, 14, 15]);
+        let i2 = simd_swizzle!(pi1, pi3, [0, 1, 2, 3, 8, 9, 10, 11]);
+        let i3 = simd_swizzle!(pi1, pi3, [4, 5, 6, 7, 12, 13, 14, 15]);
+
+        let (z0, z1, z2, z3) = butterfly_dit4_fma_f32x8(
+            r0, i0, r1, i1, r2, i2, r3, i3,
+            w1r8, w1i8, w2r8, w2i8, w3r8, w3i8,
+        );
+
+        let (tr0, tr1, tr2, tr3) = transpose4x4_inlane_f32x8(z0.0, z1.0, z2.0, z3.0);
+        let (ti0, ti1, ti2, ti3) = transpose4x4_inlane_f32x8(z0.1, z1.1, z2.1, z3.1);
+        let (y0, y1, y2, y3) = dft4_f32x8(tr0, ti0, tr1, ti1, tr2, ti2, tr3, ti3);
+        let (or0, or1, or2, or3) = transpose4x4_inlane_f32x8(y0.0, y1.0, y2.0, y3.0);
+        let (oi0, oi1, oi2, oi3) = transpose4x4_inlane_f32x8(y0.1, y1.1, y2.1, y3.1);
+
+        store_f32x8(re, b, simd_swizzle!(or0, or1, [0, 1, 2, 3, 8, 9, 10, 11]));
+        store_f32x8(re, b + 8, simd_swizzle!(or2, or3, [0, 1, 2, 3, 8, 9, 10, 11]));
+        store_f32x8(re, b + 16, simd_swizzle!(or0, or1, [4, 5, 6, 7, 12, 13, 14, 15]));
+        store_f32x8(re, b + 24, simd_swizzle!(or2, or3, [4, 5, 6, 7, 12, 13, 14, 15]));
+
+        store_f32x8(im, b, simd_swizzle!(oi0, oi1, [0, 1, 2, 3, 8, 9, 10, 11]));
+        store_f32x8(im, b + 8, simd_swizzle!(oi2, oi3, [0, 1, 2, 3, 8, 9, 10, 11]));
+        store_f32x8(im, b + 16, simd_swizzle!(oi0, oi1, [4, 5, 6, 7, 12, 13, 14, 15]));
+        store_f32x8(im, b + 24, simd_swizzle!(oi2, oi3, [4, 5, 6, 7, 12, 13, 14, 15]));
+
+        c += 2;
+    }
+
+    if c < count {
+        let w1r: [f32; 4] = [1.0_f32, 0.92387950_f32, 0.70710677_f32, 0.38268343_f32];
+        let w1i: [f32; 4] = [-0.0_f32, -0.38268343_f32, -0.70710677_f32, -0.92387950_f32];
+        let w2r: [f32; 4] = [1.0_f32, 0.70710677_f32, -4.3711388e-08_f32, -0.70710677_f32];
+        let w2i: [f32; 4] = [-0.0_f32, -0.70710677_f32, -1.0_f32, -0.70710677_f32];
+        let w3r: [f32; 4] = [1.0_f32, 0.38268343_f32, -0.70710677_f32, -0.92387950_f32];
+        let w3i: [f32; 4] = [-0.0_f32, -0.92387950_f32, -0.70710677_f32, 0.38268343_f32];
+        let b = c * 16;
+        let mut r_tmp: [f32; 16] = [0.0_f32; 16];
+        let mut i_tmp: [f32; 16] = [0.0_f32; 16];
+        let mut k: usize = 0;
+        'fft16_tail1: while k < 4 {
+            let (z0, z1, z2, z3) = butterfly_dit4_fma32(
+                re[b + k], im[b + k],
+                re[b + 4 + k], im[b + 4 + k],
+                re[b + 8 + k], im[b + 8 + k],
+                re[b + 12 + k], im[b + 12 + k],
+                w1r[k], w1i[k],
+                w2r[k], w2i[k],
+                w3r[k], w3i[k],
+            );
+            r_tmp[k] = z0.0;
+            i_tmp[k] = z0.1;
+            r_tmp[4 + k] = z1.0;
+            i_tmp[4 + k] = z1.1;
+            r_tmp[8 + k] = z2.0;
+            i_tmp[8 + k] = z2.1;
+            r_tmp[12 + k] = z3.0;
+            i_tmp[12 + k] = z3.1;
+            k += 1;
+        }
+        let mut q: usize = 0;
+        'fft16_tail2: while q < 4 {
+            let qb = q * 4;
+            let (y0, y1, y2, y3) = dft4_32(
+                r_tmp[qb], i_tmp[qb],
+                r_tmp[qb + 1], i_tmp[qb + 1],
+                r_tmp[qb + 2], i_tmp[qb + 2],
+                r_tmp[qb + 3], i_tmp[qb + 3],
+            );
+            re[b + qb] = y0.0;
+            im[b + qb] = y0.1;
+            re[b + qb + 1] = y1.0;
+            im[b + qb + 1] = y1.1;
+            re[b + qb + 2] = y2.0;
+            im[b + qb + 2] = y2.1;
+            re[b + qb + 3] = y3.0;
+            im[b + qb + 3] = y3.1;
+            q += 1;
+        }
+    }
+}
+
+/// One 8-wide AVX2+FMA radix-4 stage of `XDSP::FFT` (`cur_len >= 32`, `cur_len % 32 == 0`,
+/// so `stride = cur_len / 4` is ALWAYS a multiple of 8 floats: zero scalar tail!).
+#[inline(never)]
+pub fn xdsp_fft_stage_opt(
+    re: &mut [f32],
+    im: &mut [f32],
+    unity: &[f32],
+    u_off: usize,
+    cur_len: usize,
+    cur_count: usize,
+)
+    requires {
+        (32 ≤ cur_len) × (cur_len ≤ 65536)
+        × (cur_len % 32 ≡ 0)
+        × (1 ≤ cur_count) × (cur_count * cur_len ≤ 65536)
+        × (cur_count * cur_len ≤ length re.old)
+        × (cur_count * cur_len ≤ length im.old)
+        × (u_off + 2 * cur_len ≤ length unity.now)
+    }
+    ensures { (length re.new ≡ length re.old) × (length im.new ≡ length im.old) }
+{
+    let stride = cur_len / 4;
+    let stride2 = stride * 2;
+    let stride3 = stride * 3;
+    let u_im_off = u_off + cur_len;
+
+    let mut g: usize = 0;
+    'stage_g: while g < cur_count {
+        let g_base = g * cur_len;
+        let mut f: usize = 0;
+        'stage_f: while f + 8 <= stride {
+            let p0 = g_base + f;
+            let p1 = p0 + stride;
+            let p2 = p0 + stride2;
+            let p3 = p0 + stride3;
+            let (z0, z1, z2, z3) = butterfly_dit4_fma_f32x8(
+                load_f32x8(re, p0), load_f32x8(im, p0),
+                load_f32x8(re, p1), load_f32x8(im, p1),
+                load_f32x8(re, p2), load_f32x8(im, p2),
+                load_f32x8(re, p3), load_f32x8(im, p3),
+                load_f32x8(unity, u_off + stride + f), load_f32x8(unity, u_im_off + stride + f),
+                load_f32x8(unity, u_off + stride2 + f), load_f32x8(unity, u_im_off + stride2 + f),
+                load_f32x8(unity, u_off + stride3 + f), load_f32x8(unity, u_im_off + stride3 + f),
+            );
+            store_f32x8(re, p0, z0.0);
+            store_f32x8(im, p0, z0.1);
+            store_f32x8(re, p1, z1.0);
+            store_f32x8(im, p1, z1.1);
+            store_f32x8(re, p2, z2.0);
+            store_f32x8(im, p2, z2.1);
+            store_f32x8(re, p3, z3.0);
+            store_f32x8(im, p3, z3.1);
+            f += 8;
+        }
+        g += 1;
+    }
+}
+
+/// Full iterative AVX2+FMA 8-wide `XDSP::FFT` for power-of-2 length `2^log2_len` (`5 <= log2_len <= 16`).
+#[inline(never)]
+pub fn xdsp_fft_opt(
+    re: &mut [f32],
+    im: &mut [f32],
+    unity: &[f32],
+    log2_len: usize,
+    count: usize,
+)
+    requires {
+        (5 ≤ log2_len) × (log2_len ≤ 16)
+        × (1 ≤ count) × (count * (2 ^ log2_len) ≤ 65536)
+        × (count * (2 ^ log2_len) ≤ length re.old)
+        × (count * (2 ^ log2_len) ≤ length im.old)
+        × (4 * (2 ^ log2_len) ≤ length unity.now)
+    }
+    ensures { (length re.new ≡ length re.old) × (length im.new ≡ length im.old) }
+{
+    let mut cur_log2: usize = log2_len;
+    let mut cur_len: usize = 1usize << log2_len;
+    let mut cur_count: usize = count;
+    let mut u_off: usize = 0;
+
+    'fft_stages: while cur_log2 > 4 {
+        xdsp_fft_stage_opt(re, im, unity, u_off, cur_len, cur_count);
+        u_off = u_off + 2 * cur_len;
+        cur_len = cur_len >> 2;
+        cur_count = cur_count * 4;
+        cur_log2 = cur_log2 - 2;
+    }
+
+    if cur_log2 == 4 {
+        xdsp_fft16_opt(re, im, cur_count);
+    } else if cur_log2 == 3 {
+        xdsp_fft8_opt(re, im, cur_count);
+    } else {
+        xdsp_fft4_opt(re, im, cur_count);
+    }
+}
+
+// ============================================================================
+// XDSP FFTUnswizzle (4x4 SIMD Block-Transpose, Even & Odd Lengths, 0 Bit Diff)
+// ============================================================================
+
+/// Block-transposed `XDSP::FFTUnswizzle` backed by `dsp_core::FftAlgebra::rev4_block_transpose`
+/// (even `log2_len >= 4`) and `rev4_snoc` (odd `log2_len >= 5`), converting all strided scalar
+/// writes into contiguous 4-float SIMD stores and cutting digit-reversals by 16x (even) / 4x (odd).
+#[inline(never)]
+pub fn xdsp_fft_unswizzle_opt(out: &mut [f32], inp: &[f32], log2_len: usize)
+    requires {
+        (2 ≤ log2_len) × (log2_len ≤ 16)
+        × (2 ^ log2_len ≤ length inp.now)
+        × (2 ^ log2_len ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    if log2_len < 4 {
+        xdsp_fft_unswizzle_base(out, inp, log2_len);
+    } else if (log2_len & 1usize) == 0 {
+        let m_inner: u32 = ((log2_len - 4) >> 1) as u32;
+        let n_mid: usize = 1usize << (log2_len - 4);
+        let q_stride: usize = n_mid * 4;
+        let q_stride2: usize = q_stride * 2;
+        let q_stride3: usize = q_stride * 3;
+        let mut mid: usize = 0;
+        'unswiz_even_blk: while mid < n_mid {
+            let rm = rev4_u32(m_inner, mid as u32) as usize;
+            let s0 = mid * 4;
+            let (o0, o1, o2, o3) = transpose4x4_f32x4(
+                load_f32x4(inp, s0),
+                load_f32x4(inp, q_stride + s0),
+                load_f32x4(inp, q_stride2 + s0),
+                load_f32x4(inp, q_stride3 + s0),
+            );
+            let d0 = rm * 4;
+            store4_strided(out, d0, q_stride, o0, o1, o2, o3);
+            mid += 1;
+        }
+    } else {
+        // Odd log2_len >= 5: N = 8 * 4^m_sub, m_sub >= 1, step = 4^(m_sub - 1) = N / 32.
+        let m_inner: u32 = ((log2_len - 5) >> 1) as u32;
+        let step: usize = 1usize << (log2_len - 5);
+        let u_rev7: usize = step * 4;
+        let half: usize = u_rev7 * 4;
+        let in_stride: usize = step * 8;
+        let in_stride2: usize = in_stride * 2;
+        let in_stride3: usize = in_stride * 3;
+        let mut mid: usize = 0;
+        'unswiz_odd_blk: while mid < step {
+            let rm4 = (rev4_u32(m_inner, mid as u32) as usize) * 4;
+            // p = 0
+            let s0 = mid * 8;
+            let (a0, a1, a2, a3) = transpose4x4_f32x4(
+                load_f32x4(inp, s0),
+                load_f32x4(inp, in_stride + s0),
+                load_f32x4(inp, in_stride2 + s0),
+                load_f32x4(inp, in_stride3 + s0),
+            );
+            store4_strided(out, rm4, u_rev7, a0, a1, a2, a3);
+
+            // p = 1
+            let s1 = s0 + 4;
+            let (b0, b1, b2, b3) = transpose4x4_f32x4(
+                load_f32x4(inp, s1),
+                load_f32x4(inp, in_stride + s1),
+                load_f32x4(inp, in_stride2 + s1),
+                load_f32x4(inp, in_stride3 + s1),
+            );
+            store4_strided(out, half + rm4, u_rev7, b0, b1, b2, b3);
+
+            mid += 1;
+        }
+    }
+}
+
+// ============================================================================
+// XDSP FFTPolar: Regime B Unfused 8-Wide AND Regime C FMA 8-Wide
+// ============================================================================
+
+/// 8-lane AVX2 unfused polar magnitude (`2 * sqrt((re*inv)^2 + (im*inv)^2)`),
+/// proved 0-ULP lane-exact against `polar_unfused32`.
+#[inline(always)]
+pub fn polar_unfused_f32x8(inv: f32, re: f32x8, im: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ specs.polar_unfused32 inv (specs.lane_f32 re l) (specs.lane_f32 im l)
+    }
+{
+    let inv_v = f32x8::splat(inv);
+    let vr = re * inv_v;
+    let vi = im * inv_v;
+    let s = (vr * vr + vi * vi).sqrt();
+    s + s
+}
+
+/// 8-lane AVX2+FMA polar magnitude reusing `dsp_core::mag_fma_f32x8`,
+/// proved lane-exact against `polar_fma32`.
+#[inline(always)]
+pub fn polar_fma_f32x8(inv: f32, re: f32x8, im: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ specs.polar_fma32 inv (specs.lane_f32 re l) (specs.lane_f32 im l)
+    }
+{
+    let inv_v = f32x8::splat(inv);
+    let vr = re * inv_v;
+    let vi = im * inv_v;
+    let s = mag_fma_f32x8(vr, vi);
+    s + s
+}
+
+/// AVX2 8-wide unfused `XDSP::FFTPolar` (Regime B, proved 0-ULP lane-exact against `polar_unfused32`).
+#[inline(never)]
+pub fn xdsp_fft_polar_scaled_opt(
+    out: &mut [f32],
+    re: &[f32],
+    im: &[f32],
+    inv_len: f32,
+    n: usize,
+)
+    requires {
+        (4 ≤ n) × (n ≤ 65536)
+        × (n ≤ length re.now)
+        × (n ≤ length im.now)
+        × (n ≤ length out.old)
+    }
+    ensures len { length out.new ≡ length out.old }
+    ensures exact {
+        (k : ℕ) → k < n →
+            specs.clane_f32 out.new k
+            ≡ specs.polar_unfused32 inv_len (specs.lane_f32 re.now k) (specs.lane_f32 im.now k)
+    }
+{
+    let mut i: usize = 0;
+    'polar_vec: while i + 8 <= n {
+        let out_v = polar_unfused_f32x8(inv_len, load_f32x8(re, i), load_f32x8(im, i));
+        store_f32x8(out, i, out_v);
+        i += 8;
+    }
+    'polar_tail: while i < n {
+        let vr = mul32(re[i], inv_len);
+        let vi = mul32(im[i], inv_len);
+        let s = sqrt32_total(add32(mul32(vr, vr), mul32(vi, vi)));
+        out[i] = add32(s, s);
+        i += 1;
+    }
+}
+
+/// AVX2 8-wide unfused `XDSP::FFTPolar` wrapper (`inv_len = 1.0f / (n as f32)`).
+#[inline(never)]
+pub fn xdsp_fft_polar_opt(out: &mut [f32], re: &[f32], im: &[f32], n: usize)
+    requires {
+        (4 ≤ n) × (n ≤ 65536)
+        × (n ≤ length re.now)
+        × (n ≤ length im.now)
+        × (n ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    let inv_len = div32(1.0_f32, n as f32);
+    xdsp_fft_polar_scaled_opt(out, re, im, inv_len, n);
+}
+
+/// AVX2+FMA 8-wide `XDSP::FFTPolar` reusing `dsp_core::mag_fma_f32x8`
+/// (Regime C, proved lane-exact against `polar_fma32`).
+#[inline(never)]
+pub fn xdsp_fft_polar_scaled_fma_opt(
+    out: &mut [f32],
+    re: &[f32],
+    im: &[f32],
+    inv_len: f32,
+    n: usize,
+)
+    requires {
+        (4 ≤ n) × (n ≤ 65536)
+        × (n ≤ length re.now)
+        × (n ≤ length im.now)
+        × (n ≤ length out.old)
+    }
+    ensures len { length out.new ≡ length out.old }
+    ensures exact {
+        (k : ℕ) → k < n →
+            specs.clane_f32 out.new k
+            ≡ specs.polar_fma32 inv_len (specs.lane_f32 re.now k) (specs.lane_f32 im.now k)
+    }
+{
+    let mut i: usize = 0;
+    'polar_fma_vec: while i + 8 <= n {
+        let out_v = polar_fma_f32x8(inv_len, load_f32x8(re, i), load_f32x8(im, i));
+        store_f32x8(out, i, out_v);
+        i += 8;
+    }
+    'polar_fma_tail: while i < n {
+        let vr = mul32(re[i], inv_len);
+        let vi = mul32(im[i], inv_len);
+        let s = sqrt32_total(vr.mul_add(vr, mul32(vi, vi)));
+        out[i] = add32(s, s);
+        i += 1;
+    }
+}
+
+/// AVX2+FMA 8-wide `XDSP::FFTPolar` wrapper (`inv_len = 1.0f / (n as f32)`).
+#[inline(never)]
+pub fn xdsp_fft_polar_fma_opt(out: &mut [f32], re: &[f32], im: &[f32], n: usize)
+    requires {
+        (4 ≤ n) × (n ≤ 65536)
+        × (n ≤ length re.now)
+        × (n ≤ length im.now)
+        × (n ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    let inv_len = div32(1.0_f32, n as f32);
+    xdsp_fft_polar_scaled_fma_opt(out, re, im, inv_len, n);
+}
+
+// ============================================================================
+// SHMath: XMSHAdd, XMSHScale, XMSHDot, XMSHRotateZ (AVX2+FMA 8-wide)
+// ============================================================================
+
+/// AVX2 8-wide `DirectX::XMSHAdd` reusing `dsp_core::mix_add_f32x8`
+/// (Regime B, proved 0-ULP element-exact against `sh_add_base`).
+#[inline(never)]
+pub fn sh_add_opt(out: &mut [f32], a: &[f32], b: &[f32], n: usize)
+    requires {
+        (n ≤ 4096)
+        × (n ≤ length a.now)
+        × (n ≤ length b.now)
+        × (n ≤ length out.old)
+    }
+    ensures len { length out.new ≡ length out.old }
+    ensures exact {
+        (k : ℕ) → k < n →
+            specs.clane_f32 out.new k ≡ add binary32 (specs.lane_f32 a.now k) (specs.lane_f32 b.now k)
+    }
+{
+    let mut i: usize = 0;
+    'add_vec: while i + 8 <= n {
+        let s = mix_add_f32x8(load_f32x8(a, i), load_f32x8(b, i));
+        store_f32x8(out, i, s);
+        i += 8;
+    }
+    'add_tail: while i < n {
+        out[i] = add32(a[i], b[i]);
+        i += 1;
+    }
+}
+
+/// AVX2 8-wide `DirectX::XMSHScale` reusing `dsp_core::scale_f32x8`
+/// (Regime B, proved 0-ULP element-exact against `sh_scale_base`).
+#[inline(never)]
+pub fn sh_scale_opt(out: &mut [f32], a: &[f32], scale: f32, n: usize)
+    requires {
+        (n ≤ 4096)
+        × (n ≤ length a.now)
+        × (n ≤ length out.old)
+    }
+    ensures len { length out.new ≡ length out.old }
+    ensures exact {
+        (k : ℕ) → k < n →
+            specs.clane_f32 out.new k ≡ mul binary32 scale (specs.lane_f32 a.now k)
+    }
+{
+    let mut i: usize = 0;
+    'scale_vec: while i + 8 <= n {
+        let s = scale_f32x8(scale, load_f32x8(a, i));
+        store_f32x8(out, i, s);
+        i += 8;
+    }
+    'scale_tail: while i < n {
+        out[i] = mul32(scale, a[i]);
+        i += 1;
+    }
+}
+
+/// AVX2+FMA 8-wide striped `DirectX::XMSHDot` reusing `dsp_core::fir_mac_fma_f32x8`
+/// and `dsp_core::fir_mac_fma32` (Regime C, paired with `dsp_core::DotAlgebra::dot8_eq_seq_q`).
+#[inline(never)]
+pub fn sh_dot_opt(a: &[f32], b: &[f32], n: usize) -> f32
+    requires {
+        (1 ≤ n) × (n ≤ 4096)
+        × (n ≤ length a.now)
+        × (n ≤ length b.now)
+    }
+{
+    if n < 8 {
+        let mut acc = mul32(a[0], b[0]);
+        let mut i: usize = 1;
+        'dot_small: while i < n {
+            acc = fir_mac_fma32(acc, a[i], b[i]);
+            i += 1;
+        }
+        acc
+    } else {
+        let mut acc_v = load_f32x8(a, 0) * load_f32x8(b, 0);
+        let mut i: usize = 8;
+        'dot_vec: while i + 8 <= n {
+            acc_v = fir_mac_fma_f32x8(acc_v, load_f32x8(a, i), load_f32x8(b, i));
+            i += 8;
+        }
+        let t = acc_v.to_array();
+        let s01 = add32(t[0], t[1]);
+        let s23 = add32(t[2], t[3]);
+        let s45 = add32(t[4], t[5]);
+        let s67 = add32(t[6], t[7]);
+        let mut acc = add32(add32(s01, s23), add32(s45, s67));
+        'dot_tail: while i < n {
+            acc = fir_mac_fma32(acc, a[i], b[i]);
+            i += 1;
+        }
+        acc
+    }
+}
+
+// Packed AVX2 Givens helpers for sh_rotate_z_opt (0-ULP exact with conj_cmul32)
+
+#[inline(always)]
+fn sh_rotz_ord2(out: &mut [f32], inp: &[f32], ca: f32, sa: f32)
+    requires { (4 ≤ length inp.now) × (4 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let (r1m, r1p) = conj_cmul32(inp[1], inp[3], ca, sa);
+    out[0] = inp[0];
+    out[1] = r1m;
+    out[2] = inp[2];
+    out[3] = r1p;
+}
+
+#[inline(always)]
+fn sh_rotz_ord3(out: &mut [f32], inp: &[f32], ca: f32, sa: f32, c2: f32, s2: f32)
+    requires { (9 ≤ length inp.now) × (9 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let x = f32x4::from_array([inp[1], inp[5], inp[4], 0.0_f32]);
+    let y = f32x4::from_array([inp[3], inp[7], inp[8], 0.0_f32]);
+    let cv = f32x4::from_array([ca, ca, c2, 1.0_f32]);
+    let sv = f32x4::from_array([sa, sa, s2, 0.0_f32]);
+    let (om, op) = conj_cmul_f32x4(x, y, cv, sv);
+    let ma = om.to_array();
+    let pa = op.to_array();
+    out[0] = inp[0];
+    out[1] = ma[0];
+    out[2] = inp[2];
+    out[3] = pa[0];
+    out[4] = ma[2];
+    out[5] = ma[1];
+    out[6] = inp[6];
+    out[7] = pa[1];
+    out[8] = pa[2];
+}
+
+#[inline(always)]
+fn sh_rotz_ord4(
+    out: &mut [f32], inp: &[f32],
+    ca: f32, sa: f32, c2: f32, s2: f32, c3: f32, s3: f32,
+)
+    requires { (16 ≤ length inp.now) × (16 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    let x = f32x8::from_array([inp[1], inp[5], inp[4], inp[11], inp[10], inp[9], 0.0_f32, 0.0_f32]);
+    let y = f32x8::from_array([inp[3], inp[7], inp[8], inp[13], inp[14], inp[15], 0.0_f32, 0.0_f32]);
+    let cv = f32x8::from_array([ca, ca, c2, ca, c2, c3, 1.0_f32, 1.0_f32]);
+    let sv = f32x8::from_array([sa, sa, s2, sa, s2, s3, 0.0_f32, 0.0_f32]);
+    let (om, op) = conj_cmul_f32x8(x, y, cv, sv);
+    let ma = om.to_array();
+    let pa = op.to_array();
+    out[0] = inp[0];
+    out[1] = ma[0];
+    out[2] = inp[2];
+    out[3] = pa[0];
+    out[4] = ma[2];
+    out[5] = ma[1];
+    out[6] = inp[6];
+    out[7] = pa[1];
+    out[8] = pa[2];
+    out[9] = ma[5];
+    out[10] = ma[4];
+    out[11] = ma[3];
+    out[12] = inp[12];
+    out[13] = pa[3];
+    out[14] = pa[4];
+    out[15] = pa[5];
+}
+
+#[inline(always)]
+fn sh_rotz_ord5(
+    out: &mut [f32], inp: &[f32],
+    ca: f32, sa: f32, c2: f32, s2: f32, c3: f32, s3: f32, c4: f32, s4: f32,
+)
+    requires { (25 ≤ length inp.now) × (25 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    sh_rotz_ord4(out, inp, ca, sa, c2, s2, c3, s3);
+    let x = f32x4::from_array([inp[19], inp[18], inp[17], inp[16]]);
+    let y = f32x4::from_array([inp[21], inp[22], inp[23], inp[24]]);
+    let cv = f32x4::from_array([ca, c2, c3, c4]);
+    let sv = f32x4::from_array([sa, s2, s3, s4]);
+    let (om, op) = conj_cmul_f32x4(x, y, cv, sv);
+    let ma = om.to_array();
+    let pa = op.to_array();
+    out[16] = ma[3];
+    out[17] = ma[2];
+    out[18] = ma[1];
+    out[19] = ma[0];
+    out[20] = inp[20];
+    out[21] = pa[0];
+    out[22] = pa[1];
+    out[23] = pa[2];
+    out[24] = pa[3];
+}
+
+#[inline(always)]
+fn sh_rotz_band45_vec8(
+    out: &mut [f32], inp: &[f32],
+    ca: f32, sa: f32, c2: f32, s2: f32, c3: f32, s3: f32, c4: f32, s4: f32, c5: f32, s5: f32,
+)
+    requires { (36 ≤ length inp.now) × (36 ≤ length out.old) }
+    ensures { length out.new ≡ length out.old }
+{
+    // Band 4 (4 pairs) + Band 5 m=1..4 (4 pairs) = 8 pairs in ONE conj_cmul_f32x8!
+    let x = f32x8::from_array([
+        inp[19], inp[18], inp[17], inp[16],
+        inp[29], inp[28], inp[27], inp[26],
+    ]);
+    let y = f32x8::from_array([
+        inp[21], inp[22], inp[23], inp[24],
+        inp[31], inp[32], inp[33], inp[34],
+    ]);
+    let cv = f32x8::from_array([ca, c2, c3, c4, ca, c2, c3, c4]);
+    let sv = f32x8::from_array([sa, s2, s3, s4, sa, s2, s3, s4]);
+    let (om, op) = conj_cmul_f32x8(x, y, cv, sv);
+    let ma = om.to_array();
+    let pa = op.to_array();
+    let (m5, p5) = conj_cmul32(inp[25], inp[35], c5, s5);
+
+    out[16] = ma[3];
+    out[17] = ma[2];
+    out[18] = ma[1];
+    out[19] = ma[0];
+    out[20] = inp[20];
+    out[21] = pa[0];
+    out[22] = pa[1];
+    out[23] = pa[2];
+    out[24] = pa[3];
+
+    out[25] = m5;
+    out[26] = ma[7];
+    out[27] = ma[6];
+    out[28] = ma[5];
+    out[29] = ma[4];
+    out[30] = inp[30];
+    out[31] = pa[4];
+    out[32] = pa[5];
+    out[33] = pa[6];
+    out[34] = pa[7];
+    out[35] = p5;
+}
+
+/// AVX2 packed sparse Givens `DirectX::XMSHRotateZ` (`order in 2..=6`, given `ca = cos(a), sa = sin(a)`).
+/// Eliminates upstream's 121-float zero-filled stack matrix and dense `SimpMatMul`;
+/// packs bands into `dsp_core::conj_cmul_f32x8` / `conj_cmul_f32x4` (0-ULP exact with `sh_rotate_z_base`).
+#[inline(never)]
+pub fn sh_rotate_z_opt(out: &mut [f32], inp: &[f32], order: usize, ca: f32, sa: f32)
+    requires {
+        (2 ≤ order) × (order ≤ 6)
+        × (order * order ≤ length inp.now)
+        × (order * order ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    if order == 2 {
+        sh_rotz_ord2(out, inp, ca, sa);
+    } else {
+        let ca2 = mul32(ca, ca);
+        let sa2 = mul32(sa, sa);
+        let c2 = sub32(ca2, sa2);
+        let s2 = mul32(mul32(2.0_f32, ca), sa);
+        if order == 3 {
+            sh_rotz_ord3(out, inp, ca, sa, c2, s2);
+        } else {
+            let ca3 = mul32(ca2, ca);
+            let sa3 = mul32(sa2, sa);
+            let c3 = sub32(ca3, mul32(mul32(3.0_f32, ca), sa2));
+            let s3 = sub32(mul32(mul32(3.0_f32, sa), ca2), sa3);
+            if order == 4 {
+                sh_rotz_ord4(out, inp, ca, sa, c2, s2, c3, s3);
+            } else {
+                let ca4 = mul32(ca2, ca2);
+                let sa4 = mul32(sa2, sa2);
+                let c4 = sub32(add32(ca4, sa4), mul32(mul32(6.0_f32, sa2), ca2));
+                let s4 = mul32(4.0_f32, sub32(mul32(sa, ca3), mul32(sa3, ca)));
+                if order == 5 {
+                    sh_rotz_ord5(out, inp, ca, sa, c2, s2, c3, s3, c4, s4);
+                } else {
+                    let c5 = add32(
+                        sub32(mul32(mul32(5.0_f32, ca), sa4), mul32(mul32(10.0_f32, sa2), ca3)),
+                        mul32(ca4, ca),
+                    );
+                    let s5 = add32(
+                        add32(mul32(mul32(-10.0_f32, sa3), ca2), mul32(mul32(5.0_f32, sa), ca4)),
+                        mul32(sa4, sa),
+                    );
+                    sh_rotz_ord4(out, inp, ca, sa, c2, s2, c3, s3);
+                    sh_rotz_band45_vec8(out, inp, ca, sa, c2, s2, c3, s3, c4, s4, c5, s5);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_directxmath_opt_parity()
+    panics_only_if { ⊤ }
+{
+    // FFT4 parity (count=8 hits AVX2 8-wide path)
+    let mut r4_b: [f32; 32] = [
+        1.0, 2.0, 3.0, 4.0, -1.5, 0.5, 2.5, -3.5,
+        0.25, -0.75, 1.25, -2.25, 4.0, -1.0, 0.5, 3.0,
+        -2.0, 1.5, -0.5, 2.5, 3.25, -1.25, 0.75, -0.25,
+        1.1, 2.2, 3.3, 4.4, -4.4, -3.3, -2.2, -1.1,
+    ];
+    let mut i4_b: [f32; 32] = [
+        5.0, 6.0, 7.0, 8.0, 0.5, -1.5, 3.5, -2.5,
+        -0.5, 1.5, -2.5, 3.5, 0.25, 0.75, -1.25, -1.75,
+        2.0, -3.0, 4.0, -5.0, -0.25, 0.5, -0.75, 1.0,
+        -1.1, 2.2, -3.3, 4.4, 1.5, -2.5, 3.5, -4.5,
+    ];
+    let mut r4_o = r4_b;
+    let mut i4_o = i4_b;
+    directxmath_base::xdsp_fft4_base(&mut r4_b, &mut i4_b, 8);
+    xdsp_fft4_opt(&mut r4_o, &mut i4_o, 8);
+    assert_eq!(r4_o[0], r4_b[0]);
+    assert_eq!(r4_o[1], r4_b[1]);
+    assert_eq!(r4_o[7], r4_b[7]);
+    assert_eq!(r4_o[15], r4_b[15]);
+    assert_eq!(r4_o[31], r4_b[31]);
+    assert_eq!(i4_o[0], i4_b[0]);
+    assert_eq!(i4_o[14], i4_b[14]);
+    assert_eq!(i4_o[31], i4_b[31]);
+
+    // FFT8 parity (count=4 hits AVX2 4-wide path)
+    let mut r8_b = r4_b;
+    let mut i8_b = i4_b;
+    let mut r8_o = r8_b;
+    let mut i8_o = i8_b;
+    directxmath_base::xdsp_fft8_base(&mut r8_b, &mut i8_b, 4);
+    xdsp_fft8_opt(&mut r8_o, &mut i8_o, 4);
+    assert_eq!(r8_o[0], r8_b[0]);
+    assert_eq!(r8_o[5], r8_b[5]);
+    assert_eq!(r8_o[13], r8_b[13]);
+    assert_eq!(r8_o[29], r8_b[29]);
+    assert_eq!(i8_o[3], i8_b[3]);
+    assert_eq!(i8_o[19], i8_b[19]);
+    assert_eq!(i8_o[31], i8_b[31]);
+
+    // FFT16 parity (count=2 hits AVX2 2-wide path)
+    let mut r16_b = r4_b;
+    let mut i16_b = i4_b;
+    let mut r16_o = r16_b;
+    let mut i16_o = i16_b;
+    directxmath_base::xdsp_fft16_base(&mut r16_b, &mut i16_b, 2);
+    xdsp_fft16_opt(&mut r16_o, &mut i16_o, 2);
+    assert_eq!(r16_o[0], r16_b[0]);
+    assert_eq!(r16_o[7], r16_b[7]);
+    assert_eq!(r16_o[17], r16_b[17]);
+    assert_eq!(r16_o[31], r16_b[31]);
+    assert_eq!(i16_o[2], i16_b[2]);
+    assert_eq!(i16_o[22], i16_b[22]);
+
+    // FFTUnswizzle parity for even L=4 (16) and odd L=5 (32)
+    let mut u_b = [0.0_f32; 32];
+    let mut u_o = [0.0_f32; 32];
+    directxmath_base::xdsp_fft_unswizzle_base(&mut u_b, &r4_b, 4);
+    xdsp_fft_unswizzle_opt(&mut u_o, &r4_b, 4);
+    assert_eq!(u_o[0], u_b[0]);
+    assert_eq!(u_o[1], u_b[1]);
+    assert_eq!(u_o[5], u_b[5]);
+    assert_eq!(u_o[15], u_b[15]);
+
+    directxmath_base::xdsp_fft_unswizzle_base(&mut u_b, &r4_b, 5);
+    xdsp_fft_unswizzle_opt(&mut u_o, &r4_b, 5);
+    assert_eq!(u_o[0], u_b[0]);
+    assert_eq!(u_o[7], u_b[7]);
+    assert_eq!(u_o[19], u_b[19]);
+    assert_eq!(u_o[31], u_b[31]);
+
+    // FFTPolar, SHAdd, SHScale, SHDot, SHRotateZ parity
+    let mut pb = [0.0_f32; 36];
+    let mut po = [0.0_f32; 36];
+    let a36: [f32; 36] = [
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0,
+        -1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0, -8.0, -9.0,
+        0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5,
+        -0.5, -1.5, -2.5, -3.5, -4.5, -5.5, -6.5, -7.5, -8.5,
+    ];
+    let b36: [f32; 36] = [
+        0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25,
+        2.5, 2.75, 3.0, 3.25, 3.5, 3.75, 4.0, 4.25, 4.5,
+        -0.25, -0.5, -0.75, -1.0, -1.25, -1.5, -1.75, -2.0, -2.25,
+        -2.5, -2.75, -3.0, -3.25, -3.5, -3.75, -4.0, -4.25, -4.5,
+    ];
+    directxmath_base::xdsp_fft_polar_base(&mut pb, &a36, &b36, 36);
+    xdsp_fft_polar_opt(&mut po, &a36, &b36, 36);
+    assert_eq!(po[0], pb[0]);
+    assert_eq!(po[17], pb[17]);
+    assert_eq!(po[35], pb[35]);
+
+    directxmath_base::sh_add_base(&mut pb, &a36, &b36, 36);
+    sh_add_opt(&mut po, &a36, &b36, 36);
+    assert_eq!(po[0], pb[0]);
+    assert_eq!(po[19], pb[19]);
+    assert_eq!(po[35], pb[35]);
+
+    directxmath_base::sh_scale_base(&mut pb, &a36, 1.5_f32, 36);
+    sh_scale_opt(&mut po, &a36, 1.5_f32, 36);
+    assert_eq!(po[0], pb[0]);
+    assert_eq!(po[19], pb[19]);
+    assert_eq!(po[35], pb[35]);
+
+    directxmath_base::sh_rotate_z_base(&mut pb, &a36, 6, 0.6_f32, 0.8_f32);
+    sh_rotate_z_opt(&mut po, &a36, 6, 0.6_f32, 0.8_f32);
+    assert_eq!(po[0], pb[0]);
+    assert_eq!(po[1], pb[1]);
+    assert_eq!(po[15], pb[15]);
+    assert_eq!(po[25], pb[25]);
+    assert_eq!(po[35], pb[35]);
+
+    let db = directxmath_base::sh_dot_base(&a36, &b36, 36);
+    let do_ = sh_dot_opt(&a36, &b36, 36);
+    assert_eq!(do_, db);
+}
