@@ -1,0 +1,115 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.cabana_kernels.crate.given use
+    aosoa_pack8_batch_base-given, aosoa_pack8_batch_opt-given,
+    cell_hash_3d_batch_base-given, cell_hash_3d_batch_opt-given,
+    verlet_dist2_mask_batch_base-given, verlet_dist2_mask_batch_opt-given
+from Rattle.cabana_kernels.specs use cell_hash_spec, lane_f64, verlet_mask_spec
+from native.List use get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub cell_hash_3d_batch_base {𝓁} : cell_hash_3d_batch_base-given {𝓁, _}
+cell_hash_3d_batch_base = record {
+  ch_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.cell_out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          get_or now.cell_out.old k 0 ≡ cell_hash_spec
+              (lane_f64 now.x.now k) (lane_f64 now.y.now k) (lane_f64 now.z.now k)
+              now.args.ox now.args.oy now.args.oz now.args.inv_dx now.args.nx now.args.ny now.args.nz);
+  ch_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub cell_hash_3d_batch_opt {𝓁} : cell_hash_3d_batch_opt-given {𝓁, _}
+cell_hash_3d_batch_opt = record {
+  ch_opt_main = λ now.
+      (now.i ≤ now.n)
+      × (length now.cell_out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          get_or now.cell_out.old k 0 ≡ cell_hash_spec
+              (lane_f64 now.x.now k) (lane_f64 now.y.now k) (lane_f64 now.z.now k)
+              now.args.ox now.args.oy now.args.oz now.args.inv_dx now.args.nx now.args.ny now.args.nz);
+  ch_opt_main-measure = λ now. now.n - now.i;
+  ch_opt_tail = λ now.
+      (now.i ≤ now.n)
+      × (length now.cell_out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          get_or now.cell_out.old k 0 ≡ cell_hash_spec
+              (lane_f64 now.x.now k) (lane_f64 now.y.now k) (lane_f64 now.z.now k)
+              now.args.ox now.args.oy now.args.oz now.args.inv_dx now.args.nx now.args.ny now.args.nz);
+  ch_opt_tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub aosoa_pack8_batch_base {𝓁} : aosoa_pack8_batch_base-given {𝓁, _}
+aosoa_pack8_batch_base = record {
+  pack_base = λ now.
+      (now.b ≤ now.blocks)
+      × (length now.aosoa_out.old ≡ 3 * length now.x.now)
+      × ((bb : ℕ) → (ll : ℕ) → bb < now.b → ll < 8 →
+          (lane_f64 now.aosoa_out.old (bb * 24 + ll) ≡ lane_f64 now.x.now (bb * 8 + ll))
+          × (lane_f64 now.aosoa_out.old (bb * 24 + 8 + ll) ≡ lane_f64 now.y.now (bb * 8 + ll))
+          × (lane_f64 now.aosoa_out.old (bb * 24 + 16 + ll) ≡ lane_f64 now.z.now (bb * 8 + ll)));
+  pack_base-measure = λ now. now.blocks - now.b;
+  pack_inner = λ now.
+      (now.l ≤ 8)
+      × (length now.aosoa_out.old ≡ 3 * length now.x.now)
+      × ((bb : ℕ) → (ll : ℕ) → bb < now.b → ll < 8 →
+          (lane_f64 now.aosoa_out.old (bb * 24 + ll) ≡ lane_f64 now.x.now (bb * 8 + ll))
+          × (lane_f64 now.aosoa_out.old (bb * 24 + 8 + ll) ≡ lane_f64 now.y.now (bb * 8 + ll))
+          × (lane_f64 now.aosoa_out.old (bb * 24 + 16 + ll) ≡ lane_f64 now.z.now (bb * 8 + ll)))
+      × ((ll : ℕ) → ll < now.l →
+          (lane_f64 now.aosoa_out.old (now.b * 24 + ll) ≡ lane_f64 now.x.now (now.b * 8 + ll))
+          × (lane_f64 now.aosoa_out.old (now.b * 24 + 8 + ll) ≡ lane_f64 now.y.now (now.b * 8 + ll))
+          × (lane_f64 now.aosoa_out.old (now.b * 24 + 16 + ll) ≡ lane_f64 now.z.now (now.b * 8 + ll)));
+  pack_inner-measure = λ now. 8 - now.l;
+}
+
+abbrev pub aosoa_pack8_batch_opt {𝓁} : aosoa_pack8_batch_opt-given {𝓁, _}
+aosoa_pack8_batch_opt = record {
+  pack_opt = λ now.
+      (now.b ≤ now.blocks)
+      × (length now.aosoa_out.old ≡ 3 * length now.x.now)
+      × ((bb : ℕ) → (ll : ℕ) → bb < now.b → ll < 8 →
+          (lane_f64 now.aosoa_out.old (bb * 24 + ll) ≡ lane_f64 now.x.now (bb * 8 + ll))
+          × (lane_f64 now.aosoa_out.old (bb * 24 + 8 + ll) ≡ lane_f64 now.y.now (bb * 8 + ll))
+          × (lane_f64 now.aosoa_out.old (bb * 24 + 16 + ll) ≡ lane_f64 now.z.now (bb * 8 + ll)));
+  pack_opt-measure = λ now. now.blocks - now.b;
+}
+
+abbrev pub verlet_dist2_mask_batch_base {𝓁} : verlet_dist2_mask_batch_base-given {𝓁, _}
+verlet_dist2_mask_batch_base = record {
+  vm_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.mask_out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          get_or now.mask_out.old k 0 ≡ verlet_mask_spec
+              (lane_f64 now.xi.now k) (lane_f64 now.yi.now k) (lane_f64 now.zi.now k)
+              (lane_f64 now.xj.now k) (lane_f64 now.yj.now k) (lane_f64 now.zj.now k)
+              now.args.rcut2);
+  vm_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub verlet_dist2_mask_batch_opt {𝓁} : verlet_dist2_mask_batch_opt-given {𝓁, _}
+verlet_dist2_mask_batch_opt = record {
+  vm_opt_main = λ now.
+      (now.i ≤ now.n)
+      × (length now.mask_out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          get_or now.mask_out.old k 0 ≡ verlet_mask_spec
+              (lane_f64 now.xi.now k) (lane_f64 now.yi.now k) (lane_f64 now.zi.now k)
+              (lane_f64 now.xj.now k) (lane_f64 now.yj.now k) (lane_f64 now.zj.now k)
+              now.args.rcut2);
+  vm_opt_main-measure = λ now. now.n - now.i;
+  vm_opt_tail = λ now.
+      (now.i ≤ now.n)
+      × (length now.mask_out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          get_or now.mask_out.old k 0 ≡ verlet_mask_spec
+              (lane_f64 now.xi.now k) (lane_f64 now.yi.now k) (lane_f64 now.zi.now k)
+              (lane_f64 now.xj.now k) (lane_f64 now.yj.now k) (lane_f64 now.zj.now k)
+              now.args.rcut2);
+  vm_opt_tail-measure = λ now. now.n - now.i;
+}

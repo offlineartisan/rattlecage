@@ -1,0 +1,136 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.parthenon_kernels.crate.given use
+    hll_flux_mass_batch_base-given, hll_flux_mass_batch_opt-given,
+    plm_van_leer_batch_base-given, plm_van_leer_batch_opt-given,
+    restrict_avg_3d_batch_base-given, restrict_avg_3d_batch_opt-given
+from Rattle.parthenon_kernels.specs use
+    clane_f64, hll_flux_mass_spec, lane_f64, plm_van_leer_spec, restrict_avg_3d_spec
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub plm_van_leer_batch_base {𝓁} : plm_van_leer_batch_base-given {𝓁, _}
+plm_van_leer_batch_base = record {
+  plm_base = λ now.
+      (1 ≤ now.i)
+      × (now.i ≤ now.end)
+      × (length now.ql.old ≡ now.n)
+      × (length now.qr.old ≡ now.n)
+      × ((k : ℕ) → 1 ≤ k → k < now.i →
+          (clane_f64 now.ql.old k, clane_f64 now.qr.old k)
+              ≡ plm_van_leer_spec
+                  (lane_f64 now.q.now (k - 1))
+                  (lane_f64 now.q.now k)
+                  (lane_f64 now.q.now (k + 1)));
+  plm_base-measure = λ now. now.end - now.i;
+}
+
+abbrev pub plm_van_leer_batch_opt {𝓁} : plm_van_leer_batch_opt-given {𝓁, _}
+plm_van_leer_batch_opt = record {
+  plm_opt_main = λ now.
+      (1 ≤ now.i)
+      × (now.i ≤ now.end)
+      × (length now.ql.old ≡ now.n)
+      × (length now.qr.old ≡ now.n)
+      × ((k : ℕ) → 1 ≤ k → k < now.i →
+          (clane_f64 now.ql.old k, clane_f64 now.qr.old k)
+              ≡ plm_van_leer_spec
+                  (lane_f64 now.q.now (k - 1))
+                  (lane_f64 now.q.now k)
+                  (lane_f64 now.q.now (k + 1)));
+  plm_opt_main-measure = λ now. now.end - now.i;
+  plm_opt_tail = λ now.
+      (1 ≤ now.i)
+      × (now.i ≤ now.end)
+      × (length now.ql.old ≡ now.n)
+      × (length now.qr.old ≡ now.n)
+      × ((k : ℕ) → 1 ≤ k → k < now.i →
+          (clane_f64 now.ql.old k, clane_f64 now.qr.old k)
+              ≡ plm_van_leer_spec
+                  (lane_f64 now.q.now (k - 1))
+                  (lane_f64 now.q.now k)
+                  (lane_f64 now.q.now (k + 1)));
+  plm_opt_tail-measure = λ now. now.end - now.i;
+}
+
+abbrev pub restrict_avg_3d_batch_base {𝓁} : restrict_avg_3d_batch_base-given {𝓁, _}
+restrict_avg_3d_batch_base = record {
+  res_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.coarse.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          clane_f64 now.coarse.old k
+              ≡ restrict_avg_3d_spec
+                  (lane_f64 now.f000.now k) (lane_f64 now.f010.now k)
+                  (lane_f64 now.f001.now k) (lane_f64 now.f011.now k)
+                  (lane_f64 now.f100.now k) (lane_f64 now.f110.now k)
+                  (lane_f64 now.f101.now k) (lane_f64 now.f111.now k));
+  res_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub restrict_avg_3d_batch_opt {𝓁} : restrict_avg_3d_batch_opt-given {𝓁, _}
+restrict_avg_3d_batch_opt = record {
+  res_opt_main = λ now.
+      (now.i ≤ now.n)
+      × (length now.coarse.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          clane_f64 now.coarse.old k
+              ≡ restrict_avg_3d_spec
+                  (lane_f64 now.f000.now k) (lane_f64 now.f010.now k)
+                  (lane_f64 now.f001.now k) (lane_f64 now.f011.now k)
+                  (lane_f64 now.f100.now k) (lane_f64 now.f110.now k)
+                  (lane_f64 now.f101.now k) (lane_f64 now.f111.now k));
+  res_opt_main-measure = λ now. now.n - now.i;
+  res_opt_tail = λ now.
+      (now.i ≤ now.n)
+      × (length now.coarse.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          clane_f64 now.coarse.old k
+              ≡ restrict_avg_3d_spec
+                  (lane_f64 now.f000.now k) (lane_f64 now.f010.now k)
+                  (lane_f64 now.f001.now k) (lane_f64 now.f011.now k)
+                  (lane_f64 now.f100.now k) (lane_f64 now.f110.now k)
+                  (lane_f64 now.f101.now k) (lane_f64 now.f111.now k));
+  res_opt_tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub hll_flux_mass_batch_base {𝓁} : hll_flux_mass_batch_base-given {𝓁, _}
+hll_flux_mass_batch_base = record {
+  hll_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.flux_rho.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          clane_f64 now.flux_rho.old k
+              ≡ hll_flux_mass_spec
+                  (lane_f64 now.rho_l.now k) (lane_f64 now.u_l.now k) (lane_f64 now.p_l.now k)
+                  (lane_f64 now.rho_r.now k) (lane_f64 now.u_r.now k) (lane_f64 now.p_r.now k)
+                  now.args.gamma);
+  hll_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub hll_flux_mass_batch_opt {𝓁} : hll_flux_mass_batch_opt-given {𝓁, _}
+hll_flux_mass_batch_opt = record {
+  hll_opt_main = λ now.
+      (now.i ≤ now.n)
+      × (length now.flux_rho.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          clane_f64 now.flux_rho.old k
+              ≡ hll_flux_mass_spec
+                  (lane_f64 now.rho_l.now k) (lane_f64 now.u_l.now k) (lane_f64 now.p_l.now k)
+                  (lane_f64 now.rho_r.now k) (lane_f64 now.u_r.now k) (lane_f64 now.p_r.now k)
+                  now.args.gamma);
+  hll_opt_main-measure = λ now. now.n - now.i;
+  hll_opt_tail = λ now.
+      (now.i ≤ now.n)
+      × (length now.flux_rho.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          clane_f64 now.flux_rho.old k
+              ≡ hll_flux_mass_spec
+                  (lane_f64 now.rho_l.now k) (lane_f64 now.u_l.now k) (lane_f64 now.p_l.now k)
+                  (lane_f64 now.rho_r.now k) (lane_f64 now.u_r.now k) (lane_f64 now.p_r.now k)
+                  now.args.gamma);
+  hll_opt_tail-measure = λ now. now.n - now.i;
+}

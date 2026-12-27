@@ -1,0 +1,774 @@
+// SPDX-License-Identifier: BSL-1.0
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) EKAT kernels:
+//! - `tridiag_f64_batch_{base,opt}`: Thomas tridiagonal solver (`thomas_amxm`, LayoutRight)
+//! - `pack_scale_add_f64_batch_{base,opt}`: `Pack<double, 8>` affine `alpha*x + beta*y`
+//! - `murphy_koop_svp_f64_{base,opt}`: SCREAM Murphy-Koop (2005) Eq. 10 SVP over liquid water
+
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use dsp_core::{add64, div64, load_f64x4, mul64, store_f64x4, sub64};
+use math_f64::{
+    exp_core_single_f64x4, exp_f64_scalar, log_core_fast_f64x4, log_f64_scalar,
+    tanh_core_branchless_f64x4, tanh_f64_scalar,
+};
+
+ghost { from RattleIeee.Bits use to_bits };
+ghost { from RattleIeee.Float use binary64, canonicalize };
+ghost { from native.List use get_or };
+
+// ============================================================================
+// 1. EKAT Thomas tridiagonal solver (LayoutRight: index(i, j) = i * nrhs + j)
+// ============================================================================
+
+#[inline(always)]
+fn thomas_fwd_step_scalar(
+    dl_i: f64,
+    d_im1: f64,
+    d_i: f64,
+    du_im1: f64,
+    x_i: f64,
+    x_im1: f64,
+) -> (f64, f64)
+    ensures d_val { canonicalize result.0 ≡ specs.thomas_fwd_d_step dl_i d_im1 d_i du_im1 }
+    ensures x_val { canonicalize result.1 ≡ specs.thomas_fwd_x_step dl_i d_im1 x_i x_im1 }
+{
+    let dlij = div64(dl_i, d_im1);
+    (sub64(d_i, mul64(dlij, du_im1)), sub64(x_i, mul64(dlij, x_im1)))
+}
+
+#[inline(always)]
+fn thomas_fwd_step_f64x4(
+    vdl: f64x4,
+    vdim1: f64x4,
+    vdi: f64x4,
+    vdu: f64x4,
+    vxi: f64x4,
+    vxim1: f64x4,
+) -> (f64x4, f64x4)
+    ensures d_lane {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result.0 l ≡ specs.thomas_fwd_d_step
+                (specs.lane_f64 vdl l) (specs.lane_f64 vdim1 l)
+                (specs.lane_f64 vdi l) (specs.lane_f64 vdu l)
+    }
+    ensures x_lane {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result.1 l ≡ specs.thomas_fwd_x_step
+                (specs.lane_f64 vdl l) (specs.lane_f64 vdim1 l)
+                (specs.lane_f64 vxi l) (specs.lane_f64 vxim1 l)
+    }
+{
+    let vdlij = vdl / vdim1;
+    (vdi - vdlij * vdu, vxi - vdlij * vxim1)
+}
+
+#[inline(always)]
+fn thomas_norm_step_scalar(x_i: f64, d_i: f64) -> f64
+    ensures { canonicalize result ≡ specs.thomas_norm_step x_i d_i }
+{
+    div64(x_i, d_i)
+}
+
+#[inline(always)]
+fn thomas_norm_step_f64x4(vx: f64x4, vd: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l ≡ specs.thomas_norm_step
+                (specs.lane_f64 vx l) (specs.lane_f64 vd l)
+    }
+{
+    vx / vd
+}
+
+#[inline(always)]
+fn thomas_bwd_step_scalar(x_im1: f64, du_im1: f64, x_i: f64, d_im1: f64) -> f64
+    ensures { canonicalize result ≡ specs.thomas_bwd_x_step x_im1 du_im1 x_i d_im1 }
+{
+    let prod = mul64(du_im1, x_i);
+    div64(sub64(x_im1, prod), d_im1)
+}
+
+#[inline(always)]
+fn thomas_bwd_step_f64x4(vxim1: f64x4, vdu: f64x4, vxi: f64x4, vdim1: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l ≡ specs.thomas_bwd_x_step
+                (specs.lane_f64 vxim1 l) (specs.lane_f64 vdu l)
+                (specs.lane_f64 vxi l) (specs.lane_f64 vdim1 l)
+    }
+{
+    (vxim1 - vdu * vxi) / vdim1
+}
+
+#[inline(always)]
+fn thomas_fwd_row_base(
+    dl: &[f64],
+    d: &mut [f64],
+    du: &[f64],
+    x: &mut [f64],
+    im1os: usize,
+    ios: usize,
+    nrhs: usize,
+)
+    requires {
+        (length d.old ≡ length dl.now)
+        × (length du.now ≡ length dl.now)
+        × (length x.old ≡ length dl.now)
+        × (im1os + nrhs ≤ ios)
+        × (ios + nrhs ≤ length dl.now)
+    }
+    ensures len_d { length d.new ≡ length d.old }
+    ensures len_x { length x.new ≡ length x.old }
+    ensures d_inside {
+        (c : ℕ) → c < nrhs →
+            specs.clane_f64 d.new (ios + c) ≡ specs.thomas_fwd_d_step
+                (specs.lane_f64 dl.now (ios + c))
+                (specs.lane_f64 d.old (im1os + c))
+                (specs.lane_f64 d.old (ios + c))
+                (specs.lane_f64 du.now (im1os + c))
+    }
+    ensures d_before {
+        (k : ℕ) → k < ios → specs.lane_f64 d.new k ≡ specs.lane_f64 d.old k
+    }
+    ensures d_after {
+        (k : ℕ) → ios + nrhs ≤ k → specs.lane_f64 d.new k ≡ specs.lane_f64 d.old k
+    }
+    ensures x_inside {
+        (c : ℕ) → c < nrhs →
+            specs.clane_f64 x.new (ios + c) ≡ specs.thomas_fwd_x_step
+                (specs.lane_f64 dl.now (ios + c))
+                (specs.lane_f64 d.old (im1os + c))
+                (specs.lane_f64 x.old (ios + c))
+                (specs.lane_f64 x.old (im1os + c))
+    }
+    ensures x_before {
+        (k : ℕ) → k < ios → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+    ensures x_after {
+        (k : ℕ) → ios + nrhs ≤ k → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+{
+    let mut j: usize = 0;
+    'fwd_col_base: while j < nrhs {
+        let (dn, xn) = thomas_fwd_step_scalar(
+            dl[ios + j],
+            d[im1os + j],
+            d[ios + j],
+            du[im1os + j],
+            x[ios + j],
+            x[im1os + j],
+        );
+        d[ios + j] = dn;
+        x[ios + j] = xn;
+        j += 1;
+    }
+}
+
+#[inline(always)]
+fn thomas_fwd_row_opt(
+    dl: &[f64],
+    d: &mut [f64],
+    du: &[f64],
+    x: &mut [f64],
+    im1os: usize,
+    ios: usize,
+    nrhs: usize,
+)
+    requires {
+        (length d.old ≡ length dl.now)
+        × (length du.now ≡ length dl.now)
+        × (length x.old ≡ length dl.now)
+        × (im1os + nrhs ≤ ios)
+        × (ios + nrhs ≤ length dl.now)
+    }
+    ensures len_d { length d.new ≡ length d.old }
+    ensures len_x { length x.new ≡ length x.old }
+    ensures d_inside {
+        (c : ℕ) → c < nrhs →
+            specs.clane_f64 d.new (ios + c) ≡ specs.thomas_fwd_d_step
+                (specs.lane_f64 dl.now (ios + c))
+                (specs.lane_f64 d.old (im1os + c))
+                (specs.lane_f64 d.old (ios + c))
+                (specs.lane_f64 du.now (im1os + c))
+    }
+    ensures d_before {
+        (k : ℕ) → k < ios → specs.lane_f64 d.new k ≡ specs.lane_f64 d.old k
+    }
+    ensures d_after {
+        (k : ℕ) → ios + nrhs ≤ k → specs.lane_f64 d.new k ≡ specs.lane_f64 d.old k
+    }
+    ensures x_inside {
+        (c : ℕ) → c < nrhs →
+            specs.clane_f64 x.new (ios + c) ≡ specs.thomas_fwd_x_step
+                (specs.lane_f64 dl.now (ios + c))
+                (specs.lane_f64 d.old (im1os + c))
+                (specs.lane_f64 x.old (ios + c))
+                (specs.lane_f64 x.old (im1os + c))
+    }
+    ensures x_before {
+        (k : ℕ) → k < ios → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+    ensures x_after {
+        (k : ℕ) → ios + nrhs ≤ k → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+{
+    let mut j: usize = 0;
+    'fwd_col_simd: while j + 4 <= nrhs {
+        let vdl = load_f64x4(dl, ios + j);
+        let vdim1 = load_f64x4(d, im1os + j);
+        let vdi = load_f64x4(d, ios + j);
+        let vdu = load_f64x4(du, im1os + j);
+        let vxi = load_f64x4(x, ios + j);
+        let vxim1 = load_f64x4(x, im1os + j);
+        let (vdn, vxn) = thomas_fwd_step_f64x4(vdl, vdim1, vdi, vdu, vxi, vxim1);
+        store_f64x4(d, ios + j, vdn);
+        store_f64x4(x, ios + j, vxn);
+        j += 4;
+    }
+    'fwd_col_tail: while j < nrhs {
+        let (dn, xn) = thomas_fwd_step_scalar(
+            dl[ios + j],
+            d[im1os + j],
+            d[ios + j],
+            du[im1os + j],
+            x[ios + j],
+            x[im1os + j],
+        );
+        d[ios + j] = dn;
+        x[ios + j] = xn;
+        j += 1;
+    }
+}
+
+#[inline(always)]
+fn thomas_norm_row_base(d: &[f64], x: &mut [f64], last_os: usize, nrhs: usize)
+    requires { (length x.old ≡ length d.now) × (last_os + nrhs ≤ length d.now) }
+    ensures len_x { length x.new ≡ length x.old }
+    ensures x_inside {
+        (c : ℕ) → c < nrhs →
+            specs.clane_f64 x.new (last_os + c) ≡ specs.thomas_norm_step
+                (specs.lane_f64 x.old (last_os + c))
+                (specs.lane_f64 d.now (last_os + c))
+    }
+    ensures x_before {
+        (k : ℕ) → k < last_os → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+    ensures x_after {
+        (k : ℕ) → last_os + nrhs ≤ k → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+{
+    let mut j: usize = 0;
+    'norm_base: while j < nrhs {
+        x[last_os + j] = thomas_norm_step_scalar(x[last_os + j], d[last_os + j]);
+        j += 1;
+    }
+}
+
+#[inline(always)]
+fn thomas_norm_row_opt(d: &[f64], x: &mut [f64], last_os: usize, nrhs: usize)
+    requires { (length x.old ≡ length d.now) × (last_os + nrhs ≤ length d.now) }
+    ensures len_x { length x.new ≡ length x.old }
+    ensures x_inside {
+        (c : ℕ) → c < nrhs →
+            specs.clane_f64 x.new (last_os + c) ≡ specs.thomas_norm_step
+                (specs.lane_f64 x.old (last_os + c))
+                (specs.lane_f64 d.now (last_os + c))
+    }
+    ensures x_before {
+        (k : ℕ) → k < last_os → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+    ensures x_after {
+        (k : ℕ) → last_os + nrhs ≤ k → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+{
+    let mut j: usize = 0;
+    'norm_simd: while j + 4 <= nrhs {
+        let vx = load_f64x4(x, last_os + j);
+        let vd = load_f64x4(d, last_os + j);
+        store_f64x4(x, last_os + j, thomas_norm_step_f64x4(vx, vd));
+        j += 4;
+    }
+    'norm_tail: while j < nrhs {
+        x[last_os + j] = thomas_norm_step_scalar(x[last_os + j], d[last_os + j]);
+        j += 1;
+    }
+}
+
+#[inline(always)]
+fn thomas_bwd_row_base(
+    d: &[f64],
+    du: &[f64],
+    x: &mut [f64],
+    bim1os: usize,
+    bios: usize,
+    nrhs: usize,
+)
+    requires {
+        (length du.now ≡ length d.now)
+        × (length x.old ≡ length d.now)
+        × (bim1os + nrhs ≤ bios)
+        × (bios + nrhs ≤ length d.now)
+    }
+    ensures len_x { length x.new ≡ length x.old }
+    ensures x_inside {
+        (c : ℕ) → c < nrhs →
+            specs.clane_f64 x.new (bim1os + c) ≡ specs.thomas_bwd_x_step
+                (specs.lane_f64 x.old (bim1os + c))
+                (specs.lane_f64 du.now (bim1os + c))
+                (specs.lane_f64 x.old (bios + c))
+                (specs.lane_f64 d.now (bim1os + c))
+    }
+    ensures x_before {
+        (k : ℕ) → k < bim1os → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+    ensures x_after {
+        (k : ℕ) → bim1os + nrhs ≤ k → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+{
+    let mut bj: usize = 0;
+    'bwd_col_base: while bj < nrhs {
+        x[bim1os + bj] = thomas_bwd_step_scalar(
+            x[bim1os + bj],
+            du[bim1os + bj],
+            x[bios + bj],
+            d[bim1os + bj],
+        );
+        bj += 1;
+    }
+}
+
+#[inline(always)]
+fn thomas_bwd_row_opt(
+    d: &[f64],
+    du: &[f64],
+    x: &mut [f64],
+    bim1os: usize,
+    bios: usize,
+    nrhs: usize,
+)
+    requires {
+        (length du.now ≡ length d.now)
+        × (length x.old ≡ length d.now)
+        × (bim1os + nrhs ≤ bios)
+        × (bios + nrhs ≤ length d.now)
+    }
+    ensures len_x { length x.new ≡ length x.old }
+    ensures x_inside {
+        (c : ℕ) → c < nrhs →
+            specs.clane_f64 x.new (bim1os + c) ≡ specs.thomas_bwd_x_step
+                (specs.lane_f64 x.old (bim1os + c))
+                (specs.lane_f64 du.now (bim1os + c))
+                (specs.lane_f64 x.old (bios + c))
+                (specs.lane_f64 d.now (bim1os + c))
+    }
+    ensures x_before {
+        (k : ℕ) → k < bim1os → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+    ensures x_after {
+        (k : ℕ) → bim1os + nrhs ≤ k → specs.lane_f64 x.new k ≡ specs.lane_f64 x.old k
+    }
+{
+    let mut bj: usize = 0;
+    'bwd_col_simd: while bj + 4 <= nrhs {
+        let vxim1 = load_f64x4(x, bim1os + bj);
+        let vdu = load_f64x4(du, bim1os + bj);
+        let vxi = load_f64x4(x, bios + bj);
+        let vdim1 = load_f64x4(d, bim1os + bj);
+        store_f64x4(x, bim1os + bj, thomas_bwd_step_f64x4(vxim1, vdu, vxi, vdim1));
+        bj += 4;
+    }
+    'bwd_col_tail: while bj < nrhs {
+        x[bim1os + bj] = thomas_bwd_step_scalar(
+            x[bim1os + bj],
+            du[bim1os + bj],
+            x[bios + bj],
+            d[bim1os + bj],
+        );
+        bj += 1;
+    }
+}
+
+pub fn tridiag_f64_batch_base(
+    dl: &[f64],
+    d: &mut [f64],
+    du: &[f64],
+    x: &mut [f64],
+    nrow: usize,
+    nrhs: usize,
+)
+    requires {
+        (length d.old ≡ length dl.now)
+        × (length du.now ≡ length dl.now)
+        × (length x.old ≡ length dl.now)
+        × (nrow * nrhs ≤ length dl.now)
+    }
+    ensures len_d { length d.new ≡ length d.old }
+    ensures len_x { length x.new ≡ length x.old }
+    ensures d_elems {
+        (r : ℕ) → (j : ℕ) → r < nrow → j < nrhs →
+            specs.clane_f64 d.new (r * nrhs + j) ≡
+                specs.thomas_fwd_d dl.now d.old du.now nrhs r j
+    }
+    ensures x_elems {
+        (r : ℕ) → (j : ℕ) → r < nrow → j < nrhs →
+            specs.clane_f64 x.new (r * nrhs + j) ≡
+                specs.thomas_bwd_x dl.now d.old du.now x.old nrow nrhs r j
+    }
+{
+    if nrow == 0 || nrhs == 0 {
+        return;
+    }
+    let total = nrow * nrhs;
+
+    // Forward elimination: rows 1 .. nrow-1
+    let mut i: usize = 1;
+    let mut im1os: usize = 0;
+    let mut ios: usize = nrhs;
+    'fwd_row_base: while i < nrow {
+        thomas_fwd_row_base(dl, d, du, x, im1os, ios, nrhs);
+        im1os = ios;
+        ios += nrhs;
+        i += 1;
+    }
+
+    // Normalize bottom row: row nrow - 1
+    let last_os = total - nrhs;
+    thomas_norm_row_base(d, x, last_os, nrhs);
+
+    // Back substitution: rows nrow-1 down to 1
+    let mut bi: usize = nrow - 1;
+    let mut bios: usize = last_os;
+    'bwd_row_base: while bi > 0 {
+        let bim1os = bios - nrhs;
+        thomas_bwd_row_base(d, du, x, bim1os, bios, nrhs);
+        bios = bim1os;
+        bi -= 1;
+    }
+}
+
+#[inline(never)]
+pub fn tridiag_f64_batch_opt(
+    dl: &[f64],
+    d: &mut [f64],
+    du: &[f64],
+    x: &mut [f64],
+    nrow: usize,
+    nrhs: usize,
+)
+    requires {
+        (length d.old ≡ length dl.now)
+        × (length du.now ≡ length dl.now)
+        × (length x.old ≡ length dl.now)
+        × (nrow * nrhs ≤ length dl.now)
+    }
+    ensures len_d { length d.new ≡ length d.old }
+    ensures len_x { length x.new ≡ length x.old }
+    ensures d_elems {
+        (r : ℕ) → (j : ℕ) → r < nrow → j < nrhs →
+            specs.clane_f64 d.new (r * nrhs + j) ≡
+                specs.thomas_fwd_d dl.now d.old du.now nrhs r j
+    }
+    ensures x_elems {
+        (r : ℕ) → (j : ℕ) → r < nrow → j < nrhs →
+            specs.clane_f64 x.new (r * nrhs + j) ≡
+                specs.thomas_bwd_x dl.now d.old du.now x.old nrow nrhs r j
+    }
+{
+    if nrow == 0 || nrhs == 0 {
+        return;
+    }
+    let total = nrow * nrhs;
+
+    // Forward elimination: SIMD f64x4 across contiguous columns j
+    let mut i: usize = 1;
+    let mut im1os: usize = 0;
+    let mut ios: usize = nrhs;
+    'fwd_row_opt: while i < nrow {
+        thomas_fwd_row_opt(dl, d, du, x, im1os, ios, nrhs);
+        im1os = ios;
+        ios += nrhs;
+        i += 1;
+    }
+
+    // Normalize bottom row: SIMD f64x4 across columns
+    let last_os = total - nrhs;
+    thomas_norm_row_opt(d, x, last_os, nrhs);
+
+    // Back substitution: SIMD f64x4 across columns
+    let mut bi: usize = nrow - 1;
+    let mut bios: usize = last_os;
+    'bwd_row_opt: while bi > 0 {
+        let bim1os = bios - nrhs;
+        thomas_bwd_row_opt(d, du, x, bim1os, bios, nrhs);
+        bios = bim1os;
+        bi -= 1;
+    }
+}
+
+// ============================================================================
+// 2. EKAT Pack<double, 8> affine scale-add: out[i] = alpha * x[i] + beta * y[i]
+// ============================================================================
+
+#[inline(always)]
+fn scale_add_scalar(alpha: f64, x: f64, beta: f64, y: f64) -> f64
+    ensures { canonicalize result ≡ specs.scale_add_spec alpha x beta y }
+{
+    add64(mul64(alpha, x), mul64(beta, y))
+}
+
+#[inline(always)]
+fn scale_add_f64x4(va: f64x4, vx: f64x4, vb: f64x4, vy: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l ≡ specs.scale_add_spec
+                (specs.lane_f64 va l) (specs.lane_f64 vx l)
+                (specs.lane_f64 vb l) (specs.lane_f64 vy l)
+    }
+{
+    va * vx + vb * vy
+}
+
+pub fn pack_scale_add_f64_batch_base(
+    alpha: f64,
+    x: &[f64],
+    beta: f64,
+    y: &[f64],
+    out: &mut [f64],
+)
+    requires { (length y.now ≡ length x.now) × (length out.old ≡ length x.now) }
+    ensures len { length out.new ≡ length x.now }
+    ensures elems {
+        (k : ℕ) → k < length x.now →
+            specs.clane_f64 out.new k ≡ specs.scale_add_spec
+                alpha (specs.lane_f64 x.now k) beta (specs.lane_f64 y.now k)
+    }
+{
+    let n = x.len();
+    let mut i: usize = 0;
+    'psa_base: while i < n {
+        out[i] = scale_add_scalar(alpha, x[i], beta, y[i]);
+        i += 1;
+    }
+}
+
+#[inline(never)]
+pub fn pack_scale_add_f64_batch_opt(
+    alpha: f64,
+    x: &[f64],
+    beta: f64,
+    y: &[f64],
+    out: &mut [f64],
+)
+    requires { (length y.now ≡ length x.now) × (length out.old ≡ length x.now) }
+    ensures len { length out.new ≡ length x.now }
+    ensures elems {
+        (k : ℕ) → k < length x.now →
+            specs.clane_f64 out.new k ≡ specs.scale_add_spec
+                alpha (specs.lane_f64 x.now k) beta (specs.lane_f64 y.now k)
+    }
+{
+    let n = x.len();
+    let va = f64x4::splat(alpha);
+    let vb = f64x4::splat(beta);
+    let mut i: usize = 0;
+    'psa_opt_main: while i + 4 <= n {
+        let vx = load_f64x4(x, i);
+        let vy = load_f64x4(y, i);
+        store_f64x4(out, i, scale_add_f64x4(va, vx, vb, vy));
+        i += 4;
+    }
+    'psa_opt_tail: while i < n {
+        out[i] = scale_add_scalar(alpha, x[i], beta, y[i]);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 3. SCREAM Murphy-Koop (2005) Eq. (10) SVP over liquid water (scalar & f64x4)
+// ============================================================================
+
+#[inline(always)]
+fn ekat_f64x4_to_u64x4(v: f64x4) -> u64x4
+    ensures {
+        (l : ℕ) → l < 4 → get_or result l 0 ≡ to_bits binary64 (specs.lane_f64 v l)
+    }
+{
+    let a = v.to_array();
+    u64x4::from_array([
+        a[0].to_bits(), a[1].to_bits(), a[2].to_bits(), a[3].to_bits(),
+    ])
+}
+
+#[inline(always)]
+fn murphy_koop_svp_scalar(t: f64) -> f64
+    ensures { canonicalize result ≡ specs.murphy_koop_svp64_spec t }
+{
+    let inv_t = div64(1.0_f64, t);
+    let ln_t = log_f64_scalar(t);
+    let p1 = inv_t.mul_add(
+        f64::from_bits(0xc0ba_6b38_51eb_851f),
+        f64::from_bits(0x404b_6bdf_a871_a3b1),
+    );
+    let p2 = ln_t.mul_add(f64::from_bits(0xc010_d70a_3d70_a3d7), p1);
+    let term1 = t.mul_add(f64::from_bits(0x3f38_0d3c_ff64_cf8d), p2);
+    let q1 = inv_t.mul_add(
+        f64::from_bits(0xc094_cce1_47ae_147b),
+        f64::from_bits(0x404a_f062_4dd2_f1aa),
+    );
+    let q2 = ln_t.mul_add(f64::from_bits(0xc022_e3f5_2fc2_656b), q1);
+    let term2 = t.mul_add(f64::from_bits(0x3f8c_b923_a29c_779a), q2);
+    let arg = mul64(
+        sub64(t, f64::from_bits(0x406b_5999_9999_999a)),
+        f64::from_bits(0x3fa5_3f7c_ed91_6873),
+    );
+    let th = tanh_f64_scalar(arg);
+    let log_p = th.mul_add(term2, term1);
+    exp_f64_scalar(log_p)
+}
+
+#[inline(always)]
+fn murphy_koop_logp_fast_f64x4(vt: f64x4) -> f64x4
+    requires { (l : ℕ) → l < 4 → specs.FloorLog64Fast (specs.lane_f64 vt l) }
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l ≡ specs.murphy_koop_logp64_spec (specs.lane_f64 vt l)
+    }
+{
+    let inv_t = f64x4::splat(1.0_f64) / vt;
+    let ln_t = log_core_fast_f64x4(vt);
+    let p1 = inv_t.mul_add(
+        f64x4::splat(f64::from_bits(0xc0ba_6b38_51eb_851f)),
+        f64x4::splat(f64::from_bits(0x404b_6bdf_a871_a3b1)),
+    );
+    let p2 = ln_t.mul_add(f64x4::splat(f64::from_bits(0xc010_d70a_3d70_a3d7)), p1);
+    let term1 = vt.mul_add(f64x4::splat(f64::from_bits(0x3f38_0d3c_ff64_cf8d)), p2);
+    let q1 = inv_t.mul_add(
+        f64x4::splat(f64::from_bits(0xc094_cce1_47ae_147b)),
+        f64x4::splat(f64::from_bits(0x404a_f062_4dd2_f1aa)),
+    );
+    let q2 = ln_t.mul_add(f64x4::splat(f64::from_bits(0xc022_e3f5_2fc2_656b)), q1);
+    let term2 = vt.mul_add(f64x4::splat(f64::from_bits(0x3f8c_b923_a29c_779a)), q2);
+    let arg = (vt - f64x4::splat(f64::from_bits(0x406b_5999_9999_999a)))
+        * f64x4::splat(f64::from_bits(0x3fa5_3f7c_ed91_6873));
+    let th = tanh_core_branchless_f64x4(arg);
+    th.mul_add(term2, term1)
+}
+
+#[cold]
+#[inline(never)]
+fn murphy_koop_svp_slow_at_f64(t: &[f64], out: &mut [f64], start: usize, count: usize)
+    requires { length t.now ≡ length out.old }
+    requires { start + count ≤ length out.old }
+    ensures len { length out.new ≡ length out.old }
+    ensures inside {
+        (l : ℕ) → l < count →
+            specs.clane_f64 out.new (start + l)
+            ≡ specs.murphy_koop_svp64_spec (specs.lane_f64 t.now (start + l))
+    }
+    ensures before { (k : ℕ) → k < start → specs.lane_f64 out.new k ≡ specs.lane_f64 out.old k }
+{
+    let mut j: usize = 0;
+    'mk_slow: while j < count {
+        out[start + j] = murphy_koop_svp_scalar(t[start + j]);
+        j += 1;
+    }
+}
+
+#[inline(always)]
+fn murphy_koop_svp_block4_at_f64(t: &[f64], out: &mut [f64], idx: usize)
+    requires { length t.now ≡ length out.old }
+    requires { idx + 4 ≤ length out.old }
+    ensures len { length out.new ≡ length out.old }
+    ensures inside {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 out.new (idx + l)
+            ≡ specs.murphy_koop_svp64_spec (specs.lane_f64 t.now (idx + l))
+    }
+    ensures before { (k : ℕ) → k < idx → specs.lane_f64 out.new k ≡ specs.lane_f64 out.old k }
+{
+    let vt = load_f64x4(t, idx);
+    let vshift = u64x4::splat(0x7ff0_0000_0000_0000u64);
+    let vlim_log = i64x4::splat(-0x0020_0000_0000_0000_i64);
+    let m_log = (ekat_f64x4_to_u64x4(vt) + vshift).cast_signed();
+    if m_log.simd_lt(vlim_log).all() {
+        let log_p = murphy_koop_logp_fast_f64x4(vt);
+        let abs_m = u64x4::splat(0x7fff_ffff_ffff_ffffu64);
+        let vlim_exp = i64x4::splat(0x4085_e000_0000_0000_i64);
+        let m_exp = (ekat_f64x4_to_u64x4(log_p) & abs_m).cast_signed();
+        if m_exp.simd_le(vlim_exp).all() {
+            store_f64x4(out, idx, exp_core_single_f64x4(log_p));
+        } else {
+            murphy_koop_svp_slow_at_f64(t, out, idx, 4);
+        }
+    } else {
+        murphy_koop_svp_slow_at_f64(t, out, idx, 4);
+    }
+}
+
+pub fn murphy_koop_svp_f64_base(t: &[f64], out: &mut [f64])
+    requires { length out.old ≡ length t.now }
+    ensures len { length out.new ≡ length t.now }
+    ensures elems {
+        (k : ℕ) → k < length t.now →
+            specs.clane_f64 out.new k ≡ specs.murphy_koop_svp64_spec (specs.lane_f64 t.now k)
+    }
+{
+    let n = t.len();
+    let mut i: usize = 0;
+    'mk_base: while i < n {
+        out[i] = murphy_koop_svp_scalar(t[i]);
+        i += 1;
+    }
+}
+
+pub fn murphy_koop_svp_f64_opt(t: &[f64], out: &mut [f64])
+    requires { length out.old ≡ length t.now }
+    ensures len { length out.new ≡ length t.now }
+    ensures elems {
+        (k : ℕ) → k < length t.now →
+            specs.clane_f64 out.new k ≡ specs.murphy_koop_svp64_spec (specs.lane_f64 t.now k)
+    }
+{
+    let n = t.len();
+    let mut i: usize = 0;
+    'mk_opt_main: while i + 4 <= n {
+        murphy_koop_svp_block4_at_f64(t, out, i);
+        i += 4;
+    }
+    'mk_opt_tail: while i < n {
+        out[i] = murphy_koop_svp_scalar(t[i]);
+        i += 1;
+    }
+}
+
+#[test]
+fn test_ekat_smoke() {
+    let dl = [0.0_f64, 0.0, 0.0, 0.0, -1.0, -1.0, -1.0, -1.0];
+    let mut d_b = [4.0_f64, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0];
+    let mut d_o = d_b;
+    let du = [-1.0_f64, -1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0];
+    let mut x_b = [3.0_f64, 6.0, 9.0, 12.0, 3.0, 6.0, 9.0, 12.0];
+    let mut x_o = x_b;
+    tridiag_f64_batch_base(&dl, &mut d_b, &du, &mut x_b, 2, 4);
+    tridiag_f64_batch_opt(&dl, &mut d_o, &du, &mut x_o, 2, 4);
+    assert_eq!(x_b.len(), 8);
+    assert_eq!(x_o.len(), 8);
+    let x = [1.0_f64, 2.0, 3.0, 4.0, 5.0];
+    let y = [5.0_f64, 4.0, 3.0, 2.0, 1.0];
+    let mut o_b = [0.0_f64; 5];
+    let mut o_o = [0.0_f64; 5];
+    pack_scale_add_f64_batch_base(1.25, &x, -0.5, &y, &mut o_b);
+    pack_scale_add_f64_batch_opt(1.25, &x, -0.5, &y, &mut o_o);
+    assert_eq!(o_b.len(), 5);
+    assert_eq!(o_o.len(), 5);
+    let temps = [180.0_f64, 218.8, 273.15, 300.0, 330.0];
+    let mut svp_b = [0.0_f64; 5];
+    let mut svp_o = [0.0_f64; 5];
+    murphy_koop_svp_f64_base(&temps, &mut svp_b);
+    murphy_koop_svp_f64_opt(&temps, &mut svp_o);
+    assert_eq!(svp_b.len(), 5);
+    assert_eq!(svp_o.len(), 5);
+}

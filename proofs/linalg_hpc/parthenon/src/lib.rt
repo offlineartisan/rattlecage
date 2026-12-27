@@ -1,0 +1,432 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) Parthenon kernels:
+//! - `plm_van_leer_batch_{base,opt}`: Uniform Van Leer TVD PLM reconstruction (`0 ULP` scalar == `f64x4`)
+//! - `restrict_avg_3d_batch_{base,opt}`: 3D symmetric 8-child RestrictAverage (`0 ULP` scalar == `f64x4`)
+//! - `hll_flux_mass_batch_{base,opt}`: 1D compressible Euler HLL mass flux (`0 ULP` scalar == `f64x4`)
+
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use dsp_core::{add64, div64, load_f64x4, mul64, sqrt64_total, store_f64x4, sub64};
+
+// ============================================================================
+// 1. Uniform Van Leer PLM Reconstruction (Regime B bit-exact 0 ULP)
+// ============================================================================
+
+#[inline(always)]
+pub fn plm_van_leer_scalar(qm: f64, qc: f64, qp: f64) -> (f64, f64)
+    ensures {
+        (specs.canonicalize result.0, specs.canonicalize result.1)
+            ≡ specs.plm_van_leer_spec qm qc qp
+    }
+{
+    let dql = sub64(qc, qm);
+    let dqr = sub64(qp, qc);
+    let dq2 = mul64(dql, dqr);
+    let dqm = if 0.0_f64 < dq2 {
+        div64(mul64(2.0_f64, dq2), add64(dql, dqr))
+    } else {
+        0.0_f64
+    };
+    let h = mul64(0.5_f64, dqm);
+    (add64(qc, h), sub64(qc, h))
+}
+
+#[inline(always)]
+fn plm_van_leer_f64x4(qm: f64x4, qc: f64x4, qp: f64x4) -> (f64x4, f64x4)
+    ensures {
+        (l : ℕ) → l < 4 →
+            (specs.clane_f64 result.0 l, specs.clane_f64 result.1 l)
+                ≡ specs.plm_van_leer_spec (specs.lane_f64 qm l) (specs.lane_f64 qc l) (specs.lane_f64 qp l)
+    }
+{
+    let zero = f64x4::splat(0.0_f64);
+    let two = f64x4::splat(2.0_f64);
+    let half = f64x4::splat(0.5_f64);
+    let dql = qc - qm;
+    let dqr = qp - qc;
+    let dq2 = dql * dqr;
+    let cand = (two * dq2) / (dql + dqr);
+    let dqm = zero.simd_lt(dq2).select(cand, zero);
+    let h = half * dqm;
+    (qc + h, qc - h)
+}
+
+pub fn plm_van_leer_batch_base(q: &[f64], ql: &mut [f64], qr: &mut [f64])
+    requires { (length ql.old ≡ length q.now) × (length qr.old ≡ length q.now) }
+    ensures len_ql { length ql.new ≡ length q.now }
+    ensures len_qr { length qr.new ≡ length q.now }
+    ensures elems {
+        (k : ℕ) → 1 ≤ k → k + 1 < length q.now →
+            (specs.clane_f64 ql.new k, specs.clane_f64 qr.new k)
+                ≡ specs.plm_van_leer_spec
+                    (specs.lane_f64 q.now (k - 1))
+                    (specs.lane_f64 q.now k)
+                    (specs.lane_f64 q.now (k + 1))
+    }
+{
+    let n = q.len();
+    if n >= 2 {
+        let end = n - 1;
+        let mut i: usize = 1;
+        'plm_base: while i < end {
+            let (l_val, r_val) = plm_van_leer_scalar(q[i - 1], q[i], q[i + 1]);
+            ql[i] = l_val;
+            qr[i] = r_val;
+            i += 1;
+        }
+    }
+}
+
+#[inline(never)]
+pub fn plm_van_leer_batch_opt(q: &[f64], ql: &mut [f64], qr: &mut [f64])
+    requires { (length ql.old ≡ length q.now) × (length qr.old ≡ length q.now) }
+    ensures len_ql { length ql.new ≡ length q.now }
+    ensures len_qr { length qr.new ≡ length q.now }
+    ensures elems {
+        (k : ℕ) → 1 ≤ k → k + 1 < length q.now →
+            (specs.clane_f64 ql.new k, specs.clane_f64 qr.new k)
+                ≡ specs.plm_van_leer_spec
+                    (specs.lane_f64 q.now (k - 1))
+                    (specs.lane_f64 q.now k)
+                    (specs.lane_f64 q.now (k + 1))
+    }
+{
+    let n = q.len();
+    if n >= 2 {
+        let end = n - 1;
+        let mut i: usize = 1;
+        'plm_opt_main: while i + 4 <= end {
+            let (vql, vqr) = plm_van_leer_f64x4(
+                load_f64x4(q, i - 1),
+                load_f64x4(q, i),
+                load_f64x4(q, i + 1),
+            );
+            store_f64x4(ql, i, vql);
+            store_f64x4(qr, i, vqr);
+            i += 4;
+        }
+        'plm_opt_tail: while i < end {
+            let (l_val, r_val) = plm_van_leer_scalar(q[i - 1], q[i], q[i + 1]);
+            ql[i] = l_val;
+            qr[i] = r_val;
+            i += 1;
+        }
+    }
+}
+
+// ============================================================================
+// 2. 3D RestrictAverage (symmetric 8-child tree, Regime B bit-exact 0 ULP)
+// ============================================================================
+
+#[inline(always)]
+pub fn restrict_avg_3d_scalar(
+    f000: f64, f010: f64, f001: f64, f011: f64,
+    f100: f64, f110: f64, f101: f64, f111: f64,
+) -> f64
+    ensures {
+        specs.canonicalize result
+            ≡ specs.restrict_avg_3d_spec f000 f010 f001 f011 f100 f110 f101 f111
+    }
+{
+    let s0 = add64(add64(f000, f010), add64(f001, f011));
+    let s1 = add64(add64(f100, f110), add64(f101, f111));
+    mul64(add64(s0, s1), 0.125_f64)
+}
+
+#[inline(always)]
+fn restrict_avg_3d_f64x4(
+    f000: f64x4, f010: f64x4, f001: f64x4, f011: f64x4,
+    f100: f64x4, f110: f64x4, f101: f64x4, f111: f64x4,
+) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l
+                ≡ specs.restrict_avg_3d_spec
+                    (specs.lane_f64 f000 l) (specs.lane_f64 f010 l)
+                    (specs.lane_f64 f001 l) (specs.lane_f64 f011 l)
+                    (specs.lane_f64 f100 l) (specs.lane_f64 f110 l)
+                    (specs.lane_f64 f101 l) (specs.lane_f64 f111 l)
+    }
+{
+    let eighth = f64x4::splat(0.125_f64);
+    let s0 = (f000 + f010) + (f001 + f011);
+    let s1 = (f100 + f110) + (f101 + f111);
+    (s0 + s1) * eighth
+}
+
+pub fn restrict_avg_3d_batch_base(
+    f000: &[f64], f010: &[f64], f001: &[f64], f011: &[f64],
+    f100: &[f64], f110: &[f64], f101: &[f64], f111: &[f64],
+    coarse: &mut [f64],
+)
+    requires {
+        (length f010.now ≡ length f000.now)
+        × (length f001.now ≡ length f000.now)
+        × (length f011.now ≡ length f000.now)
+        × (length f100.now ≡ length f000.now)
+        × (length f110.now ≡ length f000.now)
+        × (length f101.now ≡ length f000.now)
+        × (length f111.now ≡ length f000.now)
+        × (length coarse.old ≡ length f000.now)
+    }
+    ensures len { length coarse.new ≡ length f000.now }
+    ensures elems {
+        (k : ℕ) → k < length f000.now →
+            specs.clane_f64 coarse.new k
+                ≡ specs.restrict_avg_3d_spec
+                    (specs.lane_f64 f000.now k) (specs.lane_f64 f010.now k)
+                    (specs.lane_f64 f001.now k) (specs.lane_f64 f011.now k)
+                    (specs.lane_f64 f100.now k) (specs.lane_f64 f110.now k)
+                    (specs.lane_f64 f101.now k) (specs.lane_f64 f111.now k)
+    }
+{
+    let n = f000.len();
+    let mut i: usize = 0;
+    'res_base: while i < n {
+        coarse[i] = restrict_avg_3d_scalar(
+            f000[i], f010[i], f001[i], f011[i],
+            f100[i], f110[i], f101[i], f111[i],
+        );
+        i += 1;
+    }
+}
+
+#[inline(never)]
+pub fn restrict_avg_3d_batch_opt(
+    f000: &[f64], f010: &[f64], f001: &[f64], f011: &[f64],
+    f100: &[f64], f110: &[f64], f101: &[f64], f111: &[f64],
+    coarse: &mut [f64],
+)
+    requires {
+        (length f010.now ≡ length f000.now)
+        × (length f001.now ≡ length f000.now)
+        × (length f011.now ≡ length f000.now)
+        × (length f100.now ≡ length f000.now)
+        × (length f110.now ≡ length f000.now)
+        × (length f101.now ≡ length f000.now)
+        × (length f111.now ≡ length f000.now)
+        × (length coarse.old ≡ length f000.now)
+    }
+    ensures len { length coarse.new ≡ length f000.now }
+    ensures elems {
+        (k : ℕ) → k < length f000.now →
+            specs.clane_f64 coarse.new k
+                ≡ specs.restrict_avg_3d_spec
+                    (specs.lane_f64 f000.now k) (specs.lane_f64 f010.now k)
+                    (specs.lane_f64 f001.now k) (specs.lane_f64 f011.now k)
+                    (specs.lane_f64 f100.now k) (specs.lane_f64 f110.now k)
+                    (specs.lane_f64 f101.now k) (specs.lane_f64 f111.now k)
+    }
+{
+    let n = f000.len();
+    let mut i: usize = 0;
+    'res_opt_main: while i + 4 <= n {
+        let v = restrict_avg_3d_f64x4(
+            load_f64x4(f000, i), load_f64x4(f010, i),
+            load_f64x4(f001, i), load_f64x4(f011, i),
+            load_f64x4(f100, i), load_f64x4(f110, i),
+            load_f64x4(f101, i), load_f64x4(f111, i),
+        );
+        store_f64x4(coarse, i, v);
+        i += 4;
+    }
+    'res_opt_tail: while i < n {
+        coarse[i] = restrict_avg_3d_scalar(
+            f000[i], f010[i], f001[i], f011[i],
+            f100[i], f110[i], f101[i], f111[i],
+        );
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 3. 1D HLL Euler Mass Flux (Regime B/C bit-exact 0 ULP scalar == f64x4)
+// ============================================================================
+
+#[inline(always)]
+pub fn hll_flux_mass_scalar(
+    rho_l: f64, u_l: f64, p_l: f64,
+    rho_r: f64, u_r: f64, p_r: f64,
+    gamma: f64,
+) -> f64
+    ensures {
+        specs.canonicalize result
+            ≡ specs.hll_flux_mass_spec rho_l u_l p_l rho_r u_r p_r gamma
+    }
+{
+    let c_l = sqrt64_total(div64(mul64(gamma, p_l), rho_l));
+    let c_r = sqrt64_total(div64(mul64(gamma, p_r), rho_r));
+    let a_l = sub64(u_l, c_l);
+    let b_l = sub64(u_r, c_r);
+    let s_l = if b_l < a_l { b_l } else { a_l };
+    let a_r = add64(u_l, c_l);
+    let b_r = add64(u_r, c_r);
+    let s_r = if a_r < b_r { b_r } else { a_r };
+    let f_l = mul64(rho_l, u_l);
+    let f_r = mul64(rho_r, u_r);
+    if 0.0_f64 <= s_l {
+        f_l
+    } else if s_r <= 0.0_f64 {
+        f_r
+    } else {
+        let srf = mul64(s_r, f_l);
+        let slf = mul64(s_l, f_r);
+        let t1 = sub64(srf, slf);
+        let slsr = mul64(s_l, s_r);
+        let drho = sub64(rho_r, rho_l);
+        let t2 = mul64(slsr, drho);
+        let num = add64(t1, t2);
+        let den = sub64(s_r, s_l);
+        div64(num, den)
+    }
+}
+
+#[inline(always)]
+fn hll_flux_mass_f64x4(
+    rho_l: f64x4, u_l: f64x4, p_l: f64x4,
+    rho_r: f64x4, u_r: f64x4, p_r: f64x4,
+    gamma: f64,
+) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l
+                ≡ specs.hll_flux_mass_spec
+                    (specs.lane_f64 rho_l l) (specs.lane_f64 u_l l) (specs.lane_f64 p_l l)
+                    (specs.lane_f64 rho_r l) (specs.lane_f64 u_r l) (specs.lane_f64 p_r l)
+                    gamma
+    }
+{
+    let zero = f64x4::splat(0.0_f64);
+    let vgamma = f64x4::splat(gamma);
+    let c_l = ((vgamma * p_l) / rho_l).sqrt();
+    let c_r = ((vgamma * p_r) / rho_r).sqrt();
+    let a_l = u_l - c_l;
+    let b_l = u_r - c_r;
+    let s_l = b_l.simd_lt(a_l).select(b_l, a_l);
+    let a_r = u_l + c_l;
+    let b_r = u_r + c_r;
+    let s_r = a_r.simd_lt(b_r).select(b_r, a_r);
+    let f_l = rho_l * u_l;
+    let f_r = rho_r * u_r;
+    let t1 = s_r * f_l - s_l * f_r;
+    let t2 = (s_l * s_r) * (rho_r - rho_l);
+    let hll = (t1 + t2) / (s_r - s_l);
+    let r1 = s_r.simd_le(zero).select(f_r, hll);
+    zero.simd_le(s_l).select(f_l, r1)
+}
+
+pub fn hll_flux_mass_batch_base(
+    rho_l: &[f64], u_l: &[f64], p_l: &[f64],
+    rho_r: &[f64], u_r: &[f64], p_r: &[f64],
+    gamma: f64,
+    flux_rho: &mut [f64],
+)
+    requires {
+        (length u_l.now ≡ length rho_l.now)
+        × (length p_l.now ≡ length rho_l.now)
+        × (length rho_r.now ≡ length rho_l.now)
+        × (length u_r.now ≡ length rho_l.now)
+        × (length p_r.now ≡ length rho_l.now)
+        × (length flux_rho.old ≡ length rho_l.now)
+    }
+    ensures len { length flux_rho.new ≡ length rho_l.now }
+    ensures elems {
+        (k : ℕ) → k < length rho_l.now →
+            specs.clane_f64 flux_rho.new k
+                ≡ specs.hll_flux_mass_spec
+                    (specs.lane_f64 rho_l.now k) (specs.lane_f64 u_l.now k) (specs.lane_f64 p_l.now k)
+                    (specs.lane_f64 rho_r.now k) (specs.lane_f64 u_r.now k) (specs.lane_f64 p_r.now k)
+                    gamma
+    }
+{
+    let n = rho_l.len();
+    let mut i: usize = 0;
+    'hll_base: while i < n {
+        flux_rho[i] = hll_flux_mass_scalar(
+            rho_l[i], u_l[i], p_l[i],
+            rho_r[i], u_r[i], p_r[i],
+            gamma,
+        );
+        i += 1;
+    }
+}
+
+#[inline(never)]
+pub fn hll_flux_mass_batch_opt(
+    rho_l: &[f64], u_l: &[f64], p_l: &[f64],
+    rho_r: &[f64], u_r: &[f64], p_r: &[f64],
+    gamma: f64,
+    flux_rho: &mut [f64],
+)
+    requires {
+        (length u_l.now ≡ length rho_l.now)
+        × (length p_l.now ≡ length rho_l.now)
+        × (length rho_r.now ≡ length rho_l.now)
+        × (length u_r.now ≡ length rho_l.now)
+        × (length p_r.now ≡ length rho_l.now)
+        × (length flux_rho.old ≡ length rho_l.now)
+    }
+    ensures len { length flux_rho.new ≡ length rho_l.now }
+    ensures elems {
+        (k : ℕ) → k < length rho_l.now →
+            specs.clane_f64 flux_rho.new k
+                ≡ specs.hll_flux_mass_spec
+                    (specs.lane_f64 rho_l.now k) (specs.lane_f64 u_l.now k) (specs.lane_f64 p_l.now k)
+                    (specs.lane_f64 rho_r.now k) (specs.lane_f64 u_r.now k) (specs.lane_f64 p_r.now k)
+                    gamma
+    }
+{
+    let n = rho_l.len();
+    let mut i: usize = 0;
+    'hll_opt_main: while i + 4 <= n {
+        let v = hll_flux_mass_f64x4(
+            load_f64x4(rho_l, i), load_f64x4(u_l, i), load_f64x4(p_l, i),
+            load_f64x4(rho_r, i), load_f64x4(u_r, i), load_f64x4(p_r, i),
+            gamma,
+        );
+        store_f64x4(flux_rho, i, v);
+        i += 4;
+    }
+    'hll_opt_tail: while i < n {
+        flux_rho[i] = hll_flux_mass_scalar(
+            rho_l[i], u_l[i], p_l[i],
+            rho_r[i], u_r[i], p_r[i],
+            gamma,
+        );
+        i += 1;
+    }
+}
+
+#[test]
+fn test_parthenon_smoke() {
+    let q = [1.0_f64, 2.0, 4.0, 5.0, 6.0, 7.0, 6.5, 8.0, 9.0, 10.0];
+    let mut ql_b = [0.0_f64; 10];
+    let mut qr_b = [0.0_f64; 10];
+    let mut ql_o = [0.0_f64; 10];
+    let mut qr_o = [0.0_f64; 10];
+    plm_van_leer_batch_base(&q, &mut ql_b, &mut qr_b);
+    plm_van_leer_batch_opt(&q, &mut ql_o, &mut qr_o);
+    assert_eq!(ql_b.len(), 10);
+    assert_eq!(qr_o.len(), 10);
+
+    let f = [1.0_f64, 2.0, 3.0, 4.0, 5.0];
+    let mut c_b = [0.0_f64; 5];
+    let mut c_o = [0.0_f64; 5];
+    restrict_avg_3d_batch_base(&f, &f, &f, &f, &f, &f, &f, &f, &mut c_b);
+    restrict_avg_3d_batch_opt(&f, &f, &f, &f, &f, &f, &f, &f, &mut c_o);
+    assert_eq!(c_b.len(), 5);
+    assert_eq!(c_o.len(), 5);
+
+    let rho = [1.0_f64, 1.5, 2.0, 1.2, 0.8];
+    let u = [0.5_f64, -0.2, 1.0, -1.5, 0.1];
+    let p = [1.0_f64, 2.0, 1.5, 0.5, 1.2];
+    let mut fl_b = [0.0_f64; 5];
+    let mut fl_o = [0.0_f64; 5];
+    hll_flux_mass_batch_base(&rho, &u, &p, &rho, &u, &p, 1.4, &mut fl_b);
+    hll_flux_mass_batch_opt(&rho, &u, &p, &rho, &u, &p, 1.4, &mut fl_o);
+    assert_eq!(fl_b.len(), 5);
+    assert_eq!(fl_o.len(), 5);
+}

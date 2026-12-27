@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-3-Clause
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "parthenon_kernels",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//dsp_core",
+    ],
+)
+
+rattle_test(
+    name = "parthenon_kernels_test",
+    size = "small",
+    crate = ":parthenon_kernels",
+    proved = True,
+)

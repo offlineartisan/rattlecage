@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSL-1.0
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "ekat_kernels",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//dsp_core",
+        "//math_f64",
+    ],
+)
+
+rattle_test(
+    name = "ekat_kernels_test",
+    size = "small",
+    crate = ":ekat_kernels",
+    proved = True,
+)

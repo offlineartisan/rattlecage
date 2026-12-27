@@ -1,0 +1,146 @@
+-- SPDX-License-Identifier: BSL-1.0
+-- Specifications for `ekat_kernels`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64
+pub from Rattle.math_f64.specs use
+    FloorExp64Fast, FloorLog64Fast, exp64_spec, f64_one, log64_spec, tanh64_spec
+from RattleIeee.Arithmetic use add, div, mul, mul_add, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, binary64
+from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌-◌ as ◌-ℚ◌, ◌/◌ as ◌/ℚ◌
+from std.List use List
+
+-- ============================================================================
+-- 1. Pack<double, 8> affine scale-add spec (exact IEEE-754 binary64)
+-- ============================================================================
+
+abbrev pub scale_add_spec : Float → Float → Float → Float → Float
+scale_add_spec alpha x beta y = add binary64 (mul binary64 alpha x) (mul binary64 beta y)
+
+-- ============================================================================
+-- 2. EKAT Thomas tridiagonal solver specs (exact IEEE-754 binary64)
+-- ============================================================================
+
+abbrev pub thomas_fwd_d_step : Float → Float → Float → Float → Float
+thomas_fwd_d_step dl_i d_im1 d_i du_im1 =
+    sub binary64 d_i (mul binary64 (div binary64 dl_i d_im1) du_im1)
+
+abbrev pub thomas_fwd_x_step : Float → Float → Float → Float → Float
+thomas_fwd_x_step dl_i d_im1 x_i x_im1 =
+    sub binary64 x_i (mul binary64 (div binary64 dl_i d_im1) x_im1)
+
+abbrev pub thomas_norm_step : Float → Float → Float
+thomas_norm_step x_last d_last = div binary64 x_last d_last
+
+abbrev pub thomas_bwd_x_step : Float → Float → Float → Float → Float
+thomas_bwd_x_step x_im1 du_im1 x_i d_im1 =
+    div binary64 (sub binary64 x_im1 (mul binary64 du_im1 x_i)) d_im1
+
+-- Forward-eliminated diagonal entry at row `r`, column `j` (LayoutRight: `r * nrhs + j`).
+unfoldable pub thomas_fwd_d : List Float → List Float → List Float → ℕ → ℕ → ℕ → Float
+thomas_fwd_d _ d0 _ _ zero j = clane_f64 d0 j
+thomas_fwd_d dl d0 du nrhs (suc r) j =
+    thomas_fwd_d_step
+        (lane_f64 dl (suc r * nrhs + j))
+        (thomas_fwd_d dl d0 du nrhs r j)
+        (lane_f64 d0 (suc r * nrhs + j))
+        (lane_f64 du (r * nrhs + j))
+
+-- Forward-eliminated RHS entry at row `r`, column `j`.
+unfoldable pub thomas_fwd_x : List Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → Float
+thomas_fwd_x _ _ _ x0 _ zero j = clane_f64 x0 j
+thomas_fwd_x dl d0 du x0 nrhs (suc r) j =
+    thomas_fwd_x_step
+        (lane_f64 dl (suc r * nrhs + j))
+        (thomas_fwd_d dl d0 du nrhs r j)
+        (lane_f64 x0 (suc r * nrhs + j))
+        (thomas_fwd_x dl d0 du x0 nrhs r j)
+
+-- Back-substituted solution entry `steps` rows above `last = nrow - 1`, at column `j`.
+unfoldable pub thomas_bwd_up :
+    List Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float
+thomas_bwd_up dl d0 du x0 nrhs last zero j =
+    thomas_norm_step
+        (thomas_fwd_x dl d0 du x0 nrhs last j)
+        (thomas_fwd_d dl d0 du nrhs last j)
+thomas_bwd_up dl d0 du x0 nrhs last (suc s) j =
+    let r = last - suc s in
+    thomas_bwd_x_step
+        (thomas_fwd_x dl d0 du x0 nrhs r j)
+        (lane_f64 du (r * nrhs + j))
+        (thomas_bwd_up dl d0 du x0 nrhs last s j)
+        (thomas_fwd_d dl d0 du nrhs r j)
+
+-- Final solved RHS entry at row `r`, column `j` for an `nrow × nrhs` system.
+abbrev pub thomas_bwd_x :
+    List Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Float
+thomas_bwd_x dl d0 du x0 nrow nrhs r j =
+    thomas_bwd_up dl d0 du x0 nrhs (nrow - 1) ((nrow - 1) - r) j
+
+-- ============================================================================
+-- 3. Exact rational (ℚ) Thomas elimination & back-substitution specs
+-- ============================================================================
+
+abbrev pub thomas_fwd_d_q : ℚ → ℚ → ℚ → ℚ → ℚ
+thomas_fwd_d_q dl_i d_im1 d_i du_im1 = d_i -ℚ (dl_i /ℚ d_im1) *ℚ du_im1
+
+abbrev pub thomas_fwd_x_q : ℚ → ℚ → ℚ → ℚ → ℚ
+thomas_fwd_x_q dl_i d_im1 x_i x_im1 = x_i -ℚ (dl_i /ℚ d_im1) *ℚ x_im1
+
+abbrev pub thomas_norm_x_q : ℚ → ℚ → ℚ
+thomas_norm_x_q x_last d_last = x_last /ℚ d_last
+
+abbrev pub thomas_bwd_x_q : ℚ → ℚ → ℚ → ℚ → ℚ
+thomas_bwd_x_q x_im1 du_im1 u_i d_im1 = (x_im1 -ℚ du_im1 *ℚ u_i) /ℚ d_im1
+
+-- ============================================================================
+-- 4. SCREAM Murphy-Koop (2005) Eq. (10) SVP over liquid water (binary64)
+-- ============================================================================
+
+abbrev pub mk_c0 : Float
+mk_c0 = of_bits binary64 0x404b6bdfa871a3b1
+
+abbrev pub mk_c1 : Float
+mk_c1 = of_bits binary64 0xc0ba6b3851eb851f
+
+abbrev pub mk_c2 : Float
+mk_c2 = of_bits binary64 0xc010d70a3d70a3d7
+
+abbrev pub mk_c3 : Float
+mk_c3 = of_bits binary64 0x3f380d3cff64cf8d
+
+abbrev pub mk_k : Float
+mk_k = of_bits binary64 0x3fa53f7ced916873
+
+abbrev pub mk_t0 : Float
+mk_t0 = of_bits binary64 0x406b59999999999a
+
+abbrev pub mk_d0 : Float
+mk_d0 = of_bits binary64 0x404af0624dd2f1aa
+
+abbrev pub mk_d1 : Float
+mk_d1 = of_bits binary64 0xc094cce147ae147b
+
+abbrev pub mk_d2 : Float
+mk_d2 = of_bits binary64 0xc022e3f52fc2656b
+
+abbrev pub mk_d3 : Float
+mk_d3 = of_bits binary64 0x3f8cb923a29c779a
+
+abbrev pub murphy_koop_logp64_spec : Float → Float
+murphy_koop_logp64_spec t =
+    let inv_t = div binary64 f64_one t in
+    let ln_t = log64_spec t in
+    let p1 = mul_add binary64 inv_t mk_c1 mk_c0 in
+    let p2 = mul_add binary64 ln_t mk_c2 p1 in
+    let term1 = mul_add binary64 t mk_c3 p2 in
+    let q1 = mul_add binary64 inv_t mk_d1 mk_d0 in
+    let q2 = mul_add binary64 ln_t mk_d2 q1 in
+    let term2 = mul_add binary64 t mk_d3 q2 in
+    let arg = mul binary64 (sub binary64 t mk_t0) mk_k in
+    let th = tanh64_spec arg in
+    mul_add binary64 th term2 term1
+
+abbrev pub murphy_koop_svp64_spec : Float → Float
+murphy_koop_svp64_spec t = exp64_spec (murphy_koop_logp64_spec t)

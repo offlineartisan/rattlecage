@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) Cabana kernels:
+//! - `cell_hash_3d_batch_{base,opt}`: 3D Cartesian grid cell hashing (`LinkedCellList`)
+//! - `aosoa_pack8_batch_{base,opt}`: SoA -> AoSoA (`VecLen = 8`) block packing
+//! - `verlet_dist2_mask_batch_{base,opt}`: SIMD `f64x4` Verlet distance-squared cutoff mask
+
+use core::simd::prelude::*;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+use dsp_core::{add64, clamp_axis_u32, load_f64x4, mul64, sub64};
+
+ghost { from native.List use get_or };
+
+#[inline(always)]
+pub fn cell_hash_3d_scalar(
+    x: f64, y: f64, z: f64,
+    ox: f64, oy: f64, oz: f64, inv_dx: f64,
+    nx: u32, ny: u32, nz: u32,
+) -> u32
+    requires { (0 < nx) × (0 < ny) × (0 < nz) }
+    ensures { result ≡ specs.cell_hash_spec x y z ox oy oz inv_dx nx ny nz }
+{
+    let cx = clamp_axis_u32(x, ox, inv_dx, nx);
+    let cy = clamp_axis_u32(y, oy, inv_dx, ny);
+    let cz = clamp_axis_u32(z, oz, inv_dx, nz);
+    cx.wrapping_mul(ny).wrapping_add(cy).wrapping_mul(nz).wrapping_add(cz)
+}
+
+pub fn cell_hash_3d_batch_base(
+    x: &[f64], y: &[f64], z: &[f64],
+    ox: f64, oy: f64, oz: f64, inv_dx: f64,
+    nx: u32, ny: u32, nz: u32,
+    cell_out: &mut [u32],
+)
+    requires {
+        (length y.now ≡ length x.now)
+        × (length z.now ≡ length x.now)
+        × (length cell_out.old ≡ length x.now)
+        × (0 < nx) × (0 < ny) × (0 < nz)
+    }
+    ensures len { length cell_out.new ≡ length x.now }
+    ensures elems {
+        (k : ℕ) → k < length x.now →
+            get_or cell_out.new k 0 ≡ specs.cell_hash_spec
+                (specs.lane_f64 x.now k) (specs.lane_f64 y.now k) (specs.lane_f64 z.now k)
+                ox oy oz inv_dx nx ny nz
+    }
+{
+    let n = x.len();
+    let mut i: usize = 0;
+    'ch_base: while i < n {
+        cell_out[i] = cell_hash_3d_scalar(x[i], y[i], z[i], ox, oy, oz, inv_dx, nx, ny, nz);
+        i += 1;
+    }
+}
+
+#[inline(always)]
+fn store_u32x4(s: &mut [u32], off: usize, v: [u32; 4])
+    requires { off + 4 ≤ length s.old }
+    ensures len { length s.new ≡ length s.old }
+    ensures inside { (l : ℕ) → l < 4 → get_or s.new (off + l) 0 ≡ get_or v l 0 }
+    ensures before { (k : ℕ) → k < off → get_or s.new k 0 ≡ get_or s.old k 0 }
+{
+    *chunk_at_mut::<u32, 4>(s, off) = v;
+}
+
+#[inline(never)]
+pub fn cell_hash_3d_batch_opt(
+    x: &[f64], y: &[f64], z: &[f64],
+    ox: f64, oy: f64, oz: f64, inv_dx: f64,
+    nx: u32, ny: u32, nz: u32,
+    cell_out: &mut [u32],
+)
+    requires {
+        (length y.now ≡ length x.now)
+        × (length z.now ≡ length x.now)
+        × (length cell_out.old ≡ length x.now)
+        × (0 < nx) × (0 < ny) × (0 < nz)
+    }
+    ensures len { length cell_out.new ≡ length x.now }
+    ensures elems {
+        (k : ℕ) → k < length x.now →
+            get_or cell_out.new k 0 ≡ specs.cell_hash_spec
+                (specs.lane_f64 x.now k) (specs.lane_f64 y.now k) (specs.lane_f64 z.now k)
+                ox oy oz inv_dx nx ny nz
+    }
+{
+    let n = x.len();
+    let mut i: usize = 0;
+    'ch_opt_main: while i + 4 <= n {
+        let c0 = cell_hash_3d_scalar(x[i], y[i], z[i], ox, oy, oz, inv_dx, nx, ny, nz);
+        let c1 = cell_hash_3d_scalar(x[i + 1], y[i + 1], z[i + 1], ox, oy, oz, inv_dx, nx, ny, nz);
+        let c2 = cell_hash_3d_scalar(x[i + 2], y[i + 2], z[i + 2], ox, oy, oz, inv_dx, nx, ny, nz);
+        let c3 = cell_hash_3d_scalar(x[i + 3], y[i + 3], z[i + 3], ox, oy, oz, inv_dx, nx, ny, nz);
+        store_u32x4(cell_out, i, [c0, c1, c2, c3]);
+        i += 4;
+    }
+    'ch_opt_tail: while i < n {
+        cell_out[i] = cell_hash_3d_scalar(x[i], y[i], z[i], ox, oy, oz, inv_dx, nx, ny, nz);
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 2. AoSoA VecLen=8 block packing (exact layout permutation)
+// ============================================================================
+
+#[inline(always)]
+fn copy_chunk8_f64(src: &[f64], src_off: usize, dst: &mut [f64], dst_off: usize)
+    requires { (src_off + 8 ≤ length src.now) × (dst_off + 8 ≤ length dst.old) }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures inside { (l : ℕ) → l < 8 → specs.lane_f64 dst.new (dst_off + l) ≡ specs.lane_f64 src.now (src_off + l) }
+    ensures before { (k : ℕ) → k < dst_off → specs.lane_f64 dst.new k ≡ specs.lane_f64 dst.old k }
+{
+    *chunk_at_mut::<f64, 8>(dst, dst_off) = copy_chunk_at::<f64, 8>(src, src_off);
+}
+
+pub fn aosoa_pack8_batch_base(x: &[f64], y: &[f64], z: &[f64], aosoa_out: &mut [f64])
+    requires {
+        (length y.now ≡ length x.now)
+        × (length z.now ≡ length x.now)
+        × (length aosoa_out.old ≡ 3 * length x.now)
+    }
+    ensures len { length aosoa_out.new ≡ 3 * length x.now }
+    ensures blocks {
+        (b : ℕ) → (l : ℕ) → b < length x.now / 8 → l < 8 →
+            (specs.lane_f64 aosoa_out.new (b * 24 + l) ≡ specs.lane_f64 x.now (b * 8 + l))
+            × (specs.lane_f64 aosoa_out.new (b * 24 + 8 + l) ≡ specs.lane_f64 y.now (b * 8 + l))
+            × (specs.lane_f64 aosoa_out.new (b * 24 + 16 + l) ≡ specs.lane_f64 z.now (b * 8 + l))
+    }
+{
+    let blocks = x.len() / 8;
+    let mut b: usize = 0;
+    'pack_base: while b < blocks {
+        let mut l: usize = 0;
+        'pack_inner: while l < 8 {
+            aosoa_out[b * 24 + l] = x[b * 8 + l];
+            aosoa_out[b * 24 + 8 + l] = y[b * 8 + l];
+            aosoa_out[b * 24 + 16 + l] = z[b * 8 + l];
+            l += 1;
+        }
+        b += 1;
+    }
+}
+
+#[inline(never)]
+pub fn aosoa_pack8_batch_opt(x: &[f64], y: &[f64], z: &[f64], aosoa_out: &mut [f64])
+    requires {
+        (length y.now ≡ length x.now)
+        × (length z.now ≡ length x.now)
+        × (length aosoa_out.old ≡ 3 * length x.now)
+    }
+    ensures len { length aosoa_out.new ≡ 3 * length x.now }
+    ensures blocks {
+        (b : ℕ) → (l : ℕ) → b < length x.now / 8 → l < 8 →
+            (specs.lane_f64 aosoa_out.new (b * 24 + l) ≡ specs.lane_f64 x.now (b * 8 + l))
+            × (specs.lane_f64 aosoa_out.new (b * 24 + 8 + l) ≡ specs.lane_f64 y.now (b * 8 + l))
+            × (specs.lane_f64 aosoa_out.new (b * 24 + 16 + l) ≡ specs.lane_f64 z.now (b * 8 + l))
+    }
+{
+    let blocks = x.len() / 8;
+    let mut b: usize = 0;
+    'pack_opt: while b < blocks {
+        let src = b * 8;
+        let dst = b * 24;
+        copy_chunk8_f64(x, src, aosoa_out, dst);
+        copy_chunk8_f64(y, src, aosoa_out, dst + 8);
+        copy_chunk8_f64(z, src, aosoa_out, dst + 16);
+        b += 1;
+    }
+}
+
+// ============================================================================
+// 3. Verlet distance-squared mask (`(dx*dx + dy*dy) + dz*dz < rcut2 ? 1 : 0`)
+// ============================================================================
+
+#[inline(always)]
+pub fn verlet_dist2_mask_scalar(
+    xi: f64, yi: f64, zi: f64,
+    xj: f64, yj: f64, zj: f64,
+    rcut2: f64,
+) -> u32
+    ensures { result ≡ specs.verlet_mask_spec xi yi zi xj yj zj rcut2 }
+{
+    let dx = sub64(xj, xi);
+    let dy = sub64(yj, yi);
+    let dz = sub64(zj, zi);
+    let d2 = add64(add64(mul64(dx, dx), mul64(dy, dy)), mul64(dz, dz));
+    if d2 < rcut2 { 1u32 } else { 0u32 }
+}
+
+pub fn verlet_dist2_mask_batch_base(
+    xi: &[f64], yi: &[f64], zi: &[f64],
+    xj: &[f64], yj: &[f64], zj: &[f64],
+    rcut2: f64,
+    mask_out: &mut [u32],
+)
+    requires {
+        (length yi.now ≡ length xi.now)
+        × (length zi.now ≡ length xi.now)
+        × (length xj.now ≡ length xi.now)
+        × (length yj.now ≡ length xi.now)
+        × (length zj.now ≡ length xi.now)
+        × (length mask_out.old ≡ length xi.now)
+    }
+    ensures len { length mask_out.new ≡ length xi.now }
+    ensures elems {
+        (k : ℕ) → k < length xi.now →
+            get_or mask_out.new k 0 ≡ specs.verlet_mask_spec
+                (specs.lane_f64 xi.now k) (specs.lane_f64 yi.now k) (specs.lane_f64 zi.now k)
+                (specs.lane_f64 xj.now k) (specs.lane_f64 yj.now k) (specs.lane_f64 zj.now k)
+                rcut2
+    }
+{
+    let n = xi.len();
+    let mut i: usize = 0;
+    'vm_base: while i < n {
+        mask_out[i] = verlet_dist2_mask_scalar(xi[i], yi[i], zi[i], xj[i], yj[i], zj[i], rcut2);
+        i += 1;
+    }
+}
+
+#[inline(always)]
+fn verlet_mask_f64x4(
+    xi: f64x4, yi: f64x4, zi: f64x4,
+    xj: f64x4, yj: f64x4, zj: f64x4,
+    rcut2: f64,
+) -> [u32; 4]
+    ensures {
+        (l : ℕ) → l < 4 →
+            get_or result l 0 ≡ specs.verlet_mask_spec
+                (specs.lane_f64 xi l) (specs.lane_f64 yi l) (specs.lane_f64 zi l)
+                (specs.lane_f64 xj l) (specs.lane_f64 yj l) (specs.lane_f64 zj l)
+                rcut2
+    }
+{
+    let dx = xj - xi;
+    let dy = yj - yi;
+    let dz = zj - zi;
+    let d2 = (dx * dx + dy * dy) + dz * dz;
+    let a = d2.to_array();
+    [
+        if a[0] < rcut2 { 1u32 } else { 0u32 },
+        if a[1] < rcut2 { 1u32 } else { 0u32 },
+        if a[2] < rcut2 { 1u32 } else { 0u32 },
+        if a[3] < rcut2 { 1u32 } else { 0u32 },
+    ]
+}
+
+#[inline(never)]
+pub fn verlet_dist2_mask_batch_opt(
+    xi: &[f64], yi: &[f64], zi: &[f64],
+    xj: &[f64], yj: &[f64], zj: &[f64],
+    rcut2: f64,
+    mask_out: &mut [u32],
+)
+    requires {
+        (length yi.now ≡ length xi.now)
+        × (length zi.now ≡ length xi.now)
+        × (length xj.now ≡ length xi.now)
+        × (length yj.now ≡ length xi.now)
+        × (length zj.now ≡ length xi.now)
+        × (length mask_out.old ≡ length xi.now)
+    }
+    ensures len { length mask_out.new ≡ length xi.now }
+    ensures elems {
+        (k : ℕ) → k < length xi.now →
+            get_or mask_out.new k 0 ≡ specs.verlet_mask_spec
+                (specs.lane_f64 xi.now k) (specs.lane_f64 yi.now k) (specs.lane_f64 zi.now k)
+                (specs.lane_f64 xj.now k) (specs.lane_f64 yj.now k) (specs.lane_f64 zj.now k)
+                rcut2
+    }
+{
+    let n = xi.len();
+    let mut i: usize = 0;
+    'vm_opt_main: while i + 4 <= n {
+        let m = verlet_mask_f64x4(
+            load_f64x4(xi, i), load_f64x4(yi, i), load_f64x4(zi, i),
+            load_f64x4(xj, i), load_f64x4(yj, i), load_f64x4(zj, i),
+            rcut2,
+        );
+        store_u32x4(mask_out, i, m);
+        i += 4;
+    }
+    'vm_opt_tail: while i < n {
+        mask_out[i] = verlet_dist2_mask_scalar(xi[i], yi[i], zi[i], xj[i], yj[i], zj[i], rcut2);
+        i += 1;
+    }
+}
+
+#[test]
+fn test_cabana_smoke() {
+    let x = [0.5_f64, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5];
+    let y = [1.5_f64, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 0.5];
+    let z = [2.5_f64, 3.5, 4.5, 5.5, 6.5, 7.5, 0.5, 1.5];
+    let mut c_b = [0u32; 8];
+    let mut c_o = [0u32; 8];
+    cell_hash_3d_batch_base(&x, &y, &z, 0.0, 0.0, 0.0, 1.0, 16, 16, 16, &mut c_b);
+    cell_hash_3d_batch_opt(&x, &y, &z, 0.0, 0.0, 0.0, 1.0, 16, 16, 16, &mut c_o);
+    assert_eq!(c_b[0], c_o[0]);
+    assert_eq!(c_b[7], c_o[7]);
+    let mut m_b = [0u32; 8];
+    let mut m_o = [0u32; 8];
+    verlet_dist2_mask_batch_base(&x, &y, &z, &y, &z, &x, 10.0, &mut m_b);
+    verlet_dist2_mask_batch_opt(&x, &y, &z, &y, &z, &x, 10.0, &mut m_o);
+    assert_eq!(m_b[0], m_o[0]);
+}
