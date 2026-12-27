@@ -82,11 +82,11 @@ Lead with what the user of the software gets. Fill in the project's template if 
 
 ## 3. Untificate the text
 
-Read `get_writing_rules` (mode `flavored`), then score the title and body with `lint_pr_text`. Rewrite what the findings name and score again until `next_step` says stop. Leave the disclosures, the project's template text, code and quoted material as they are. If the untificate tools are unavailable, use the `untificate` skill. If that is missing too, tell the user this step was skipped.
+Read `get_writing_rules` (mode `strict`). Score the title and body with `lint_prose` in mode `strict` (passing `previous_per100w` on each pass), and check the title with `lint_pr_text` for the 20-word cap, marketing adjectives, and contractions (since `lint_pr_text` scores body prose in `flavored` mode, use `lint_prose` with `mode: "strict"` for the strict verdict). Rewrite what the findings name and score again until `next_step` says stop and the `lint_pr_text` title checks are clean. Leave the disclosures, the project's template text, code and quoted material as they are. If the untificate tools are unavailable, use the `untificate` skill in `strict` mode. If that is missing too, tell the user this step was skipped.
 
 Then compare the text with the step 2 checks, because a rewrite can drop a condition that made a claim true.
 
-**Done when** the linter says stop and the claims still match the ledger.
+**Done when** `lint_prose` (mode `strict`) says stop, the `lint_pr_text` title checks are clean, and the claims still match the ledger.
 
 ## 4. Stage it on the fork
 
