@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "athenak_opt",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "@rattle//library/std",
+        "//dsp_core",
+        "//linalg_hpc/athenak:athenak_kernels",
+    ],
+)
+
+rattle_test(
+    name = "athenak_opt_test",
+    size = "small",
+    crate = ":athenak_opt",
+    o3 = True,
+    proved = True,
+)

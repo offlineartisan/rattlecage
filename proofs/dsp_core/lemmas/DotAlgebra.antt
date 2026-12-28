@@ -4,13 +4,16 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
 from Rattle.dsp_core.specs.Dot use
-    dot16_lane_q, dot16_merged_lane_q, dot16_q, dot4_rem_lane_q, dot8_hsum_q, dot8_q, dot_4way_q,
-    dot_lane4_q, dot_lane8_q, dot_seq64, dot_seq_q, dot_tail_q, fir_mac64
+    dot16_lane_q, dot16_merged_lane_q, dot16_q, dot32_lane_q, dot32_merged_lane_q, dot32_q,
+    dot4_rem32_lane_q, dot4_rem_lane_q, dot8_hsum_q, dot8_q, dot_4way_q, dot_lane4_q, dot_lane8_q,
+    dot_seq64, dot_seq_q, dot_tail_q, fir_mac64, sadd_elem_q, wrms_sq_lane4_q, wrms_sq_opt_q,
+    wrms_sq_q
 from Rattle.dsp_core.specs.Lanes use lane_f64
+pub from Rattle.dsp_core.specs.Lemmas.SqrtMono use wl2_norm_mono_le
 from RattleIeee.Float use Float
 from std.List use List
-from RattleFloats.Solve.Rat use alike, atom, ring
-from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, square, ◌&◌
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌≤◌ as ◌≤ℚ◌
 from std.Path use ap, sym, ◌∙◌, ◌≡◌
 
 pub dot_4way_assoc_q :
@@ -211,3 +214,129 @@ dot8_eq_seq_q x y n =
     ap (λ acc. dot_tail_q x y acc ((n / 8) * 8) (n % 8)) (dot8_blocks_eq_seq_q x y (n / 8))
     ∙ dot_tail_eq_seq_q x y ((n / 8) * 8) (n % 8)
     ∙ ap (dot_seq_q x y) split
+
+-- ============================================================================
+-- 32-wide (8x f64x4) unrolled dot equivalence over ℚ
+-- Promoted from MFEM (`BSD-3-Clause`).
+-- ============================================================================
+
+pub dot32_merged_eq_lane4_q :
+    (x y : ℕ → ℚ) (l b : ℕ)
+    → dot32_merged_lane_q x y b l ≡ dot_lane4_q x y l (b * 8)
+dot32_merged_eq_lane4_q x y l zero = ring (reify atom) unfold alike in tt
+dot32_merged_eq_lane4_q x y l (suc b) =
+    let ih = dot32_merged_eq_lane4_q x y l b in
+    let h0 : b * 32 + 0 * 4 + l ≡ b * 8 * 4 + l = omega in
+    let h1 : b * 32 + 1 * 4 + l ≡ suc (b * 8) * 4 + l = omega in
+    let h2 : b * 32 + 2 * 4 + l ≡ suc (suc (b * 8)) * 4 + l = omega in
+    let h3 : b * 32 + 3 * 4 + l ≡ suc (suc (suc (b * 8))) * 4 + l = omega in
+    let h4 : b * 32 + 4 * 4 + l ≡ suc (suc (suc (suc (b * 8)))) * 4 + l = omega in
+    let h5 : b * 32 + 5 * 4 + l ≡ suc (suc (suc (suc (suc (b * 8))))) * 4 + l = omega in
+    let h6 : b * 32 + 6 * 4 + l ≡ suc (suc (suc (suc (suc (suc (b * 8)))))) * 4 + l = omega in
+    let h7 : b * 32 + 7 * 4 + l ≡ suc (suc (suc (suc (suc (suc (suc (b * 8))))))) * 4 + l = omega in
+    let h8 : suc b * 8 ≡ suc (suc (suc (suc (suc (suc (suc (suc (b * 8)))))))) = omega in
+    let step =
+        dot8_assoc_q
+          (dot32_lane_q x y 0 l b) (dot32_lane_q x y 1 l b)
+          (dot32_lane_q x y 2 l b) (dot32_lane_q x y 3 l b)
+          (dot32_lane_q x y 4 l b) (dot32_lane_q x y 5 l b)
+          (dot32_lane_q x y 6 l b) (dot32_lane_q x y 7 l b)
+          (x (b * 32 + 0 * 4 + l) *ℚ y (b * 32 + 0 * 4 + l))
+          (x (b * 32 + 1 * 4 + l) *ℚ y (b * 32 + 1 * 4 + l))
+          (x (b * 32 + 2 * 4 + l) *ℚ y (b * 32 + 2 * 4 + l))
+          (x (b * 32 + 3 * 4 + l) *ℚ y (b * 32 + 3 * 4 + l))
+          (x (b * 32 + 4 * 4 + l) *ℚ y (b * 32 + 4 * 4 + l))
+          (x (b * 32 + 5 * 4 + l) *ℚ y (b * 32 + 5 * 4 + l))
+          (x (b * 32 + 6 * 4 + l) *ℚ y (b * 32 + 6 * 4 + l))
+          (x (b * 32 + 7 * 4 + l) *ℚ y (b * 32 + 7 * 4 + l)) in
+    step
+    ∙ ap (λ acc. (((((((acc
+                         +ℚ x (b * 32 + 0 * 4 + l) *ℚ y (b * 32 + 0 * 4 + l))
+                        +ℚ x (b * 32 + 1 * 4 + l) *ℚ y (b * 32 + 1 * 4 + l))
+                       +ℚ x (b * 32 + 2 * 4 + l) *ℚ y (b * 32 + 2 * 4 + l))
+                      +ℚ x (b * 32 + 3 * 4 + l) *ℚ y (b * 32 + 3 * 4 + l))
+                     +ℚ x (b * 32 + 4 * 4 + l) *ℚ y (b * 32 + 4 * 4 + l))
+                    +ℚ x (b * 32 + 5 * 4 + l) *ℚ y (b * 32 + 5 * 4 + l))
+                   +ℚ x (b * 32 + 6 * 4 + l) *ℚ y (b * 32 + 6 * 4 + l))
+                  +ℚ x (b * 32 + 7 * 4 + l) *ℚ y (b * 32 + 7 * 4 + l)) ih
+    ∙ (λ j. (((((((dot_lane4_q x y l (b * 8)
+                    +ℚ x (h0 j) *ℚ y (h0 j))
+                   +ℚ x (h1 j) *ℚ y (h1 j))
+                  +ℚ x (h2 j) *ℚ y (h2 j))
+                 +ℚ x (h3 j) *ℚ y (h3 j))
+                +ℚ x (h4 j) *ℚ y (h4 j))
+               +ℚ x (h5 j) *ℚ y (h5 j))
+              +ℚ x (h6 j) *ℚ y (h6 j))
+             +ℚ x (h7 j) *ℚ y (h7 j))
+    ∙ sym (ap (dot_lane4_q x y l) h8)
+
+pub dot4_rem32_eq_lane4_q :
+    (x y : ℕ → ℚ) (b l r : ℕ)
+    → dot4_rem32_lane_q x y b l r ≡ dot_lane4_q x y l (b * 8 + r)
+dot4_rem32_eq_lane4_q x y b l zero =
+    let h : b * 8 ≡ b * 8 + 0 = omega in
+    dot32_merged_eq_lane4_q x y l b ∙ ap (dot_lane4_q x y l) h
+dot4_rem32_eq_lane4_q x y b l (suc r) =
+    let ih = dot4_rem32_eq_lane4_q x y b l r in
+    let idx : b * 32 + r * 4 + l ≡ (b * 8 + r) * 4 + l = omega in
+    let h : suc (b * 8 + r) ≡ b * 8 + suc r = omega in
+    ap (λ acc. acc +ℚ x (b * 32 + r * 4 + l) *ℚ y (b * 32 + r * 4 + l)) ih
+    ∙ (λ j. dot_lane4_q x y l (b * 8 + r) +ℚ x (idx j) *ℚ y (idx j))
+    ∙ ap (dot_lane4_q x y l) h
+
+pub dot32_eq_seq_q : (x y : ℕ → ℚ) (n : ℕ) → dot32_q x y n ≡ dot_seq_q x y n
+dot32_eq_seq_q x y n =
+    let b = n / 32 in
+    let r = (n % 32) / 4 in
+    let t = (n % 32) % 4 in
+    let k = b * 8 + r in
+    let h0 = dot4_rem32_eq_lane4_q x y b 0 r in
+    let h1 = dot4_rem32_eq_lane4_q x y b 1 r in
+    let h2 = dot4_rem32_eq_lane4_q x y b 2 r in
+    let h3 = dot4_rem32_eq_lane4_q x y b 3 r in
+    let merge : ((dot4_rem32_lane_q x y b 0 r +ℚ dot4_rem32_lane_q x y b 1 r)
+                 +ℚ (dot4_rem32_lane_q x y b 2 r +ℚ dot4_rem32_lane_q x y b 3 r))
+                ≡ dot_seq_q x y (k * 4) =
+        (λ j. (h0 j +ℚ h1 j) +ℚ (h2 j +ℚ h3 j))
+        ∙ dot_4way_eq_seq_q x y k in
+    let hs : k * 4 ≡ b * 32 + r * 4 = omega in
+    let hn : (b * 32 + r * 4) + t ≡ n = omega in
+    ap (λ acc. dot_tail_q x y acc (b * 32 + r * 4) t) (merge ∙ ap (dot_seq_q x y) hs)
+    ∙ dot_tail_eq_seq_q x y (b * 32 + r * 4) t
+    ∙ ap (dot_seq_q x y) hn
+
+-- ============================================================================
+-- Fused sadd+dot & weighted sum-of-squares reduction theorems over ℚ
+-- Promoted from deal.II (`Apache-2.0 WITH LLVM-exception`) and SUNDIALS (`BSD-3-Clause`).
+-- ============================================================================
+
+pub sadd_dot16_eq_seq_q :
+    (dst : ℕ → ℚ) (a b : ℚ) (src : ℕ → ℚ) (n : ℕ)
+    → dot16_q (sadd_elem_q dst a b src) src n ≡ dot_seq_q (sadd_elem_q dst a b src) src n
+sadd_dot16_eq_seq_q dst a b src n = dot16_eq_seq_q (sadd_elem_q dst a b src) src n
+
+pub wrms_sq_nonneg_q : (x w : ℕ → ℚ) (n : ℕ) → 𝟘 ≤ℚ wrms_sq_q x w n
+wrms_sq_nonneg_q _ _ zero = lin tt (reify atom) unfold follows in tt
+wrms_sq_nonneg_q x w (suc n) =
+    let ih = wrms_sq_nonneg_q x w n in
+    let hsq = square (x n *ℚ w n) in
+    lin (ih & hsq) (reify atom) unfold follows in tt
+
+pub wrms_sq_scale_q :
+    (x w : ℕ → ℚ) (alpha : ℚ) (n : ℕ)
+    → wrms_sq_q (λ k. alpha *ℚ x k) w n ≡ (alpha *ℚ alpha) *ℚ wrms_sq_q x w n
+wrms_sq_scale_q _ _ _ zero = ring (reify atom) unfold alike in tt
+wrms_sq_scale_q x w alpha (suc n) =
+    let ih = wrms_sq_scale_q x w alpha n in
+    ap (λ acc. acc +ℚ ((alpha *ℚ x n) *ℚ w n) *ℚ ((alpha *ℚ x n) *ℚ w n)) ih
+    ∙ ring (reify atom) unfold alike in tt
+
+pub wrms_4way_eq_seq_q :
+    (x w : ℕ → ℚ) (b : ℕ)
+    → (wrms_sq_lane4_q x w 0 b +ℚ wrms_sq_lane4_q x w 1 b)
+      +ℚ (wrms_sq_lane4_q x w 2 b +ℚ wrms_sq_lane4_q x w 3 b)
+      ≡ wrms_sq_q x w (b * 4)
+wrms_4way_eq_seq_q x w b = dot_4way_eq_seq_q (λ k. x k *ℚ w k) (λ k. x k *ℚ w k) b
+
+pub wrms_opt_eq_seq_q : (x w : ℕ → ℚ) (n : ℕ) → wrms_sq_opt_q x w n ≡ wrms_sq_q x w n
+wrms_opt_eq_seq_q x w n = dot16_eq_seq_q (λ k. x k *ℚ w k) (λ k. x k *ℚ w k) n

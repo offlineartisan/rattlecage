@@ -4,20 +4,27 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.ekat_kernels.crate.given use
-    murphy_koop_svp_f64_base-given, murphy_koop_svp_f64_opt-given,
-    murphy_koop_svp_slow_at_f64-given, pack_scale_add_f64_batch_base-given,
-    pack_scale_add_f64_batch_opt-given, thomas_bwd_row_base-given, thomas_bwd_row_opt-given,
-    thomas_fwd_row_base-given, thomas_fwd_row_opt-given, thomas_norm_row_base-given,
-    thomas_norm_row_opt-given, tridiag_f64_batch_base-given, tridiag_f64_batch_opt-given
+    mk_logp_tile64-given, mk_poly_arg_tile64-given, murphy_koop_svp_f64_base-given,
+    murphy_koop_svp_f64_opt-given, pack_scale_add_f64_batch_base-given,
+    pack_scale_add_f64_batch_opt-given, thomas_bwd_row_base-given, thomas_fwd_row_base-given,
+    thomas_norm_row0_opt-given, thomas_norm_row_base-given, thomas_unit_bwd_row_opt-given,
+    thomas_unit_fwd_row_opt-given, thomas_unit_last_row_opt-given, thomas_unit_row0_opt-given,
+    tridiag_f64_batch_base-given, tridiag_f64_batch_opt-given
 from Rattle.ekat_kernels.specs use
-    clane_f64, lane_f64, murphy_koop_svp64_spec, scale_add_spec, thomas_bwd_x, thomas_bwd_x_step,
-    thomas_fwd_d, thomas_fwd_d_step, thomas_fwd_x, thomas_fwd_x_step, thomas_norm_step
+    clane_f64, lane_f64, mk_arg_spec, mk_logp_step, mk_term1_spec, mk_term2_spec,
+    murphy_koop_svp64_spec, scale_add_fma_spec, scale_add_spec, thomas_bwd_x, thomas_bwd_x_step,
+    thomas_fwd_d, thomas_fwd_d_step, thomas_fwd_x, thomas_fwd_x_step, thomas_norm_step,
+    thomas_unit_bwd_step, thomas_unit_bwd_x, thomas_unit_c, thomas_unit_c0, thomas_unit_c_step,
+    thomas_unit_fwd_x, thomas_unit_last_x_step, thomas_unit_x0, thomas_unit_x_step
 from RattleIeee.Float use Float
 from native.List use length
 from std.List use List
 from std.Path use ◌≡◌
 
--- Shared row-sweep invariants (identical across scalar base, SIMD main, and scalar tail)
+-- ============================================================================
+-- 1. Base Thomas row & outer-sweep invariants
+-- ============================================================================
+
 abbrev fwd_col_inv :
     List Float → List Float → List Float → List Float → List Float → List Float
     → ℕ → ℕ → ℕ → ℕ → Type 0
@@ -59,7 +66,6 @@ bwd_col_inv d du x0 x_cur bim1os bios nrhs bj =
     × ((k : ℕ) → k < bim1os → lane_f64 x_cur k ≡ lane_f64 x0 k)
     × ((k : ℕ) → bim1os + bj ≤ k → lane_f64 x_cur k ≡ lane_f64 x0 k)
 
--- Shared outer-sweep invariants (identical across `tridiag_f64_batch_base` and `_opt`)
 abbrev fwd_outer_inv :
     List Float → List Float → List Float → List Float → List Float → List Float
     → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
@@ -99,33 +105,11 @@ thomas_fwd_row_base = record {
   fwd_col_base-measure = λ now. now.args.nrhs - now.j;
 }
 
-abbrev pub thomas_fwd_row_opt {𝓁} : thomas_fwd_row_opt-given {𝓁, _}
-thomas_fwd_row_opt = record {
-  fwd_col_simd = λ now.
-      fwd_col_inv now.args.dl.now now.args.d.old now.args.du.now now.args.x.old
-          now.d.old now.x.old now.args.im1os now.args.ios now.args.nrhs now.j;
-  fwd_col_simd-measure = λ now. now.args.nrhs - now.j;
-  fwd_col_tail = λ now.
-      fwd_col_inv now.args.dl.now now.args.d.old now.args.du.now now.args.x.old
-          now.d.old now.x.old now.args.im1os now.args.ios now.args.nrhs now.j;
-  fwd_col_tail-measure = λ now. now.args.nrhs - now.j;
-}
-
 abbrev pub thomas_norm_row_base {𝓁} : thomas_norm_row_base-given {𝓁, _}
 thomas_norm_row_base = record {
   norm_base = λ now.
       norm_col_inv now.args.d.now now.args.x.old now.x.old now.args.last_os now.args.nrhs now.j;
   norm_base-measure = λ now. now.args.nrhs - now.j;
-}
-
-abbrev pub thomas_norm_row_opt {𝓁} : thomas_norm_row_opt-given {𝓁, _}
-thomas_norm_row_opt = record {
-  norm_simd = λ now.
-      norm_col_inv now.args.d.now now.args.x.old now.x.old now.args.last_os now.args.nrhs now.j;
-  norm_simd-measure = λ now. now.args.nrhs - now.j;
-  norm_tail = λ now.
-      norm_col_inv now.args.d.now now.args.x.old now.x.old now.args.last_os now.args.nrhs now.j;
-  norm_tail-measure = λ now. now.args.nrhs - now.j;
 }
 
 abbrev pub thomas_bwd_row_base {𝓁} : thomas_bwd_row_base-given {𝓁, _}
@@ -134,18 +118,6 @@ thomas_bwd_row_base = record {
       bwd_col_inv now.args.d.now now.args.du.now now.args.x.old now.x.old
           now.args.bim1os now.args.bios now.args.nrhs now.bj;
   bwd_col_base-measure = λ now. now.args.nrhs - now.bj;
-}
-
-abbrev pub thomas_bwd_row_opt {𝓁} : thomas_bwd_row_opt-given {𝓁, _}
-thomas_bwd_row_opt = record {
-  bwd_col_simd = λ now.
-      bwd_col_inv now.args.d.now now.args.du.now now.args.x.old now.x.old
-          now.args.bim1os now.args.bios now.args.nrhs now.bj;
-  bwd_col_simd-measure = λ now. now.args.nrhs - now.bj;
-  bwd_col_tail = λ now.
-      bwd_col_inv now.args.d.now now.args.du.now now.args.x.old now.x.old
-          now.args.bim1os now.args.bios now.args.nrhs now.bj;
-  bwd_col_tail-measure = λ now. now.args.nrhs - now.bj;
 }
 
 abbrev pub tridiag_f64_batch_base {𝓁} : tridiag_f64_batch_base-given {𝓁, _}
@@ -160,17 +132,172 @@ tridiag_f64_batch_base = record {
   bwd_row_base-measure = λ now. now.bi;
 }
 
+-- ============================================================================
+-- 1b. Unit-diagonal FMA Thomas (`opt`) row & outer-sweep invariants
+-- ============================================================================
+
+abbrev norm0_col_inv : List Float → List Float → List Float → ℕ → ℕ → Type 0
+norm0_col_inv d x0 x_cur nrhs j =
+    (j ≤ nrhs)
+    × (length x_cur ≡ length d)
+    × ((c : ℕ) → c < j →
+        clane_f64 x_cur c ≡ thomas_norm_step (lane_f64 x0 c) (lane_f64 d c))
+    × ((k : ℕ) → j ≤ k → lane_f64 x_cur k ≡ lane_f64 x0 k)
+
+abbrev unit_r0_inv : List Float → List Float → List Float → List Float → List Float → ℕ → ℕ → Type 0
+unit_r0_inv d0 du x0 d_cur x_cur nrhs j =
+    (j ≤ nrhs)
+    × (length d_cur ≡ length d0)
+    × (length x_cur ≡ length d0)
+    × ((c : ℕ) → c < j → clane_f64 d_cur c ≡ thomas_unit_c0 (lane_f64 du c) (lane_f64 d0 c))
+    × ((k : ℕ) → j ≤ k → lane_f64 d_cur k ≡ lane_f64 d0 k)
+    × ((c : ℕ) → c < j → clane_f64 x_cur c ≡ thomas_unit_x0 (lane_f64 x0 c) (lane_f64 d0 c))
+    × ((k : ℕ) → j ≤ k → lane_f64 x_cur k ≡ lane_f64 x0 k)
+
+abbrev unit_fwd_col_inv :
+    List Float → List Float → List Float → List Float → List Float → List Float
+    → ℕ → ℕ → ℕ → ℕ → Type 0
+unit_fwd_col_inv dl d0 du x0 d_cur x_cur im1os ios nrhs j =
+    (j ≤ nrhs)
+    × (length d_cur ≡ length dl)
+    × (length x_cur ≡ length dl)
+    × ((c : ℕ) → c < j →
+        clane_f64 d_cur (ios + c) ≡ thomas_unit_c_step
+            (lane_f64 dl (ios + c)) (lane_f64 d0 (im1os + c))
+            (lane_f64 d0 (ios + c)) (lane_f64 du (ios + c)))
+    × ((k : ℕ) → k < ios → lane_f64 d_cur k ≡ lane_f64 d0 k)
+    × ((k : ℕ) → ios + j ≤ k → lane_f64 d_cur k ≡ lane_f64 d0 k)
+    × ((c : ℕ) → c < j →
+        clane_f64 x_cur (ios + c) ≡ thomas_unit_x_step
+            (lane_f64 dl (ios + c)) (lane_f64 d0 (im1os + c))
+            (lane_f64 d0 (ios + c)) (lane_f64 x0 (im1os + c))
+            (lane_f64 x0 (ios + c)))
+    × ((k : ℕ) → k < ios → lane_f64 x_cur k ≡ lane_f64 x0 k)
+    × ((k : ℕ) → ios + j ≤ k → lane_f64 x_cur k ≡ lane_f64 x0 k)
+
+abbrev unit_last_col_inv :
+    List Float → List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Type 0
+unit_last_col_inv dl d x0 x_cur im1os ios nrhs j =
+    (j ≤ nrhs)
+    × (length x_cur ≡ length dl)
+    × ((c : ℕ) → c < j →
+        clane_f64 x_cur (ios + c) ≡ thomas_unit_last_x_step
+            (lane_f64 dl (ios + c)) (lane_f64 d (im1os + c))
+            (lane_f64 d (ios + c)) (lane_f64 x0 (im1os + c))
+            (lane_f64 x0 (ios + c)))
+    × ((k : ℕ) → k < ios → lane_f64 x_cur k ≡ lane_f64 x0 k)
+    × ((k : ℕ) → ios + j ≤ k → lane_f64 x_cur k ≡ lane_f64 x0 k)
+
+abbrev unit_bwd_col_inv :
+    List Float → List Float → List Float → ℕ → ℕ → ℕ → ℕ → Type 0
+unit_bwd_col_inv d x0 x_cur bim1os bios nrhs bj =
+    (bj ≤ nrhs)
+    × (length x_cur ≡ length d)
+    × ((c : ℕ) → c < bj →
+        clane_f64 x_cur (bim1os + c) ≡ thomas_unit_bwd_step
+            (lane_f64 d (bim1os + c)) (lane_f64 x0 (bios + c))
+            (lane_f64 x0 (bim1os + c)))
+    × ((k : ℕ) → k < bim1os → lane_f64 x_cur k ≡ lane_f64 x0 k)
+    × ((k : ℕ) → bim1os + bj ≤ k → lane_f64 x_cur k ≡ lane_f64 x0 k)
+
+abbrev unit_fwd_outer_inv :
+    List Float → List Float → List Float → List Float → List Float → List Float
+    → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+unit_fwd_outer_inv dl d0 du x0 d_cur x_cur nrow nrhs i im1os ios =
+    (1 ≤ i)
+    × (i < nrow)
+    × (im1os ≡ (i - 1) * nrhs)
+    × (ios ≡ i * nrhs)
+    × (length d_cur ≡ length dl)
+    × (length x_cur ≡ length dl)
+    × ((r : ℕ) → (j : ℕ) → r < i → j < nrhs →
+        clane_f64 d_cur (r * nrhs + j) ≡ thomas_unit_c dl d0 du nrhs r j)
+    × ((r : ℕ) → (j : ℕ) → i ≤ r → r < nrow → j < nrhs →
+        lane_f64 d_cur (r * nrhs + j) ≡ lane_f64 d0 (r * nrhs + j))
+    × ((r : ℕ) → (j : ℕ) → r < i → j < nrhs →
+        clane_f64 x_cur (r * nrhs + j) ≡ thomas_unit_fwd_x dl d0 du x0 nrhs r j)
+    × ((r : ℕ) → (j : ℕ) → i ≤ r → r < nrow → j < nrhs →
+        lane_f64 x_cur (r * nrhs + j) ≡ lane_f64 x0 (r * nrhs + j))
+
+abbrev unit_bwd_outer_inv :
+    List Float → List Float → List Float → List Float → List Float
+    → ℕ → ℕ → ℕ → ℕ → Type 0
+unit_bwd_outer_inv dl d0 du x0 x_cur nrow nrhs bi bios =
+    (bi < nrow)
+    × (bios ≡ bi * nrhs)
+    × (length x_cur ≡ length dl)
+    × ((r : ℕ) → (j : ℕ) → r < bi → j < nrhs →
+        clane_f64 x_cur (r * nrhs + j) ≡ thomas_unit_fwd_x dl d0 du x0 nrhs r j)
+    × ((r : ℕ) → (j : ℕ) → bi ≤ r → r < nrow → j < nrhs →
+        clane_f64 x_cur (r * nrhs + j) ≡ thomas_unit_bwd_x dl d0 du x0 nrow nrhs r j)
+
+abbrev pub thomas_norm_row0_opt {𝓁} : thomas_norm_row0_opt-given {𝓁, _}
+thomas_norm_row0_opt = record {
+  n0_simd8 = λ now. norm0_col_inv now.args.d.now now.args.x.old now.x.old now.args.nrhs now.j;
+  n0_simd8-measure = λ now. now.args.nrhs - now.j;
+  n0_tail = λ now. norm0_col_inv now.args.d.now now.args.x.old now.x.old now.args.nrhs now.j;
+  n0_tail-measure = λ now. now.args.nrhs - now.j;
+}
+
+abbrev pub thomas_unit_row0_opt {𝓁} : thomas_unit_row0_opt-given {𝓁, _}
+thomas_unit_row0_opt = record {
+  r0_simd8 = λ now. unit_r0_inv now.args.d.old now.args.du.now now.args.x.old now.d.old now.x.old now.args.nrhs now.j;
+  r0_simd8-measure = λ now. now.args.nrhs - now.j;
+  r0_tail = λ now. unit_r0_inv now.args.d.old now.args.du.now now.args.x.old now.d.old now.x.old now.args.nrhs now.j;
+  r0_tail-measure = λ now. now.args.nrhs - now.j;
+}
+
+abbrev pub thomas_unit_fwd_row_opt {𝓁} : thomas_unit_fwd_row_opt-given {𝓁, _}
+thomas_unit_fwd_row_opt = record {
+  ufwd_simd8 = λ now.
+      unit_fwd_col_inv now.args.dl.now now.args.d.old now.args.du.now now.args.x.old
+          now.d.old now.x.old now.args.im1os now.args.ios now.args.nrhs now.j;
+  ufwd_simd8-measure = λ now. now.args.nrhs - now.j;
+  ufwd_tail = λ now.
+      unit_fwd_col_inv now.args.dl.now now.args.d.old now.args.du.now now.args.x.old
+          now.d.old now.x.old now.args.im1os now.args.ios now.args.nrhs now.j;
+  ufwd_tail-measure = λ now. now.args.nrhs - now.j;
+}
+
+abbrev pub thomas_unit_last_row_opt {𝓁} : thomas_unit_last_row_opt-given {𝓁, _}
+thomas_unit_last_row_opt = record {
+  ulast_simd8 = λ now.
+      unit_last_col_inv now.args.dl.now now.args.d.now now.args.x.old
+          now.x.old now.args.im1os now.args.ios now.args.nrhs now.j;
+  ulast_simd8-measure = λ now. now.args.nrhs - now.j;
+  ulast_tail = λ now.
+      unit_last_col_inv now.args.dl.now now.args.d.now now.args.x.old
+          now.x.old now.args.im1os now.args.ios now.args.nrhs now.j;
+  ulast_tail-measure = λ now. now.args.nrhs - now.j;
+}
+
+abbrev pub thomas_unit_bwd_row_opt {𝓁} : thomas_unit_bwd_row_opt-given {𝓁, _}
+thomas_unit_bwd_row_opt = record {
+  ubwd_simd8 = λ now.
+      unit_bwd_col_inv now.args.d.now now.args.x.old now.x.old
+          now.args.bim1os now.args.bios now.args.nrhs now.bj;
+  ubwd_simd8-measure = λ now. now.args.nrhs - now.bj;
+  ubwd_tail = λ now.
+      unit_bwd_col_inv now.args.d.now now.args.x.old now.x.old
+          now.args.bim1os now.args.bios now.args.nrhs now.bj;
+  ubwd_tail-measure = λ now. now.args.nrhs - now.bj;
+}
+
 abbrev pub tridiag_f64_batch_opt {𝓁} : tridiag_f64_batch_opt-given {𝓁, _}
 tridiag_f64_batch_opt = record {
   fwd_row_opt = λ now.
-      fwd_outer_inv now.args.dl.now now.args.d.old now.args.du.now now.args.x.old
+      unit_fwd_outer_inv now.args.dl.now now.args.d.old now.args.du.now now.args.x.old
           now.d.old now.x.old now.args.nrow now.args.nrhs now.i now.im1os now.ios;
   fwd_row_opt-measure = λ now. now.args.nrow - now.i;
   bwd_row_opt = λ now.
-      bwd_outer_inv now.args.dl.now now.args.d.old now.args.du.now now.args.x.old
+      unit_bwd_outer_inv now.args.dl.now now.args.d.old now.args.du.now now.args.x.old
           now.x.old now.args.nrow now.args.nrhs now.bi now.bios;
   bwd_row_opt-measure = λ now. now.bi;
 }
+
+-- ============================================================================
+-- 2. Pack scale-add invariants
+-- ============================================================================
 
 abbrev pub pack_scale_add_f64_batch_base {𝓁} : pack_scale_add_f64_batch_base-given {𝓁, _}
 pack_scale_add_f64_batch_base = record {
@@ -183,34 +310,60 @@ pack_scale_add_f64_batch_base = record {
   psa_base-measure = λ now. now.n - now.i;
 }
 
+abbrev psa_fma_inv : Float → List Float → Float → List Float → List Float → ℕ → ℕ → Type 0
+psa_fma_inv alpha x beta y out n i =
+    (i ≤ n)
+    × (length out ≡ n)
+    × ((k : ℕ) → k < i →
+        clane_f64 out k ≡ scale_add_fma_spec alpha (lane_f64 x k) beta (lane_f64 y k))
+
 abbrev pub pack_scale_add_f64_batch_opt {𝓁} : pack_scale_add_f64_batch_opt-given {𝓁, _}
 pack_scale_add_f64_batch_opt = record {
-  psa_opt_main = λ now.
-      (now.i ≤ now.n)
-      × (length now.out.old ≡ now.n)
-      × ((k : ℕ) → k < now.i →
-          clane_f64 now.out.old k ≡ scale_add_spec
-              now.args.alpha (lane_f64 now.x.now k) now.args.beta (lane_f64 now.y.now k));
-  psa_opt_main-measure = λ now. now.n - now.i;
+  psa_opt_vec16 = λ now.
+      psa_fma_inv now.args.alpha now.x.now now.args.beta now.y.now now.out.old now.n now.i;
+  psa_opt_vec16-measure = λ now. now.n - now.i;
+  psa_opt_vec4 = λ now.
+      psa_fma_inv now.args.alpha now.x.now now.args.beta now.y.now now.out.old now.n now.i;
+  psa_opt_vec4-measure = λ now. now.n - now.i;
   psa_opt_tail = λ now.
-      (now.i ≤ now.n)
-      × (length now.out.old ≡ now.n)
-      × ((k : ℕ) → k < now.i →
-          clane_f64 now.out.old k ≡ scale_add_spec
-              now.args.alpha (lane_f64 now.x.now k) now.args.beta (lane_f64 now.y.now k));
+      psa_fma_inv now.args.alpha now.x.now now.args.beta now.y.now now.out.old now.n now.i;
   psa_opt_tail-measure = λ now. now.n - now.i;
 }
 
-abbrev pub murphy_koop_svp_slow_at_f64 {𝓁} : murphy_koop_svp_slow_at_f64-given {𝓁, _}
-murphy_koop_svp_slow_at_f64 = record {
-  mk_slow = λ now.
-      (now.j ≤ now.args.count)
-      × (length now.out.old ≡ length now.args.t.now)
-      × ((l : ℕ) → l < now.j →
-          clane_f64 now.out.old (now.args.start + l)
-          ≡ murphy_koop_svp64_spec (lane_f64 now.args.t.now (now.args.start + l)))
-      × ((k : ℕ) → k < now.args.start → lane_f64 now.out.old k ≡ lane_f64 now.args.out.old k);
-  mk_slow-measure = λ now. now.args.count - now.j;
+-- ============================================================================
+-- 3. Murphy-Koop SVP invariants
+-- ============================================================================
+
+abbrev pub mk_poly_arg_tile64 {𝓁} : mk_poly_arg_tile64-given {𝓁, _}
+mk_poly_arg_tile64 = record {
+  mk_poly = λ now.
+      (now.blk ≤ 8)
+      × (length now.ln_buf.old ≡ 64)
+      × (length now.t2_buf.old ≡ 64)
+      × (length now.arg_buf.old ≡ 64)
+      × ((m : ℕ) → m < now.blk * 8 →
+          clane_f64 now.ln_buf.old m ≡ mk_term1_spec
+              (lane_f64 now.args.t.now m) (lane_f64 now.args.ln_buf.old m))
+      × ((m : ℕ) → now.blk * 8 ≤ m → lane_f64 now.ln_buf.old m ≡ lane_f64 now.args.ln_buf.old m)
+      × ((m : ℕ) → m < now.blk * 8 →
+          clane_f64 now.t2_buf.old m ≡ mk_term2_spec
+              (lane_f64 now.args.t.now m) (lane_f64 now.args.ln_buf.old m))
+      × ((m : ℕ) → m < now.blk * 8 →
+          clane_f64 now.arg_buf.old m ≡ mk_arg_spec (lane_f64 now.args.t.now m));
+  mk_poly-measure = λ now. 8 - now.blk;
+}
+
+abbrev pub mk_logp_tile64 {𝓁} : mk_logp_tile64-given {𝓁, _}
+mk_logp_tile64 = record {
+  mk_logp = λ now.
+      (now.blk ≤ 8)
+      × (length now.logp_buf.old ≡ 64)
+      × ((m : ℕ) → m < now.blk * 8 →
+          clane_f64 now.logp_buf.old m ≡ mk_logp_step
+              (lane_f64 now.args.th_buf.now m)
+              (lane_f64 now.args.t2_buf.now m)
+              (lane_f64 now.args.t1_buf.now m));
+  mk_logp-measure = λ now. 8 - now.blk;
 }
 
 abbrev pub murphy_koop_svp_f64_base {𝓁} : murphy_koop_svp_f64_base-given {𝓁, _}

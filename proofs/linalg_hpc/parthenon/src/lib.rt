@@ -80,7 +80,6 @@ pub fn plm_van_leer_batch_base(q: &[f64], ql: &mut [f64], qr: &mut [f64])
     }
 }
 
-#[inline(never)]
 pub fn plm_van_leer_batch_opt(q: &[f64], ql: &mut [f64], qr: &mut [f64])
     requires { (length ql.old ≡ length q.now) × (length qr.old ≡ length q.now) }
     ensures len_ql { length ql.new ≡ length q.now }
@@ -194,7 +193,6 @@ pub fn restrict_avg_3d_batch_base(
     }
 }
 
-#[inline(never)]
 pub fn restrict_avg_3d_batch_opt(
     f000: &[f64], f010: &[f64], f001: &[f64], f011: &[f64],
     f100: &[f64], f110: &[f64], f101: &[f64], f111: &[f64],
@@ -354,7 +352,6 @@ pub fn hll_flux_mass_batch_base(
     }
 }
 
-#[inline(never)]
 pub fn hll_flux_mass_batch_opt(
     rho_l: &[f64], u_l: &[f64], p_l: &[f64],
     rho_r: &[f64], u_r: &[f64], p_r: &[f64],
@@ -381,6 +378,21 @@ pub fn hll_flux_mass_batch_opt(
 {
     let n = rho_l.len();
     let mut i: usize = 0;
+    'hll_opt_vec8: while i + 8 <= n {
+        let v0 = hll_flux_mass_f64x4(
+            load_f64x4(rho_l, i), load_f64x4(u_l, i), load_f64x4(p_l, i),
+            load_f64x4(rho_r, i), load_f64x4(u_r, i), load_f64x4(p_r, i),
+            gamma,
+        );
+        let v1 = hll_flux_mass_f64x4(
+            load_f64x4(rho_l, i + 4), load_f64x4(u_l, i + 4), load_f64x4(p_l, i + 4),
+            load_f64x4(rho_r, i + 4), load_f64x4(u_r, i + 4), load_f64x4(p_r, i + 4),
+            gamma,
+        );
+        store_f64x4(flux_rho, i, v0);
+        store_f64x4(flux_rho, i + 4, v1);
+        i += 8;
+    }
     'hll_opt_main: while i + 4 <= n {
         let v = hll_flux_mass_f64x4(
             load_f64x4(rho_l, i), load_f64x4(u_l, i), load_f64x4(p_l, i),

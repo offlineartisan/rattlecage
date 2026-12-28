@@ -1,0 +1,78 @@
+-- Cleanroom IEEE-754 non-negative absmax reduction & BLAS iamax specifications.
+-- Promoted from bitsandbytes-foundation/bitsandbytes (`MIT`), Kokkos (`Apache-2.0 WITH LLVM-exception`),
+-- SUNDIALS (`BSD-3-Clause`), and Kokkos Kernels (`Apache-2.0 WITH LLVM-exception`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.dsp_core.specs.Geom use aabb_max_spec
+from Rattle.dsp_core.specs.Lanes use lane_f32, lane_f64, zero32, zero64
+from RattleGenerated.Prelude use ⊤
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, fin, inf, nan, with_sign
+from std.Bool use cond, false, true
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Non-negative non-NaN IEEE-754 float predicate (+0, positive finite, +inf).
+abbrev pub is_nonneg_float : Float → Type 0
+is_nonneg_float (nan _ _ _) = ⊥
+is_nonneg_float (inf false) = ⊤
+is_nonneg_float (inf true) = ⊥
+is_nonneg_float (fin false _ _) = ⊤
+is_nonneg_float (fin true _ _) = ⊥
+
+-- IEEE-754 equality on non-negative non-NaN floats (reflexive, symmetric, transitive).
+abbrev pub float_nonneg_eq : Float → Float → Type 0
+float_nonneg_eq a b = (is_nonneg_float a) × (is_nonneg_float b) × (eq a b ≡ true)
+
+-- Single absmax update step: `max(acc, |x|) = (acc < |x|) ? |x| : acc`.
+abbrev pub absmax_step : Float → Float → Float
+absmax_step acc x = aabb_max_spec acc (with_sign false x)
+
+-- Sequential IEEE-754 absmax prefix fold over binary32 slices (starting at +0.0).
+abbrev pub absmax_fold32 : List Float → ℕ → Float
+absmax_fold32 _ zero = zero32
+absmax_fold32 xs (suc k) = absmax_step (absmax_fold32 xs k) (lane_f32 xs k)
+
+-- Sequential IEEE-754 absmax prefix fold over binary64 slices (starting at +0.0).
+abbrev pub absmax_fold64 : List Float → ℕ → Float
+absmax_fold64 _ zero = zero64
+absmax_fold64 xs (suc k) = absmax_step (absmax_fold64 xs k) (lane_f64 xs k)
+
+-- Balanced 8-lane binary32 horizontal max (`aabb_max_spec` tree).
+abbrev pub hmax8_f32 : List Float → Float
+hmax8_f32 v =
+    aabb_max_spec
+        (aabb_max_spec (aabb_max_spec (lane_f32 v 0) (lane_f32 v 1))
+                       (aabb_max_spec (lane_f32 v 2) (lane_f32 v 3)))
+        (aabb_max_spec (aabb_max_spec (lane_f32 v 4) (lane_f32 v 5))
+                       (aabb_max_spec (lane_f32 v 6) (lane_f32 v 7)))
+
+-- Balanced 4-lane binary64 horizontal max (`aabb_max_spec` tree).
+abbrev pub hmax4_f64 : List Float → Float
+hmax4_f64 v =
+    aabb_max_spec (aabb_max_spec (lane_f64 v 0) (lane_f64 v 1))
+                  (aabb_max_spec (lane_f64 v 2) (lane_f64 v 3))
+
+-- Balanced 4x4 = 16-lane binary64 horizontal max tree.
+abbrev pub hmax16_f64 : List Float → List Float → List Float → List Float → Float
+hmax16_f64 v0 v1 v2 v3 =
+    aabb_max_spec
+        (aabb_max_spec (hmax4_f64 v0) (hmax4_f64 v1))
+        (aabb_max_spec (hmax4_f64 v2) (hmax4_f64 v3))
+
+-- One step of exact BLAS iamax scanning 0-based index `k`:
+-- updates `(best_val, best_idx)` strictly when `best_val < |x[k]|` (smallest-index tie break).
+abbrev pub iamax_step : (Float × ℕ) → Float → ℕ → Float × ℕ
+iamax_step cur xk k =
+    let v = with_sign false xk in
+    cond (lt cur.0 v) (v, k) cur
+
+-- Prefix state `(best_val, best_idx)` after scanning `0..=m` (`m + 1` elements).
+abbrev pub iamax_scan : List Float → ℕ → Float × ℕ
+iamax_scan x zero = (with_sign false (lane_f64 x 0), 0)
+iamax_scan x (suc m) = iamax_step (iamax_scan x m) (lane_f64 x (suc m)) (suc m)
+
+-- 1-based BLAS iamax result: `0` when `n == 0`, else `(iamax_scan x (n - 1)).1 + 1`.
+abbrev pub iamax_spec : List Float → ℕ → ℕ
+iamax_spec _ zero = 0
+iamax_spec x (suc m) = (iamax_scan x m).1 + 1

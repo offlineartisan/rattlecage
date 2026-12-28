@@ -113,6 +113,16 @@ hll_flux_mass_batch_base = record {
 
 abbrev pub hll_flux_mass_batch_opt {𝓁} : hll_flux_mass_batch_opt-given {𝓁, _}
 hll_flux_mass_batch_opt = record {
+  hll_opt_vec8 = λ now.
+      (now.i ≤ now.n)
+      × (length now.flux_rho.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          clane_f64 now.flux_rho.old k
+              ≡ hll_flux_mass_spec
+                  (lane_f64 now.rho_l.now k) (lane_f64 now.u_l.now k) (lane_f64 now.p_l.now k)
+                  (lane_f64 now.rho_r.now k) (lane_f64 now.u_r.now k) (lane_f64 now.p_r.now k)
+                  now.args.gamma);
+  hll_opt_vec8-measure = λ now. now.n - now.i;
   hll_opt_main = λ now.
       (now.i ≤ now.n)
       × (length now.flux_rho.old ≡ now.n)

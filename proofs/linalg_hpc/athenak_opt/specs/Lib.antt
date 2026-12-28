@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+-- Specifications for `athenak_opt`, directly reusing `@rattle_dsp_proofs//dsp_core`
+-- and `@rattle_dsp_proofs//linalg_hpc/athenak:athenak_kernels` with zero duplication.
+
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, one64, two64, zero64
+pub from Rattle.athenak_kernels.specs use
+    beta_c0_64, beta_c1_64, eleven_64, epsl_64, five_64, four_64, half_64,
+    mhd_ct_bx_q, mhd_ct_bx_spec, mhd_ct_by_q, mhd_ct_by_spec, mhd_ct_div_b_q,
+    mhd_fast_disc_q, mhd_fast_qsq_q, mhd_fast_speed_spec, mhd_fast_tmp_q,
+    neg_one_64, seven_64, six_64, three_64, w0_64, w1_64, w2_64,
+    wenoz5_beta1_spec, wenoz5_beta_end_spec, wenoz5_ind_spec, wenoz5_recon_spec, wenoz5_spec
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use le
+pub from RattleIeee.Float use Float, binary64, canonicalize
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌/◌ as ◌/ℚ◌
+from std.Bool use cond
+
+-- ============================================================================
+-- Small binary64 helpers for contracts
+-- ============================================================================
+
+abbrev pub div64_spec : Float → Float → Float
+div64_spec a b = div binary64 a b
+
+abbrev pub mul64_spec : Float → Float → Float
+mul64_spec a b = mul binary64 a b
+
+-- ============================================================================
+-- Division-Free 2D MHD CT Specifications (Regime C hoisted beta_dt / d)
+-- ============================================================================
+
+abbrev pub mhd_ct_bx_divfree_spec : Float → Float → Float → Float → Float → Float → Float → Float
+mhd_ct_bx_divfree_spec b0 b1 e_lo e_hi gam0 gam1 c_dy =
+    sub binary64
+        (add binary64 (mul binary64 gam0 b0) (mul binary64 gam1 b1))
+        (mul binary64 c_dy (sub binary64 e_hi e_lo))
+
+abbrev pub mhd_ct_by_divfree_spec : Float → Float → Float → Float → Float → Float → Float → Float
+mhd_ct_by_divfree_spec b0 b1 e_lo e_hi gam0 gam1 c_dx =
+    add binary64
+        (add binary64 (mul binary64 gam0 b0) (mul binary64 gam1 b1))
+        (mul binary64 c_dx (sub binary64 e_hi e_lo))
+
+abbrev pub mhd_ct_bx_divfree_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+mhd_ct_bx_divfree_q b0 b1 e_lo e_hi gam0 gam1 beta_dt dy =
+    (gam0 *ℚ b0 +ℚ gam1 *ℚ b1) -ℚ (beta_dt /ℚ dy) *ℚ (e_hi -ℚ e_lo)
+
+abbrev pub mhd_ct_by_divfree_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+mhd_ct_by_divfree_q b0 b1 e_lo e_hi gam0 gam1 beta_dt dx =
+    (gam0 *ℚ b0 +ℚ gam1 *ℚ b1) +ℚ (beta_dt /ℚ dx) *ℚ (e_hi -ℚ e_lo)
+
+-- ============================================================================
+-- AthenaK Van Leer PLM Reconstruction (src/reconstruct/plm.hpp:20-37)
+-- ============================================================================
+
+abbrev pub plm_dqm_spec : Float → Float → Float → Float
+plm_dqm_spec qm qc qp =
+    let dql = sub binary64 qc qm in
+    let dqr = sub binary64 qp qc in
+    let dq2 = mul binary64 dql dqr in
+    cond (le dq2 zero64) zero64 (div binary64 dq2 (add binary64 dql dqr))
+
+abbrev pub plm_spec : Float → Float → Float → Float × Float
+plm_spec qm qc qp =
+    let dqm = plm_dqm_spec qm qc qp in
+    (add binary64 qc dqm, sub binary64 qc dqm)
+
+abbrev pub plm_dqm_q : ℚ → ℚ → ℚ
+plm_dqm_q dql dqr = (dql *ℚ dqr) /ℚ (dql +ℚ dqr)
+
+abbrev pub plm_ql_q : ℚ → ℚ → ℚ → ℚ
+plm_ql_q qm qc qp = qc +ℚ plm_dqm_q (qc -ℚ qm) (qp -ℚ qc)
+
+abbrev pub plm_qr_q : ℚ → ℚ → ℚ → ℚ
+plm_qr_q qm qc qp = qc -ℚ plm_dqm_q (qc -ℚ qm) (qp -ℚ qc)

@@ -1,0 +1,353 @@
+-- Cleanroom 0-axiom 4x4 centrosymmetric & anti-centrosymmetric tensor-product
+-- even-odd algebra (ℚ) and Regime C forward rounding-error bounds (ℝ, 28·ulp).
+-- Promoted from MFEM (`BSD-3-Clause`) and deal.II (`Apache-2.0 WITH LLVM-exception`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use atom as real_atom, follows, linear, ◌&◌, ◌≤±◌
+use Rattle.dsp_core.specs.Lemmas.Estimate as Est
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-self, ulp
+from Rattle.dsp_core.specs.Lemmas.R2cFftAlgebra use two_mul_q_half
+from Rattle.dsp_core.specs.R2cFft use q_half
+pub from Rattle.dsp_core.specs.TensorProductAlgebra use
+    IsAntiCentrosymmetric4, IsCentrosymmetric4, eo4_anti_q, eo4_anti_spec, eo4_se_q, eo4_so_q,
+    eo4_sym_q, eo4_sym_spec, eo4_ye, eo4_ye_q, eo4_yo, eo4_yo_q, matvec4_q
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIeee.Arithmetic use add, sub
+from RattleIeee.Float use Float, binary64, canonicalize
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use whole, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Rat use neg as negℚ, ℚ, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Exact rational (ℚ) 4x4 even-odd identities (0 axioms via `ring`)
+-- ============================================================================
+
+pub eo_plus_q : (a0 a1 a2 a3 x0 x1 x2 x3 : ℚ)
+    → (q_half *ℚ (a0 +ℚ a3) *ℚ (x0 +ℚ x3) +ℚ q_half *ℚ (a1 +ℚ a2) *ℚ (x1 +ℚ x2))
+      +ℚ (q_half *ℚ (a0 -ℚ a3) *ℚ (x0 -ℚ x3) +ℚ q_half *ℚ (a1 -ℚ a2) *ℚ (x1 -ℚ x2))
+      ≡ a0 *ℚ x0 +ℚ a1 *ℚ x1 +ℚ a2 *ℚ x2 +ℚ a3 *ℚ x3
+eo_plus_q a0 a1 a2 a3 x0 x1 x2 x3 =
+    let s = a0 *ℚ x0 +ℚ a1 *ℚ x1 +ℚ a2 *ℚ x2 +ℚ a3 *ℚ x3 in
+    let h1 : (q_half *ℚ (a0 +ℚ a3) *ℚ (x0 +ℚ x3) +ℚ q_half *ℚ (a1 +ℚ a2) *ℚ (x1 +ℚ x2))
+             +ℚ (q_half *ℚ (a0 -ℚ a3) *ℚ (x0 -ℚ x3) +ℚ q_half *ℚ (a1 -ℚ a2) *ℚ (x1 -ℚ x2))
+             ≡ ((𝟙 +ℚ 𝟙) *ℚ q_half) *ℚ s =
+        ring (reify atom) unfold alike in tt in
+    let h2 : ((𝟙 +ℚ 𝟙) *ℚ q_half) *ℚ s ≡ 𝟙 *ℚ s = ap (λ c. c *ℚ s) two_mul_q_half in
+    let h3 : 𝟙 *ℚ s ≡ s = ring (reify atom) unfold alike in tt in
+    h1 ∙ h2 ∙ h3
+
+pub eo_minus_q : (a0 a1 a2 a3 x0 x1 x2 x3 : ℚ)
+    → (q_half *ℚ (a0 +ℚ a3) *ℚ (x0 +ℚ x3) +ℚ q_half *ℚ (a1 +ℚ a2) *ℚ (x1 +ℚ x2))
+      -ℚ (q_half *ℚ (a0 -ℚ a3) *ℚ (x0 -ℚ x3) +ℚ q_half *ℚ (a1 -ℚ a2) *ℚ (x1 -ℚ x2))
+      ≡ a3 *ℚ x0 +ℚ a2 *ℚ x1 +ℚ a1 *ℚ x2 +ℚ a0 *ℚ x3
+eo_minus_q a0 a1 a2 a3 x0 x1 x2 x3 =
+    let s = a3 *ℚ x0 +ℚ a2 *ℚ x1 +ℚ a1 *ℚ x2 +ℚ a0 *ℚ x3 in
+    let h1 : (q_half *ℚ (a0 +ℚ a3) *ℚ (x0 +ℚ x3) +ℚ q_half *ℚ (a1 +ℚ a2) *ℚ (x1 +ℚ x2))
+             -ℚ (q_half *ℚ (a0 -ℚ a3) *ℚ (x0 -ℚ x3) +ℚ q_half *ℚ (a1 -ℚ a2) *ℚ (x1 -ℚ x2))
+             ≡ ((𝟙 +ℚ 𝟙) *ℚ q_half) *ℚ s =
+        ring (reify atom) unfold alike in tt in
+    let h2 : ((𝟙 +ℚ 𝟙) *ℚ q_half) *ℚ s ≡ 𝟙 *ℚ s = ap (λ c. c *ℚ s) two_mul_q_half in
+    let h3 : 𝟙 *ℚ s ≡ s = ring (reify atom) unfold alike in tt in
+    h1 ∙ h2 ∙ h3
+
+pub eo_anti_minus_q : (a0 a1 a2 a3 x0 x1 x2 x3 : ℚ)
+    → (q_half *ℚ (a0 -ℚ a3) *ℚ (x0 -ℚ x3) +ℚ q_half *ℚ (a1 -ℚ a2) *ℚ (x1 -ℚ x2))
+      -ℚ (q_half *ℚ (a0 +ℚ a3) *ℚ (x0 +ℚ x3) +ℚ q_half *ℚ (a1 +ℚ a2) *ℚ (x1 +ℚ x2))
+      ≡ negℚ a3 *ℚ x0 +ℚ negℚ a2 *ℚ x1 +ℚ negℚ a1 *ℚ x2 +ℚ negℚ a0 *ℚ x3
+eo_anti_minus_q a0 a1 a2 a3 x0 x1 x2 x3 =
+    let s = negℚ a3 *ℚ x0 +ℚ negℚ a2 *ℚ x1 +ℚ negℚ a1 *ℚ x2 +ℚ negℚ a0 *ℚ x3 in
+    let h1 : (q_half *ℚ (a0 -ℚ a3) *ℚ (x0 -ℚ x3) +ℚ q_half *ℚ (a1 -ℚ a2) *ℚ (x1 -ℚ x2))
+             -ℚ (q_half *ℚ (a0 +ℚ a3) *ℚ (x0 +ℚ x3) +ℚ q_half *ℚ (a1 +ℚ a2) *ℚ (x1 +ℚ x2))
+             ≡ ((𝟙 +ℚ 𝟙) *ℚ q_half) *ℚ s =
+        ring (reify atom) unfold alike in tt in
+    let h2 : ((𝟙 +ℚ 𝟙) *ℚ q_half) *ℚ s ≡ 𝟙 *ℚ s = ap (λ c. c *ℚ s) two_mul_q_half in
+    let h3 : 𝟙 *ℚ s ≡ s = ring (reify atom) unfold alike in tt in
+    h1 ∙ h2 ∙ h3
+
+-- Exact ℚ equivalence for centrosymmetric 4x4 basis matrix B (`B(3-q, 3-d) = B(q, d)`).
+pub eo_centrosym_eq_general_q :
+    (B : ℕ → ℕ → ℚ) (x : ℕ → ℚ) → IsCentrosymmetric4 B → (q : ℕ) → q < 4
+    → eo4_sym_q B x q ≡ matvec4_q B x q
+unfolding eo4_sym_q
+eo_centrosym_eq_general_q B x hsym zero _ =
+    eo_plus_q (B 0 0) (B 0 1) (B 0 2) (B 0 3) (x 0) (x 1) (x 2) (x 3)
+eo_centrosym_eq_general_q B x hsym (suc zero) _ =
+    eo_plus_q (B 1 0) (B 1 1) (B 1 2) (B 1 3) (x 0) (x 1) (x 2) (x 3)
+eo_centrosym_eq_general_q B x hsym (suc (suc zero)) _ =
+    let h0 = eo_minus_q (B 1 0) (B 1 1) (B 1 2) (B 1 3) (x 0) (x 1) (x 2) (x 3) in
+    let c0 : B 1 3 ≡ B 2 0 = hsym 2 0 omega omega in
+    let c1 : B 1 2 ≡ B 2 1 = hsym 2 1 omega omega in
+    let c2 : B 1 1 ≡ B 2 2 = hsym 2 2 omega omega in
+    let c3 : B 1 0 ≡ B 2 3 = hsym 2 3 omega omega in
+    grind_qf only (h0, c0, c1, c2, c3)
+eo_centrosym_eq_general_q B x hsym (suc (suc (suc zero))) _ =
+    let h0 = eo_minus_q (B 0 0) (B 0 1) (B 0 2) (B 0 3) (x 0) (x 1) (x 2) (x 3) in
+    let c0 : B 0 3 ≡ B 3 0 = hsym 3 0 omega omega in
+    let c1 : B 0 2 ≡ B 3 1 = hsym 3 1 omega omega in
+    let c2 : B 0 1 ≡ B 3 2 = hsym 3 2 omega omega in
+    let c3 : B 0 0 ≡ B 3 3 = hsym 3 3 omega omega in
+    grind_qf only (h0, c0, c1, c2, c3)
+eo_centrosym_eq_general_q _ _ _ (suc (suc (suc (suc _)))) hlt = absurd omega
+
+-- Exact ℚ equivalence for anti-centrosymmetric 4x4 gradient matrix G (`G(3-q, 3-d) = -G(q, d)`).
+pub eo_anticentrosym_eq_general_q :
+    (G : ℕ → ℕ → ℚ) (x : ℕ → ℚ) → IsAntiCentrosymmetric4 G → (q : ℕ) → q < 4
+    → eo4_anti_q G x q ≡ matvec4_q G x q
+unfolding eo4_anti_q
+eo_anticentrosym_eq_general_q G x hanti zero _ =
+    eo_plus_q (G 0 0) (G 0 1) (G 0 2) (G 0 3) (x 0) (x 1) (x 2) (x 3)
+eo_anticentrosym_eq_general_q G x hanti (suc zero) _ =
+    eo_plus_q (G 1 0) (G 1 1) (G 1 2) (G 1 3) (x 0) (x 1) (x 2) (x 3)
+eo_anticentrosym_eq_general_q G x hanti (suc (suc zero)) _ =
+    let h0 = eo_anti_minus_q (G 1 0) (G 1 1) (G 1 2) (G 1 3) (x 0) (x 1) (x 2) (x 3) in
+    let c0 : G 2 0 ≡ negℚ (G 1 3) = hanti 1 3 omega omega in
+    let c1 : G 2 1 ≡ negℚ (G 1 2) = hanti 1 2 omega omega in
+    let c2 : G 2 2 ≡ negℚ (G 1 1) = hanti 1 1 omega omega in
+    let c3 : G 2 3 ≡ negℚ (G 1 0) = hanti 1 0 omega omega in
+    grind_qf only (h0, c0, c1, c2, c3)
+eo_anticentrosym_eq_general_q G x hanti (suc (suc (suc zero))) _ =
+    let h0 = eo_anti_minus_q (G 0 0) (G 0 1) (G 0 2) (G 0 3) (x 0) (x 1) (x 2) (x 3) in
+    let c0 : G 3 0 ≡ negℚ (G 0 3) = hanti 0 3 omega omega in
+    let c1 : G 3 1 ≡ negℚ (G 0 2) = hanti 0 2 omega omega in
+    let c2 : G 3 2 ≡ negℚ (G 0 1) = hanti 0 1 omega omega in
+    let c3 : G 3 3 ≡ negℚ (G 0 0) = hanti 0 0 omega omega in
+    grind_qf only (h0, c0, c1, c2, c3)
+eo_anticentrosym_eq_general_q _ _ _ (suc (suc (suc (suc _)))) hlt = absurd omega
+
+pub centrosym_tr_q :
+    (B : ℕ → ℕ → ℚ) → IsCentrosymmetric4 B → IsCentrosymmetric4 (λ d q. B q d)
+centrosym_tr_q B hsym d q hd hq = hsym q d hq hd
+
+pub anticentrosym_tr_q :
+    (G : ℕ → ℕ → ℚ) → IsAntiCentrosymmetric4 G → IsAntiCentrosymmetric4 (λ d q. G q d)
+anticentrosym_tr_q G hanti d q hd hq = hanti q d hq hd
+
+-- Exact ℚ linearity justifying backward Y+X contraction merge:
+-- `M (u1 + u2) = M u1 + M u2`.
+pub diff_bwd_y_merge_q :
+    (M : ℕ → ℕ → ℚ) (u1 u2 : ℕ → ℚ) (dx : ℕ)
+    → matvec4_q M (λ qx. u1 qx +ℚ u2 qx) dx
+      ≡ matvec4_q M u1 dx +ℚ matvec4_q M u2 dx
+diff_bwd_y_merge_q M u1 u2 dx = ring (reify atom) unfold alike in tt
+
+-- ============================================================================
+-- 2. IEEE-754 canonicalization congruences for `eo4_sym_spec` & `eo4_anti_spec`
+-- ============================================================================
+
+pub eo4_sym_eq_coeffs :
+    (e00 e01 e10 e11 o00 o01 o10 o11 : Float)
+    (e00' e01' e10' e11' o00' o01' o10' o11' : Float)
+    (x0 x1 x2 x3 : Float) (q : ℕ) → q < 4
+    → canonicalize e00 ≡ e00' → canonicalize e01 ≡ e01'
+    → canonicalize e10 ≡ e10' → canonicalize e11 ≡ e11'
+    → canonicalize o00 ≡ o00' → canonicalize o01 ≡ o01'
+    → canonicalize o10 ≡ o10' → canonicalize o11 ≡ o11'
+    → eo4_sym_spec e00 e01 e10 e11 o00 o01 o10 o11 x0 x1 x2 x3 q
+      ≡ eo4_sym_spec e00' e01' e10' e11' o00' o01' o10' o11' x0 x1 x2 x3 q
+unfolding eo4_sym_spec
+eo4_sym_eq_coeffs e00 e01 _ _ o00 o01 _ _ e00' e01' _ _ o00' o01' _ _ x0 x1 x2 x3 zero _ h0 h1 _ _ h4 h5 _ _ =
+    let he : eo4_ye e00 e01 x0 x1 x2 x3 ≡ eo4_ye e00' e01' x0 x1 x2 x3 = grind only (canon, h0, h1) in
+    let ho : eo4_yo o00 o01 x0 x1 x2 x3 ≡ eo4_yo o00' o01' x0 x1 x2 x3 = grind only (canon, h4, h5) in
+    grind_qf only (he, ho)
+eo4_sym_eq_coeffs _ _ e10 e11 _ _ o10 o11 _ _ e10' e11' _ _ o10' o11' x0 x1 x2 x3 (suc zero) _ _ _ h2 h3 _ _ h6 h7 =
+    let he : eo4_ye e10 e11 x0 x1 x2 x3 ≡ eo4_ye e10' e11' x0 x1 x2 x3 = grind only (canon, h2, h3) in
+    let ho : eo4_yo o10 o11 x0 x1 x2 x3 ≡ eo4_yo o10' o11' x0 x1 x2 x3 = grind only (canon, h6, h7) in
+    grind_qf only (he, ho)
+eo4_sym_eq_coeffs _ _ e10 e11 _ _ o10 o11 _ _ e10' e11' _ _ o10' o11' x0 x1 x2 x3 (suc (suc zero)) _ _ _ h2 h3 _ _ h6 h7 =
+    let he : eo4_ye e10 e11 x0 x1 x2 x3 ≡ eo4_ye e10' e11' x0 x1 x2 x3 = grind only (canon, h2, h3) in
+    let ho : eo4_yo o10 o11 x0 x1 x2 x3 ≡ eo4_yo o10' o11' x0 x1 x2 x3 = grind only (canon, h6, h7) in
+    grind_qf only (he, ho)
+eo4_sym_eq_coeffs e00 e01 _ _ o00 o01 _ _ e00' e01' _ _ o00' o01' _ _ x0 x1 x2 x3 (suc (suc (suc zero))) _ h0 h1 _ _ h4 h5 _ _ =
+    let he : eo4_ye e00 e01 x0 x1 x2 x3 ≡ eo4_ye e00' e01' x0 x1 x2 x3 = grind only (canon, h0, h1) in
+    let ho : eo4_yo o00 o01 x0 x1 x2 x3 ≡ eo4_yo o00' o01' x0 x1 x2 x3 = grind only (canon, h4, h5) in
+    grind_qf only (he, ho)
+eo4_sym_eq_coeffs _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (suc (suc (suc (suc _)))) hlt _ _ _ _ _ _ _ _ = absurd omega
+
+pub eo4_anti_eq_coeffs :
+    (e00 e01 e10 e11 o00 o01 o10 o11 : Float)
+    (e00' e01' e10' e11' o00' o01' o10' o11' : Float)
+    (x0 x1 x2 x3 : Float) (q : ℕ) → q < 4
+    → canonicalize e00 ≡ e00' → canonicalize e01 ≡ e01'
+    → canonicalize e10 ≡ e10' → canonicalize e11 ≡ e11'
+    → canonicalize o00 ≡ o00' → canonicalize o01 ≡ o01'
+    → canonicalize o10 ≡ o10' → canonicalize o11 ≡ o11'
+    → eo4_anti_spec e00 e01 e10 e11 o00 o01 o10 o11 x0 x1 x2 x3 q
+      ≡ eo4_anti_spec e00' e01' e10' e11' o00' o01' o10' o11' x0 x1 x2 x3 q
+unfolding eo4_anti_spec
+eo4_anti_eq_coeffs e00 e01 _ _ o00 o01 _ _ e00' e01' _ _ o00' o01' _ _ x0 x1 x2 x3 zero _ h0 h1 _ _ h4 h5 _ _ =
+    let he : eo4_ye e00 e01 x0 x1 x2 x3 ≡ eo4_ye e00' e01' x0 x1 x2 x3 = grind only (canon, h0, h1) in
+    let ho : eo4_yo o00 o01 x0 x1 x2 x3 ≡ eo4_yo o00' o01' x0 x1 x2 x3 = grind only (canon, h4, h5) in
+    grind_qf only (he, ho)
+eo4_anti_eq_coeffs _ _ e10 e11 _ _ o10 o11 _ _ e10' e11' _ _ o10' o11' x0 x1 x2 x3 (suc zero) _ _ _ h2 h3 _ _ h6 h7 =
+    let he : eo4_ye e10 e11 x0 x1 x2 x3 ≡ eo4_ye e10' e11' x0 x1 x2 x3 = grind only (canon, h2, h3) in
+    let ho : eo4_yo o10 o11 x0 x1 x2 x3 ≡ eo4_yo o10' o11' x0 x1 x2 x3 = grind only (canon, h6, h7) in
+    grind_qf only (he, ho)
+eo4_anti_eq_coeffs _ _ e10 e11 _ _ o10 o11 _ _ e10' e11' _ _ o10' o11' x0 x1 x2 x3 (suc (suc zero)) _ _ _ h2 h3 _ _ h6 h7 =
+    let he : eo4_ye e10 e11 x0 x1 x2 x3 ≡ eo4_ye e10' e11' x0 x1 x2 x3 = grind only (canon, h2, h3) in
+    let ho : eo4_yo o10 o11 x0 x1 x2 x3 ≡ eo4_yo o10' o11' x0 x1 x2 x3 = grind only (canon, h6, h7) in
+    grind_qf only (he, ho)
+eo4_anti_eq_coeffs e00 e01 _ _ o00 o01 _ _ e00' e01' _ _ o00' o01' _ _ x0 x1 x2 x3 (suc (suc (suc zero))) _ h0 h1 _ _ h4 h5 _ _ =
+    let he : eo4_ye e00 e01 x0 x1 x2 x3 ≡ eo4_ye e00' e01' x0 x1 x2 x3 = grind only (canon, h0, h1) in
+    let ho : eo4_yo o00 o01 x0 x1 x2 x3 ≡ eo4_yo o00' o01' x0 x1 x2 x3 = grind only (canon, h4, h5) in
+    grind_qf only (he, ho)
+eo4_anti_eq_coeffs _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (suc (suc (suc (suc _)))) hlt _ _ _ _ _ _ _ _ = absurd omega
+
+pub eo4_sym_eq_x :
+    (e00 e01 e10 e11 o00 o01 o10 o11 x0 x1 x2 x3 y0 y1 y2 y3 : Float) (q : ℕ) → q < 4
+    → canonicalize x0 ≡ y0 → canonicalize x1 ≡ y1 → canonicalize x2 ≡ y2 → canonicalize x3 ≡ y3
+    → eo4_sym_spec e00 e01 e10 e11 o00 o01 o10 o11 x0 x1 x2 x3 q
+      ≡ eo4_sym_spec e00 e01 e10 e11 o00 o01 o10 o11 y0 y1 y2 y3 q
+unfolding eo4_sym_spec
+eo4_sym_eq_x e00 e01 _ _ o00 o01 _ _ x0 x1 x2 x3 y0 y1 y2 y3 zero _ h0 h1 h2 h3 =
+    let he : eo4_ye e00 e01 x0 x1 x2 x3 ≡ eo4_ye e00 e01 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    let ho : eo4_yo o00 o01 x0 x1 x2 x3 ≡ eo4_yo o00 o01 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    grind_qf only (he, ho)
+eo4_sym_eq_x _ _ e10 e11 _ _ o10 o11 x0 x1 x2 x3 y0 y1 y2 y3 (suc zero) _ h0 h1 h2 h3 =
+    let he : eo4_ye e10 e11 x0 x1 x2 x3 ≡ eo4_ye e10 e11 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    let ho : eo4_yo o10 o11 x0 x1 x2 x3 ≡ eo4_yo o10 o11 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    grind_qf only (he, ho)
+eo4_sym_eq_x _ _ e10 e11 _ _ o10 o11 x0 x1 x2 x3 y0 y1 y2 y3 (suc (suc zero)) _ h0 h1 h2 h3 =
+    let he : eo4_ye e10 e11 x0 x1 x2 x3 ≡ eo4_ye e10 e11 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    let ho : eo4_yo o10 o11 x0 x1 x2 x3 ≡ eo4_yo o10 o11 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    grind_qf only (he, ho)
+eo4_sym_eq_x e00 e01 _ _ o00 o01 _ _ x0 x1 x2 x3 y0 y1 y2 y3 (suc (suc (suc zero))) _ h0 h1 h2 h3 =
+    let he : eo4_ye e00 e01 x0 x1 x2 x3 ≡ eo4_ye e00 e01 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    let ho : eo4_yo o00 o01 x0 x1 x2 x3 ≡ eo4_yo o00 o01 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    grind_qf only (he, ho)
+eo4_sym_eq_x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (suc (suc (suc (suc _)))) hlt _ _ _ _ = absurd omega
+
+pub eo4_anti_eq_x :
+    (e00 e01 e10 e11 o00 o01 o10 o11 x0 x1 x2 x3 y0 y1 y2 y3 : Float) (q : ℕ) → q < 4
+    → canonicalize x0 ≡ y0 → canonicalize x1 ≡ y1 → canonicalize x2 ≡ y2 → canonicalize x3 ≡ y3
+    → eo4_anti_spec e00 e01 e10 e11 o00 o01 o10 o11 x0 x1 x2 x3 q
+      ≡ eo4_anti_spec e00 e01 e10 e11 o00 o01 o10 o11 y0 y1 y2 y3 q
+unfolding eo4_anti_spec
+eo4_anti_eq_x e00 e01 _ _ o00 o01 _ _ x0 x1 x2 x3 y0 y1 y2 y3 zero _ h0 h1 h2 h3 =
+    let he : eo4_ye e00 e01 x0 x1 x2 x3 ≡ eo4_ye e00 e01 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    let ho : eo4_yo o00 o01 x0 x1 x2 x3 ≡ eo4_yo o00 o01 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    grind_qf only (he, ho)
+eo4_anti_eq_x _ _ e10 e11 _ _ o10 o11 x0 x1 x2 x3 y0 y1 y2 y3 (suc zero) _ h0 h1 h2 h3 =
+    let he : eo4_ye e10 e11 x0 x1 x2 x3 ≡ eo4_ye e10 e11 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    let ho : eo4_yo o10 o11 x0 x1 x2 x3 ≡ eo4_yo o10 o11 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    grind_qf only (he, ho)
+eo4_anti_eq_x _ _ e10 e11 _ _ o10 o11 x0 x1 x2 x3 y0 y1 y2 y3 (suc (suc zero)) _ h0 h1 h2 h3 =
+    let he : eo4_ye e10 e11 x0 x1 x2 x3 ≡ eo4_ye e10 e11 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    let ho : eo4_yo o10 o11 x0 x1 x2 x3 ≡ eo4_yo o10 o11 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    grind_qf only (he, ho)
+eo4_anti_eq_x e00 e01 _ _ o00 o01 _ _ x0 x1 x2 x3 y0 y1 y2 y3 (suc (suc (suc zero))) _ h0 h1 h2 h3 =
+    let he : eo4_ye e00 e01 x0 x1 x2 x3 ≡ eo4_ye e00 e01 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    let ho : eo4_yo o00 o01 x0 x1 x2 x3 ≡ eo4_yo o00 o01 y0 y1 y2 y3 = grind only (canon, h0, h1, h2, h3) in
+    grind_qf only (he, ho)
+eo4_anti_eq_x _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (suc (suc (suc (suc _)))) hlt _ _ _ _ = absurd omega
+
+-- ============================================================================
+-- 3. Regime C ℝ forward rounding-error bounds (`Near`/`Estimate`, 0 axioms)
+--    Promoted from deal.II (`Apache-2.0 WITH LLVM-exception`).
+-- ============================================================================
+
+mod _ where
+  unfolding follows
+
+  -- Even-odd symmetric half-contraction `eo4_ye se0 se1 x0 x1 x2 x3`:
+  -- 2 adds + 1 mul + 1 FMA give forward error ≤ 10 * ulp binary64 * (s * t).
+  pub eo4_ye_near :
+      (se0 se1 x0 x1 x2 x3 : Float) (s t : ℝ)
+      → IsFinite se0 → IsFinite se1
+      → IsFinite x0 → IsFinite x1 → IsFinite x2 → IsFinite x3
+      → (real se0 ≤± s) × (real se1 ≤± s)
+      → (real x0 ≤± t) × (real x1 ≤± t) × (real x2 ≤± t) × (real x3 ≤± t)
+      → (tiny ≤ℝ t) × (whole 2 *ℝ t ≤ℝ huge)
+        × (whole 2 *ℝ tiny ≤ℝ s *ℝ t) × (whole 4 *ℝ (s *ℝ t) ≤ℝ huge)
+      → Near (whole 4 *ℝ (s *ℝ t)) (whole 10 *ℝ ulp binary64 *ℝ (s *ℝ t))
+          (eo4_ye se0 se1 x0 x1 x2 x3)
+          (real se0 *ℝ (real x0 +ℝ real x3) +ℝ real se1 *ℝ (real x1 +ℝ real x2))
+  eo4_ye_near se0 se1 x0 x1 x2 x3 s t fse0 fse1 fx0 fx1 fx2 fx3 bs bx range =
+      let est = Est.add_product binary64
+          (Est.given (Near-self s se1 fse1 bs.1))
+          (Est.add binary64
+            (Est.given (Near-self t x1 fx1 bx.1))
+            (Est.given (Near-self t x2 fx2 bx.2)))
+          (Est.mul binary64
+            (Est.given (Near-self s se0 fse0 bs.0))
+            (Est.add binary64
+              (Est.given (Near-self t x0 fx0 bx.0))
+              (Est.given (Near-self t x3 fx3 bx.3)))) in
+      Est.check est (linear (bs & bx.0 & bx.1 & bx.2 & bx.3 & range.0 & range.1 & range.2 & range.3) (reify real_atom))
+
+  -- Even-odd antisymmetric half-contraction `eo4_yo so0 so1 x0 x1 x2 x3`:
+  -- 2 subs + 1 mul + 1 FMA give forward error ≤ 10 * ulp binary64 * (s * t).
+  pub eo4_yo_near :
+      (so0 so1 x0 x1 x2 x3 : Float) (s t : ℝ)
+      → IsFinite so0 → IsFinite so1
+      → IsFinite x0 → IsFinite x1 → IsFinite x2 → IsFinite x3
+      → (real so0 ≤± s) × (real so1 ≤± s)
+      → (real x0 ≤± t) × (real x1 ≤± t) × (real x2 ≤± t) × (real x3 ≤± t)
+      → (tiny ≤ℝ t) × (whole 2 *ℝ t ≤ℝ huge)
+        × (whole 2 *ℝ tiny ≤ℝ s *ℝ t) × (whole 4 *ℝ (s *ℝ t) ≤ℝ huge)
+      → Near (whole 4 *ℝ (s *ℝ t)) (whole 10 *ℝ ulp binary64 *ℝ (s *ℝ t))
+          (eo4_yo so0 so1 x0 x1 x2 x3)
+          (real so0 *ℝ (real x0 -ℝ real x3) +ℝ real so1 *ℝ (real x1 -ℝ real x2))
+  eo4_yo_near so0 so1 x0 x1 x2 x3 s t fso0 fso1 fx0 fx1 fx2 fx3 bs bx range =
+      let est = Est.add_product binary64
+          (Est.given (Near-self s so1 fso1 bs.1))
+          (Est.sub binary64
+            (Est.given (Near-self t x1 fx1 bx.1))
+            (Est.given (Near-self t x2 fx2 bx.2)))
+          (Est.mul binary64
+            (Est.given (Near-self s so0 fso0 bs.0))
+            (Est.sub binary64
+              (Est.given (Near-self t x0 fx0 bx.0))
+              (Est.given (Near-self t x3 fx3 bx.3)))) in
+      Est.check est (linear (bs & bx.0 & bx.1 & bx.2 & bx.3 & range.0 & range.1 & range.2 & range.3) (reify real_atom))
+
+  -- Full 1D even-odd output `eo4_sym_spec ... q` forward error over ℝ for q in {0, 1}:
+  -- combining `eo4_ye_near` + `eo4_yo_near` gives error ≤ 28 * ulp binary64 * (s * t).
+  pub eo4_spec_plus_near :
+      (se0 se1 so0 so1 x0 x1 x2 x3 : Float) (s t : ℝ)
+      → IsFinite se0 → IsFinite se1 → IsFinite so0 → IsFinite so1
+      → IsFinite x0 → IsFinite x1 → IsFinite x2 → IsFinite x3
+      → (real se0 ≤± s) × (real se1 ≤± s)
+      → (real so0 ≤± s) × (real so1 ≤± s)
+      → (real x0 ≤± t) × (real x1 ≤± t) × (real x2 ≤± t) × (real x3 ≤± t)
+      → (tiny ≤ℝ t) × (whole 2 *ℝ t ≤ℝ huge)
+        × (whole 2 *ℝ tiny ≤ℝ s *ℝ t) × (whole 8 *ℝ (s *ℝ t) ≤ℝ huge)
+      → Near (whole 8 *ℝ (s *ℝ t)) (whole 28 *ℝ ulp binary64 *ℝ (s *ℝ t))
+          (add binary64 (eo4_ye se0 se1 x0 x1 x2 x3) (eo4_yo so0 so1 x0 x1 x2 x3))
+          ((real se0 *ℝ (real x0 +ℝ real x3) +ℝ real se1 *ℝ (real x1 +ℝ real x2))
+            +ℝ (real so0 *ℝ (real x0 -ℝ real x3) +ℝ real so1 *ℝ (real x1 -ℝ real x2)))
+  eo4_spec_plus_near se0 se1 so0 so1 x0 x1 x2 x3 s t fse0 fse1 fso0 fso1 fx0 fx1 fx2 fx3 bse bso bx range =
+      let r4 : (tiny ≤ℝ t) × (whole 2 *ℝ t ≤ℝ huge)
+               × (whole 2 *ℝ tiny ≤ℝ s *ℝ t) × (whole 4 *ℝ (s *ℝ t) ≤ℝ huge) =
+          (range.0, range.1, range.2, linear (range.0 & range.1 & range.2 & range.3) (reify real_atom)) in
+      let hye = eo4_ye_near se0 se1 x0 x1 x2 x3 s t fse0 fse1 fx0 fx1 fx2 fx3 bse bx r4 in
+      let hyo = eo4_yo_near so0 so1 x0 x1 x2 x3 s t fso0 fso1 fx0 fx1 fx2 fx3 bso bx r4 in
+      let est = Est.add binary64 (Est.given hye) (Est.given hyo) in
+      Est.check est (linear (hye.1 & hyo.1 & range.0 & range.1 & range.2 & range.3) (reify real_atom))
+
+  -- Full 1D even-odd output `eo4_sym_spec ... q` forward error over ℝ for q in {2, 3}:
+  -- combining `eo4_ye_near` - `eo4_yo_near` gives error ≤ 28 * ulp binary64 * (s * t).
+  pub eo4_spec_minus_near :
+      (se0 se1 so0 so1 x0 x1 x2 x3 : Float) (s t : ℝ)
+      → IsFinite se0 → IsFinite se1 → IsFinite so0 → IsFinite so1
+      → IsFinite x0 → IsFinite x1 → IsFinite x2 → IsFinite x3
+      → (real se0 ≤± s) × (real se1 ≤± s)
+      → (real so0 ≤± s) × (real so1 ≤± s)
+      → (real x0 ≤± t) × (real x1 ≤± t) × (real x2 ≤± t) × (real x3 ≤± t)
+      → (tiny ≤ℝ t) × (whole 2 *ℝ t ≤ℝ huge)
+        × (whole 2 *ℝ tiny ≤ℝ s *ℝ t) × (whole 8 *ℝ (s *ℝ t) ≤ℝ huge)
+      → Near (whole 8 *ℝ (s *ℝ t)) (whole 28 *ℝ ulp binary64 *ℝ (s *ℝ t))
+          (sub binary64 (eo4_ye se0 se1 x0 x1 x2 x3) (eo4_yo so0 so1 x0 x1 x2 x3))
+          ((real se0 *ℝ (real x0 +ℝ real x3) +ℝ real se1 *ℝ (real x1 +ℝ real x2))
+            -ℝ (real so0 *ℝ (real x0 -ℝ real x3) +ℝ real so1 *ℝ (real x1 -ℝ real x2)))
+  eo4_spec_minus_near se0 se1 so0 so1 x0 x1 x2 x3 s t fse0 fse1 fso0 fso1 fx0 fx1 fx2 fx3 bse bso bx range =
+      let r4 : (tiny ≤ℝ t) × (whole 2 *ℝ t ≤ℝ huge)
+               × (whole 2 *ℝ tiny ≤ℝ s *ℝ t) × (whole 4 *ℝ (s *ℝ t) ≤ℝ huge) =
+          (range.0, range.1, range.2, linear (range.0 & range.1 & range.2 & range.3) (reify real_atom)) in
+      let hye = eo4_ye_near se0 se1 x0 x1 x2 x3 s t fse0 fse1 fx0 fx1 fx2 fx3 bse bx r4 in
+      let hyo = eo4_yo_near so0 so1 x0 x1 x2 x3 s t fso0 fso1 fx0 fx1 fx2 fx3 bso bx r4 in
+      let est = Est.sub binary64 (Est.given hye) (Est.given hyo) in
+      Est.check est (linear (hye.1 & hyo.1 & range.0 & range.1 & range.2 & range.3) (reify real_atom))

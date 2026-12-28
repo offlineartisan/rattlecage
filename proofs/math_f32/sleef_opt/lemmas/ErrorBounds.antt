@@ -1,0 +1,104 @@
+-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-- Regime C ℝ forward-error theorems for `@rattle_dsp_proofs//math_f32/sleef_opt`
+-- (`sin`/`cos`, `cbrt`, `atan`, 0 axioms, composing `dsp_core` `Near`/`Estimate`
+-- with `sleef_base` FMA specs).
+-- Promoted from Kokkos (`Apache-2.0 WITH LLVM-exception`).
+
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use atom, follows, linear, ◌&◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use add_product, check, given, mul, sub
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-self, ulp
+from Rattle.sleef_base.specs use
+    sleef_atan_c0, sleef_atan_c1, sleef_atan_c2, sleef_atan_c3, sleef_atan_c4, sleef_atan_c5,
+    sleef_atan_c6, sleef_atan_c7, sleef_atan_poly_fma32, sleef_sin_c0, sleef_sin_c1, sleef_sin_c2,
+    sleef_sin_c3, sleef_sin_poly_fma32
+from RattleIeee.Arithmetic use mul as fmul, mul_add, sub as fsub
+from RattleIeee.Float use Float, binary32
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use whole, ◌*◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
+
+mod _ where
+  unfolding follows
+
+  -- 1. Forward error of `sleef_sin_poly_fma32 d s` (used by `sinf_u35_opt` & `cosf_u35_opt`):
+  --    u1 = fma(c3, s, c2), u2 = fma(u1, s, c1), u3 = fma(u2, s, c0),
+  --    res = fma(s * u3, d, d)
+  pub sleef_sin_poly_fma32_near :
+      (d s : Float) (sd sc : ℝ)
+      → IsFinite d → IsFinite s
+      → IsFinite sleef_sin_c3 → IsFinite sleef_sin_c2 → IsFinite sleef_sin_c1 → IsFinite sleef_sin_c0
+      → (real d ≤± sd) × (real s ≤± whole 1)
+      → (real sleef_sin_c3 ≤± sc) × (real sleef_sin_c2 ≤± sc)
+        × (real sleef_sin_c1 ≤± sc) × (real sleef_sin_c0 ≤± sc)
+      → (whole 4 * tiny ≤ℝ sc) × (whole 4 * sc ≤ℝ huge)
+      → (whole 4 * tiny ≤ℝ sc * sd) × (whole 4 * tiny ≤ℝ sd) × (whole 4 * sc * sd +ℝ sd ≤ℝ huge)
+      → Near (whole 4 * sc * sd +ℝ sd) (ulp binary32 * (whole 19 * sc * sd +ℝ sd))
+          (sleef_sin_poly_fma32 d s)
+          (real d +ℝ (real s * (real sleef_sin_c0 +ℝ (real sleef_sin_c1 +ℝ (real sleef_sin_c2 +ℝ real sleef_sin_c3 * real s) * real s) * real s)) * real d)
+  sleef_sin_poly_fma32_near d s sd sc fd fs fc3 fc2 fc1 fc0 bds bcs r1 r2 =
+      let es = given (Near-self (whole 1) s fs bds.1) in
+      let ed = given (Near-self sd d fd bds.0) in
+      let u1 = add_product binary32 (given (Near-self sc sleef_sin_c3 fc3 bcs.0)) es
+                   (given (Near-self sc sleef_sin_c2 fc2 bcs.1)) in
+      let u2 = add_product binary32 u1 es (given (Near-self sc sleef_sin_c1 fc1 bcs.2)) in
+      let u3 = add_product binary32 u2 es (given (Near-self sc sleef_sin_c0 fc0 bcs.3)) in
+      let su = mul binary32 es u3 in
+      let res = add_product binary32 su ed ed in
+      check res (linear (bds.0 & bds.1 & bcs.0 & bcs.1 & bcs.2 & bcs.3 & r1.0 & r1.1 & r2.0 & r2.1 & r2.2) (reify atom))
+
+  -- 2. Forward error of the Halley/Newton refinement step in `sleef_cbrt_poly_newton_fma32`:
+  --    resid = fma(y, x, -1.0), step = y - (two_thirds * y) * resid
+  pub sleef_cbrt_newton_fma32_near :
+      (y x c_neg1 c_23 : Float) (sy sx : ℝ)
+      → IsFinite y → IsFinite x → IsFinite c_neg1 → IsFinite c_23
+      → (real y ≤± sy) × (real x ≤± sx) × (real c_neg1 ≤± whole 1) × (real c_23 ≤± whole 1)
+      → (whole 4 * tiny ≤ℝ sy * sx) × (whole 4 * tiny ≤ℝ sy) × (whole 4 * tiny ≤ℝ sy * (sy * sx +ℝ whole 1))
+      → (sy * sx +ℝ whole 1 ≤ℝ huge) × (whole 4 * (sy * (sy * sx +ℝ whole 1)) +ℝ sy ≤ℝ huge)
+      → Near (sy +ℝ sy * (sy * sx +ℝ whole 1))
+          (ulp binary32 * (whole 2 * sy +ℝ whole 5 * sy * (sy * sx +ℝ whole 1)))
+          (fsub binary32 y (fmul binary32 (fmul binary32 c_23 y) (mul_add binary32 y x c_neg1)))
+          (real y -ℝ (real c_23 * real y) * (real c_neg1 +ℝ real y * real x))
+  sleef_cbrt_newton_fma32_near y x c_neg1 c_23 sy sx fy fx fn1 f23 bds r1 r2 =
+      let ey = given (Near-self sy y fy bds.0) in
+      let ex = given (Near-self sx x fx bds.1) in
+      let en1 = given (Near-self (whole 1) c_neg1 fn1 bds.2) in
+      let e23 = given (Near-self (whole 1) c_23 f23 bds.3) in
+      let resid = add_product binary32 ey ex en1 in
+      let ty = mul binary32 e23 ey in
+      let corr = mul binary32 ty resid in
+      let step = sub binary32 ey corr in
+      check step (linear (bds.0 & bds.1 & bds.2 & bds.3 & r1.0 & r1.1 & r1.2 & r2.0 & r2.1) (reify atom))
+
+  -- 3. Forward error of Estrin degree-7 polynomial `sleef_atan_poly_fma32 s t` on |s| <= 1, |t| <= 1:
+  pub sleef_atan_poly_fma32_near :
+      (s t : Float) (sc : ℝ)
+      → IsFinite s → IsFinite t
+      → IsFinite sleef_atan_c7 → IsFinite sleef_atan_c6 → IsFinite sleef_atan_c5 → IsFinite sleef_atan_c4
+      → IsFinite sleef_atan_c3 → IsFinite sleef_atan_c2 → IsFinite sleef_atan_c1 → IsFinite sleef_atan_c0
+      → (real s ≤± whole 1) × (real t ≤± whole 1)
+      → (real sleef_atan_c7 ≤± sc) × (real sleef_atan_c6 ≤± sc)
+        × (real sleef_atan_c5 ≤± sc) × (real sleef_atan_c4 ≤± sc)
+        × (real sleef_atan_c3 ≤± sc) × (real sleef_atan_c2 ≤± sc)
+        × (real sleef_atan_c1 ≤± sc) × (real sleef_atan_c0 ≤± sc)
+      → (whole 4 * tiny ≤ℝ sc) × (whole 16 * sc +ℝ whole 2 ≤ℝ huge)
+      → Near (whole 1 +ℝ whole 8 * sc) (ulp binary32 * (whole 1 +ℝ whole 64 * sc))
+          (sleef_atan_poly_fma32 s t)
+          (real s +ℝ real s * (real t * (
+            (((real sleef_atan_c0 +ℝ real t * real sleef_atan_c1) +ℝ (real t * real t) * (real sleef_atan_c2 +ℝ real t * real sleef_atan_c3))
+             +ℝ ((real t * real t) * (real t * real t)) * ((real sleef_atan_c4 +ℝ real t * real sleef_atan_c5) +ℝ (real t * real t) * (real sleef_atan_c6 +ℝ real t * real sleef_atan_c7))))))
+  sleef_atan_poly_fma32_near s t sc fs ft fc7 fc6 fc5 fc4 fc3 fc2 fc1 fc0 bst bcs rng =
+      let es = given (Near-self (whole 1) s fs bst.0) in
+      let et = given (Near-self (whole 1) t ft bst.1) in
+      let et2 = mul binary32 et et in
+      let et4 = mul binary32 et2 et2 in
+      let h1 = add_product binary32 et (given (Near-self sc sleef_atan_c7 fc7 bcs.0)) (given (Near-self sc sleef_atan_c6 fc6 bcs.1)) in
+      let h0 = add_product binary32 et (given (Near-self sc sleef_atan_c5 fc5 bcs.2)) (given (Near-self sc sleef_atan_c4 fc4 bcs.3)) in
+      let phi = add_product binary32 et2 h1 h0 in
+      let l1 = add_product binary32 et (given (Near-self sc sleef_atan_c3 fc3 bcs.4)) (given (Near-self sc sleef_atan_c2 fc2 bcs.5)) in
+      let l0 = add_product binary32 et (given (Near-self sc sleef_atan_c1 fc1 bcs.6)) (given (Near-self sc sleef_atan_c0 fc0 bcs.7)) in
+      let plo = add_product binary32 et2 l1 l0 in
+      let u = add_product binary32 et4 phi plo in
+      let tu = mul binary32 et u in
+      let res = add_product binary32 es tu es in
+      check res (linear (bst.0 & bst.1 & bcs.0 & bcs.1 & bcs.2 & bcs.3 & bcs.4 & bcs.5 & bcs.6 & bcs.7 & rng.0 & rng.1) (reify atom))

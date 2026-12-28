@@ -1,19 +1,24 @@
 -- Cleanroom 0-axiom IEEE-754 binary64 finite-canonicalization lemmas for clamped
--- 8-bin magic-2^52 floor-to-u32 centroid projection (companion to `dsp_core.specs.CellHash`
--- and `dsp_core::clamp_axis_u32`).
--- Promoted from jbikker/tinybvh (`MIT`).
+-- 8-bin and general-u32 magic-2^52 floor-to-u32 centroid projection (companion to
+-- `dsp_core.specs.CellHash` and `dsp_core::clamp_axis_u32`).
+-- Promoted from jbikker/tinybvh (`MIT`) and Cabana (`BSD-3-Clause`).
 
-pub from Rattle.dsp_core.specs.CellHash use axis_bin, magic52_64, seven64
+pub from Rattle.dsp_core.specs.CellHash use axis_bin, magic52_64, of_int_u32, seven64
 
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌^◌
 from Rattle.dsp_core.specs.Lanes use zero64
 from Rattle.dsp_core.specs.Lemmas.ErrorFloats use
     IsFinite, add_rounds, le_true, real, rounding_error
 from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
     atom, follows as rfollows, linear, of_≡, ◌&◌ as ◌&r◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.ErrorReals use up_to
+from RattleFloats.Proofs.Whole use of_int_exact
 from RattleFloats.Value use val
 from RattleIeee.Arithmetic use add
 from RattleIeee.Compare use le
 from RattleIeee.Float use Float, binary64
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_field
 from reals.Field.CompleteField use rat, whole, 𝟘
 from reals.Rational.Rat use 𝟘 as 𝟘ℚ, ◌//◌
@@ -106,5 +111,107 @@ add_clamped07_magic52_finite fl =
     let fm : IsFinite magic52_64 = grind in
     let step = add_rounds binary64 _ magic52_64 fb fm in
     let (fsum, _) = rounding_error step (whole 4503599627370503)
+        (unfold rfollows in linear (rb &r of_≡ real_magic52_64) (reify atom)) in
+    fsum
+
+-- ============================================================================
+-- General-u32 magic-2^52 floor-to-u32 finite canonicalization
+-- Promoted from Cabana (`BSD-3-Clause`).
+-- ============================================================================
+
+-- Any binary64 float clamped to [0, n_axis - 1] (with 0 < n_axis < 2^32) is
+-- finite and bounded by 2^32, via `RattleFloats.Proofs.Whole.of_int_exact`.
+pub clamped_u32_finite_bound :
+    (fl : Float) (n_axis : ℕ)
+    → 0 < n_axis → n_axis < 2 ^ 32
+    → let max_f = of_int_u32 (n_axis - 1) in
+      let a = cond (le zero64 fl) fl zero64 in
+      let b = cond (le a max_f) a max_f in
+      IsFinite b × (real b ≤± whole 4294967296)
+clamped_u32_finite_bound fl n_axis hpos hlt = go_lo (le zero64 fl) refl
+  where
+    m : ℕ
+    m = n_axis - 1
+
+    max_f : Float
+    max_f = of_int_u32 m
+
+    f0 : IsFinite zero64
+    f0 = grind
+
+    fmax : IsFinite max_f
+    fmax = (of_int_exact (pos m) omega).0.0
+
+    real_max : real max_f ≡ whole {R = ℝ} m
+    real_max = ap rat (of_int_exact (pos m) omega).1
+
+    r0 : real zero64 ≤± whole 4294967296
+    r0 = unfold rfollows in linear (of_≡ real_zero64) (reify atom)
+
+    rmax : real max_f ≤± whole 4294967296
+    rmax = unfold rfollows in linear (up_to 4294967296 m omega &r of_≡ real_max) (reify atom)
+
+    go_hi :
+        (h_pos : le zero64 fl ≡ true)
+        → (ea : cond (le zero64 fl) fl zero64 ≡ fl)
+        → (c : Bool) → le fl max_f ≡ c
+        → let a = cond (le zero64 fl) fl zero64 in
+          let b = cond (le a max_f) a max_f in
+          IsFinite b × (real b ≤± whole 4294967296)
+    go_hi _ ea false h_gt =
+        let eb : cond (le (cond (le zero64 fl) fl zero64) max_f) (cond (le zero64 fl) fl zero64) max_f ≡ max_f =
+            ap (λ a. cond (le a max_f) a max_f) ea ∙ ap (λ c. cond c fl max_f) h_gt in
+        (subst⁻¹ IsFinite eb fmax, subst⁻¹ (λ x. real x ≤± whole 4294967296) eb rmax)
+    go_hi h_pos ea true h_le_max =
+        let eb : cond (le (cond (le zero64 fl) fl zero64) max_f) (cond (le zero64 fl) fl zero64) max_f ≡ fl =
+            ap (λ a. cond (le a max_f) a max_f) ea ∙ ap (λ c. cond c fl max_f) h_le_max in
+        let ffl : IsFinite fl = grind only (h_pos, h_le_max, f0, fmax) in
+        let lo = le_true zero64 fl f0 ffl h_pos in
+        let hi = le_true fl max_f ffl fmax h_le_max in
+        let rb : real fl ≤± whole 4294967296 =
+            unfold rfollows in linear (lo &r hi &r of_≡ real_zero64 &r rmax) (reify atom) in
+        (subst⁻¹ IsFinite eb ffl, subst⁻¹ (λ x. real x ≤± whole 4294967296) eb rb)
+
+    go_zero :
+        (ea : cond (le zero64 fl) fl zero64 ≡ zero64)
+        → (c : Bool) → le zero64 max_f ≡ c
+        → let a = cond (le zero64 fl) fl zero64 in
+          let b = cond (le a max_f) a max_f in
+          IsFinite b × (real b ≤± whole 4294967296)
+    go_zero ea true h_z =
+        let eb : cond (le (cond (le zero64 fl) fl zero64) max_f) (cond (le zero64 fl) fl zero64) max_f ≡ zero64 =
+            ap (λ a. cond (le a max_f) a max_f) ea ∙ ap (λ c. cond c zero64 max_f) h_z in
+        (subst⁻¹ IsFinite eb f0, subst⁻¹ (λ x. real x ≤± whole 4294967296) eb r0)
+    go_zero ea false h_z =
+        let eb : cond (le (cond (le zero64 fl) fl zero64) max_f) (cond (le zero64 fl) fl zero64) max_f ≡ max_f =
+            ap (λ a. cond (le a max_f) a max_f) ea ∙ ap (λ c. cond c zero64 max_f) h_z in
+        (subst⁻¹ IsFinite eb fmax, subst⁻¹ (λ x. real x ≤± whole 4294967296) eb rmax)
+
+    go_lo :
+        (c : Bool) → le zero64 fl ≡ c
+        → let a = cond (le zero64 fl) fl zero64 in
+          let b = cond (le a max_f) a max_f in
+          IsFinite b × (real b ≤± whole 4294967296)
+    go_lo false h_neg =
+        let ea : cond (le zero64 fl) fl zero64 ≡ zero64 = ap (λ c. cond c fl zero64) h_neg in
+        go_zero ea (le zero64 max_f) refl
+    go_lo true h_pos =
+        let ea : cond (le zero64 fl) fl zero64 ≡ fl = ap (λ c. cond c fl zero64) h_pos in
+        go_hi h_pos ea (le fl max_f) refl
+
+-- Adding `magic52_64` (= 2^52) to any float clamped to [0, n_axis - 1] (0 < n_axis < 2^32)
+-- is guaranteed finite, so `canonicalize` is the identity on the sum.
+pub add_clamped_u32_magic52_finite :
+    (fl : Float) (n_axis : ℕ)
+    → 0 < n_axis → n_axis < 2 ^ 32
+    → let max_f = of_int_u32 (n_axis - 1) in
+      let a = cond (le zero64 fl) fl zero64 in
+      let b = cond (le a max_f) a max_f in
+      IsFinite (add binary64 b magic52_64)
+add_clamped_u32_magic52_finite fl n_axis hpos hlt =
+    let (fb, rb) = clamped_u32_finite_bound fl n_axis hpos hlt in
+    let fm : IsFinite magic52_64 = grind in
+    let step = add_rounds binary64 _ magic52_64 fb fm in
+    let (fsum, _) = rounding_error step (whole 4503603922337792)
         (unfold rfollows in linear (rb &r of_≡ real_magic52_64) (reify atom)) in
     fsum

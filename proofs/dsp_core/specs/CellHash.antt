@@ -17,6 +17,9 @@ magic52_64 = of_bits binary64 0x4330000000000000
 abbrev pub seven64 : Float
 seven64 = of_int binary64 (pos 7)
 
+abbrev pub of_int_u32 : ℕ → Float
+of_int_u32 n = of_int binary64 (pos n)
+
 abbrev pub axis_bin : Float → Float → Float → ℕ → ℕ
 axis_bin val origin inv_dx n_axis =
     let scaled = mul binary64 (sub binary64 val origin) inv_dx in

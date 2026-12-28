@@ -2,7 +2,7 @@
 -- Specifications for `cabana_kernels`.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌
-pub from Rattle.dsp_core.specs.CellHash use axis_bin, magic52_64
+pub from Rattle.dsp_core.specs.CellHash use axis_bin, magic52_64, of_int_u32
 pub from Rattle.dsp_core.specs.Lanes use U32_MOD, lane_f64, zero64
 from RattleIeee.Arithmetic use add, mul, sub
 from RattleIeee.Compare use lt
@@ -24,6 +24,14 @@ verlet_mask_spec xi yi zi xj yj zj rcut2 =
     let dz = sub binary64 zj zi in
     let d2 = add binary64 (add binary64 (mul binary64 dx dx) (mul binary64 dy dy)) (mul binary64 dz dz) in
     cond (lt d2 rcut2) 1 0
+
+abbrev pub verlet_mask_u64_spec : Float → Float → Float → Float → Float → Float → Float → ℕ
+verlet_mask_u64_spec xi yi zi xj yj zj rcut2 =
+    let dx = sub binary64 xj xi in
+    let dy = sub binary64 yj yi in
+    let dz = sub binary64 zj zi in
+    let d2 = add binary64 (add binary64 (mul binary64 dx dx) (mul binary64 dy dy)) (mul binary64 dz dz) in
+    cond (lt d2 rcut2) 0xffffffffffffffff 0
 
 -- Exact ℕ 3D row-major grid linearization (without u32 wrap)
 abbrev pub cell_idx_3d_nat : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ

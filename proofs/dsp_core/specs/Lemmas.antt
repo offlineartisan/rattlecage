@@ -51,3 +51,5 @@ pub mod RasterGeom
 pub mod SqrtMono32
 pub mod SortSearch
 pub mod QuadrangleDp
+pub mod Morton
+pub mod TensorProductAlgebra

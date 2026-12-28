@@ -23,6 +23,9 @@ half32 = of_bits binary32 1056964608
 abbrev pub zero64 : Float
 zero64 = of_bits binary64 0
 
+abbrev pub half64 : Float
+half64 = of_bits binary64 4602678819172646912
+
 abbrev pub one64 : Float
 one64 = of_bits binary64 4607182418800017408
 

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "half_convert",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//dsp_core",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "half_convert_test",
+    size = "small",
+    crate = ":half_convert",
+    o3 = True,
+    proved = True,
+)

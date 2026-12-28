@@ -1,0 +1,1059 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
+from Rattle.dsp_core.specs.Lemmas.Canon use
+    abs-canon, add-canon-l, add-canon-r, canon, canon-idem, canon_cond, cond_canon_l,
+    lt-abs-canon-l, lt-abs-canon-r, lt_canon_l, lt_canon_r, mul-canon-l, mul-canon-r,
+    sub-canon-l, sub-canon-r
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
+    atom as r_atom, follows as r_follows, linear, ◌&◌ as ◌&ℝ◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use add as est_add, check, given, mul as est_mul, sub as est_sub
+from Rattle.dsp_core.specs.Lemmas.GridIndex use idx2d_lt
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-neg, Near-self, ulp
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use splat_lane_eq
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
+    clane_f64_set_other, clane_f64_set_same, elem_lane_f64, simd_abs64, simd_add64_cc,
+    simd_add64_rc, simd_lt64, simd_mul64_cc, simd_mul64_rc, simd_op64, simd_select64,
+    simd_sub64_cc, simd_sub64_rc
+from Rattle.parthenon_kernels.specs use res_eighth_q, restrict_avg_3d_q
+use Rattle.parthenon_prolong.crate.needs
+from Rattle.parthenon_prolong.specs use
+    pro_grid3d_idx, pro_neg_qtr64, pro_qtr64, pro_qtr_q, pro_wa64, pro_wa_q, pro_wb64,
+    pro_wb_q, pro_wc64, pro_wc_q, prolong_minmod_c000_spec, prolong_minmod_c001_spec,
+    prolong_minmod_c010_spec, prolong_minmod_c011_spec, prolong_minmod_c100_spec,
+    prolong_minmod_c101_spec, prolong_minmod_c110_spec, prolong_minmod_c111_spec,
+    prolong_minmod_pos_q, prolong_minmod_slope_spec, prolong_quad1d_hi_q, prolong_quad1d_hi_spec,
+    prolong_quad1d_lo_q, prolong_quad1d_lo_spec, prolong_quad_3d_child_spec,
+    prolong_quad_3d_naive_q, prolong_quad_3d_sep_q, prolong_quad_i_spec, prolong_quad_ij_spec
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Value use val
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use lt as flt
+from RattleIeee.Float use Float, binary64, canonicalize, with_sign
+from native.List use elements, length, length-set, length-zip_with, set
+from native.Nat use mul-le-mul_right
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, whole, 𝟘 as 𝟘ℝ, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Rat use
+    nat, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌//◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatLaws use //-mul, //_nonneg, nat-add, ≤_dec
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, auto, canon, elements)
+
+-- ============================================================================
+-- Helper lemmas for 3D row-major indexing (reusing `dsp_core` `idx2d_lt`)
+-- ============================================================================
+
+grid3d_row_bound : (nk nj ni k j : ℕ) → k < nk → j < nj → (k * nj + j) * ni + ni ≤ nk * nj * ni
+grid3d_row_bound nk nj ni k j hk hj =
+    let hkj : k * nj + j < nk * nj = idx2d_lt j k nj nk hj hk in
+    let hle : (k * nj + j + 1) * ni ≤ (nk * nj) * ni = mul-le-mul_right ni omega in
+    omega hle
+
+grid3d_row_lt : (nk nj ni k j : ℕ) → k < nk → j < nj → (k * nj + j) * ni ≤ nk * nj * ni
+grid3d_row_lt nk nj ni k j hk hj =
+    let hb = grid3d_row_bound nk nj ni k j hk hj in
+    omega hb
+
+grid3d_row_disjoint_lt : (fnj fni k1 j1 k2 j2 : ℕ)
+    → j1 < fnj → j2 < fnj
+    → ((k1 < k2) ⊎ ((k1 ≡ k2) × (j1 < j2)))
+    → (k1 * fnj + j1) * fni + fni ≤ (k2 * fnj + j2) * fni
+grid3d_row_disjoint_lt fnj fni k1 j1 k2 j2 hj1 hj2 hord =
+    let hkj : k1 * fnj + j1 + 1 ≤ k2 * fnj + j2 =
+        elim hord [
+          | inl hk ↦
+              let hm : (k1 + 1) * fnj ≤ k2 * fnj = mul-le-mul_right fnj omega in
+              omega (hm, hj1)
+          | inr (eqk, hj) ↦
+              let heqm : k1 * fnj ≡ k2 * fnj = ap (λ x. x * fnj) eqk in
+              omega (heqm, hj)
+        ] in
+    let hm2 : (k1 * fnj + j1 + 1) * fni ≤ (k2 * fnj + j2) * fni = mul-le-mul_right fni hkj in
+    omega hm2
+
+row_match : (fnj fni k1 j1 k2 j2 r : ℕ) → k1 ≡ k2 → j1 ≡ j2 → r ≡ (k2 * fnj + j2) * fni → (k1 * fnj + j1) * fni ≡ r
+row_match fnj fni k1 j1 k2 j2 r hk hj hr =
+    ap (λ x. (x * fnj + j1) * fni) hk ∙ ap (λ y. (k2 * fnj + y) * fni) hj ∙ sym hr
+
+pub grid3d_row-overflow_mul-result {𝓁} : needs.grid3d_row-overflow_mul-result-goal {𝓁}
+grid3d_row-overflow_mul-result known =
+    let hk : known.args.k < known.args.nk = known.requires.0 in
+    let hj : known.args.j < known.args.nj = known.requires.1 in
+    let hni : 1 ≤ known.args.ni = known.requires.2 in
+    let htot : known.args.nk * known.args.nj * known.args.ni ≡ known.args.total = known.requires.3 in
+    let hkj : known.args.k * known.args.nj + known.args.j < known.args.nk * known.args.nj =
+        idx2d_lt known.args.j known.args.k known.args.nj known.args.nk hj hk in
+    let hle : (known.args.nk * known.args.nj) * 1 ≤ (known.args.nk * known.args.nj) * known.args.ni =
+        grind only hni in
+    omega (hkj, hle, htot)
+
+pub grid3d_row-overflow_add-result {𝓁} : needs.grid3d_row-overflow_add-result-goal {𝓁}
+grid3d_row-overflow_add-result known =
+    let hkj : known.args.k * known.args.nj + known.args.j < known.args.nk * known.args.nj =
+        idx2d_lt known.args.j known.args.k known.args.nj known.args.nk known.requires.1 known.requires.0 in
+    let hni : 1 ≤ known.args.ni = known.requires.2 in
+    let hle : (known.args.nk * known.args.nj) * 1 ≤ (known.args.nk * known.args.nj) * known.args.ni =
+        grind only hni in
+    omega (hkj, hle, known.requires.3)
+
+pub grid3d_row-overflow_mul-result-2 {𝓁} : needs.grid3d_row-overflow_mul-result-2-goal {𝓁}
+grid3d_row-overflow_mul-result-2 known =
+    let hb = grid3d_row_bound known.args.nk known.args.nj known.args.ni known.args.k known.args.j
+        known.requires.0 known.requires.1 in
+    omega (hb, known.requires.3)
+
+pub grid3d_row-returns-clause-bound {𝓁} : needs.grid3d_row-returns-clause-bound-goal {𝓁}
+grid3d_row-returns-clause-bound known =
+    let hb = grid3d_row_bound known.args.nk known.args.nj known.args.ni known.args.k known.args.j
+        known.requires.0 known.requires.1 in
+    omega (hb, known.requires.3)
+
+-- ============================================================================
+-- 1. ProlongateSharedMinMod proofs (0 ULP scalar == f64x4)
+-- ============================================================================
+
+pub prolong_minmod_slope_f64x4-returns {𝓁} : needs.prolong_minmod_slope_f64x4-returns-goal {𝓁}
+prolong_minmod_slope_f64x4-returns known l lt =
+    let fc = lane_f64 known.args.fc l in
+    let fm = lane_f64 known.args.fm l in
+    let fp = lane_f64 known.args.fp l in
+    let hz = splat_lane_eq 4 zero64 known.splat-zero.result l known.splat-zero.ensures.value lt in
+    let hq = splat_lane_eq 4 pro_qtr64 known.splat-qtr.result l known.splat-qtr.ensures.value lt in
+    let hnq = splat_lane_eq 4 pro_neg_qtr64 known.splat-neg_qtr.result l known.splat-neg_qtr.ensures.value lt in
+    let dm = sub binary64 fc fm in
+    let dp = sub binary64 fp fc in
+    let am = with_sign false dm in
+    let ap_v = with_sign false dp in
+    let hdm = simd_op64 (sub binary64) known.args.fc known.args.fm known.sub-dm.result l known.sub-dm.ensures.value omega omega in
+    let hdp = simd_op64 (sub binary64) known.args.fp known.args.fc known.sub-dp.result l known.sub-dp.ensures.value omega omega in
+    let ham_raw = simd_abs64 known.sub-dm.result known.abs-am.result l known.abs-am.ensures.value omega in
+    let hap_raw = simd_abs64 known.sub-dp.result known.abs-ap.result l known.abs-ap.ensures.value omega in
+    let ham : clane_f64 known.abs-am.result l ≡ canonicalize am =
+        ap canonicalize ham_raw ∙ sym (abs-canon (lane_f64 known.sub-dm.result l)) ∙ ap (λ x. canonicalize (with_sign false x)) hdm in
+    let hap : clane_f64 known.abs-ap.result l ≡ canonicalize ap_v =
+        ap canonicalize hap_raw ∙ sym (abs-canon (lane_f64 known.sub-dp.result l)) ∙ ap (λ x. canonicalize (with_sign false x)) hdp in
+    let hlt_mag : _ ≡ flt ap_v am =
+        simd_lt64 known.abs-ap.result known.abs-am.result known.simd_lt.result l known.simd_lt.ensures.value omega omega
+        ∙ ap (λ x. flt x (lane_f64 known.abs-am.result l)) hap_raw
+        ∙ ap (flt (with_sign false (lane_f64 known.sub-dp.result l))) ham_raw
+        ∙ sym (lt-abs-canon-l (lane_f64 known.sub-dp.result l) (with_sign false (lane_f64 known.sub-dm.result l)))
+        ∙ ap (λ x. flt (with_sign false x) (with_sign false (lane_f64 known.sub-dm.result l))) hdp
+        ∙ sym (lt-abs-canon-r ap_v (lane_f64 known.sub-dm.result l))
+        ∙ ap (λ x. flt ap_v (with_sign false x)) hdm in
+    let hlen_m = ap length known.simd_lt.ensures.value ∙ length-zip_with flt known.abs-ap.result known.abs-am.result in
+    let mag_spec = cond (flt ap_v am) ap_v am in
+    let hmag : clane_f64 known.select-mag.result l ≡ canonicalize mag_spec =
+        ap canonicalize (simd_select64 known.simd_lt.result known.abs-ap.result known.abs-am.result known.select-mag.result l known.select-mag.ensures.value (omega hlen_m) omega omega)
+        ∙ canon_cond _ (lane_f64 known.abs-ap.result l) (lane_f64 known.abs-am.result l)
+        ∙ ap (λ b. cond b (clane_f64 known.abs-ap.result l) (clane_f64 known.abs-am.result l)) hlt_mag
+        ∙ ap (λ x. cond (flt ap_v am) x (clane_f64 known.abs-am.result l)) hap
+        ∙ ap (cond (flt ap_v am) (canonicalize ap_v)) ham
+        ∙ sym (canon_cond (flt ap_v am) ap_v am) in
+    let hlt_dm : _ ≡ flt dm zero64 =
+        simd_lt64 known.sub-dm.result known.splat-zero.result known.simd_lt-dm_neg.result l known.simd_lt-dm_neg.ensures.value omega omega
+        ∙ ap (flt (lane_f64 known.sub-dm.result l)) hz
+        ∙ sym (lt_canon_l (lane_f64 known.sub-dm.result l) zero64)
+        ∙ ap (λ x. flt x zero64) hdm in
+    let hlt_dp : _ ≡ flt dp zero64 =
+        simd_lt64 known.sub-dp.result known.splat-zero.result known.simd_lt-dp_neg.result l known.simd_lt-dp_neg.ensures.value omega omega
+        ∙ ap (flt (lane_f64 known.sub-dp.result l)) hz
+        ∙ sym (lt_canon_l (lane_f64 known.sub-dp.result l) zero64)
+        ∙ ap (λ x. flt x zero64) hdp in
+    let hlen_dm = ap length known.simd_lt-dm_neg.ensures.value ∙ length-zip_with flt known.sub-dm.result known.splat-zero.result in
+    let hlen_dp = ap length known.simd_lt-dp_neg.ensures.value ∙ length-zip_with flt known.sub-dp.result known.splat-zero.result in
+    let hsc_neg : lane_f64 known.select-sc_neg.result l ≡ cond (flt dp zero64) pro_neg_qtr64 zero64 =
+        simd_select64 known.simd_lt-dp_neg.result known.splat-neg_qtr.result known.splat-zero.result known.select-sc_neg.result l known.select-sc_neg.ensures.value (omega hlen_dp) omega omega
+        ∙ ap (λ b. cond b (lane_f64 known.splat-neg_qtr.result l) (lane_f64 known.splat-zero.result l)) hlt_dp
+        ∙ ap (λ x. cond (flt dp zero64) x (lane_f64 known.splat-zero.result l)) hnq
+        ∙ ap (cond (flt dp zero64) pro_neg_qtr64) hz in
+    let hsc_pos : lane_f64 known.select-sc_pos.result l ≡ cond (flt dp zero64) zero64 pro_qtr64 =
+        simd_select64 known.simd_lt-dp_neg.result known.splat-zero.result known.splat-qtr.result known.select-sc_pos.result l known.select-sc_pos.ensures.value (omega hlen_dp) omega omega
+        ∙ ap (λ b. cond b (lane_f64 known.splat-zero.result l) (lane_f64 known.splat-qtr.result l)) hlt_dp
+        ∙ ap (λ x. cond (flt dp zero64) x (lane_f64 known.splat-qtr.result l)) hz
+        ∙ ap (cond (flt dp zero64) zero64) hq in
+    let sc_spec = cond (flt dm zero64) (cond (flt dp zero64) pro_neg_qtr64 zero64) (cond (flt dp zero64) zero64 pro_qtr64) in
+    let hsc : lane_f64 known.select-sc.result l ≡ sc_spec =
+        simd_select64 known.simd_lt-dm_neg.result known.select-sc_neg.result known.select-sc_pos.result known.select-sc.result l known.select-sc.ensures.value (omega hlen_dm) omega omega
+        ∙ ap (λ b. cond b (lane_f64 known.select-sc_neg.result l) (lane_f64 known.select-sc_pos.result l)) hlt_dm
+        ∙ ap (λ x. cond (flt dm zero64) x (lane_f64 known.select-sc_pos.result l)) hsc_neg
+        ∙ ap (cond (flt dm zero64) (cond (flt dp zero64) pro_neg_qtr64 zero64)) hsc_pos in
+    simd_mul64_rc known.select-sc.result known.select-mag.result known.mul.result l known.mul.ensures.value omega omega
+    ∙ ap (λ a. mul binary64 a (clane_f64 known.select-mag.result l)) hsc
+    ∙ ap (mul binary64 sc_spec) hmag
+    ∙ mul-canon-r binary64 sc_spec mag_spec
+
+pub prolong_minmod_cell_f64x4-returns {𝓁} : needs.prolong_minmod_cell_f64x4-returns-goal {𝓁}
+prolong_minmod_cell_f64x4-returns known l lt =
+    let c = lane_f64 known.args.fc l in
+    let s1 = prolong_minmod_slope_spec c (lane_f64 known.args.fxm l) (lane_f64 known.args.fxp l) in
+    let s2 = prolong_minmod_slope_spec c (lane_f64 known.args.fym l) (lane_f64 known.args.fyp l) in
+    let s3 = prolong_minmod_slope_spec c (lane_f64 known.args.fzm l) (lane_f64 known.args.fzp l) in
+    let hs1 = known.prolong_minmod_slope_f64x4-s1.ensures.value l lt in
+    let hs2 = known.prolong_minmod_slope_f64x4-s2.ensures.value l lt in
+    let hs3 = known.prolong_minmod_slope_f64x4-s3.ensures.value l lt in
+    let hp12 = simd_add64_cc known.prolong_minmod_slope_f64x4-s1.result known.prolong_minmod_slope_f64x4-s2.result known.add-p12.result l known.add-p12.ensures.value omega omega
+        ∙ ap (λ a. add binary64 a (clane_f64 known.prolong_minmod_slope_f64x4-s2.result l)) hs1
+        ∙ ap (add binary64 s1) hs2 in
+    let hm12 = simd_sub64_cc known.prolong_minmod_slope_f64x4-s1.result known.prolong_minmod_slope_f64x4-s2.result known.sub-m12.result l known.sub-m12.ensures.value omega omega
+        ∙ ap (λ a. sub binary64 a (clane_f64 known.prolong_minmod_slope_f64x4-s2.result l)) hs1
+        ∙ ap (sub binary64 s1) hs2 in
+    let hppp = simd_add64_cc known.add-p12.result known.prolong_minmod_slope_f64x4-s3.result known.add-ppp.result l known.add-ppp.ensures.value omega omega
+        ∙ ap (λ a. add binary64 a (clane_f64 known.prolong_minmod_slope_f64x4-s3.result l)) hp12
+        ∙ ap (add binary64 (add binary64 s1 s2)) hs3 in
+    let hppm = simd_sub64_cc known.add-p12.result known.prolong_minmod_slope_f64x4-s3.result known.sub-ppm.result l known.sub-ppm.ensures.value omega omega
+        ∙ ap (λ a. sub binary64 a (clane_f64 known.prolong_minmod_slope_f64x4-s3.result l)) hp12
+        ∙ ap (sub binary64 (add binary64 s1 s2)) hs3 in
+    let hpmp = simd_add64_cc known.sub-m12.result known.prolong_minmod_slope_f64x4-s3.result known.add-pmp.result l known.add-pmp.ensures.value omega omega
+        ∙ ap (λ a. add binary64 a (clane_f64 known.prolong_minmod_slope_f64x4-s3.result l)) hm12
+        ∙ ap (add binary64 (sub binary64 s1 s2)) hs3 in
+    let hpmm = simd_sub64_cc known.sub-m12.result known.prolong_minmod_slope_f64x4-s3.result known.sub-pmm.result l known.sub-pmm.ensures.value omega omega
+        ∙ ap (λ a. sub binary64 a (clane_f64 known.prolong_minmod_slope_f64x4-s3.result l)) hm12
+        ∙ ap (sub binary64 (sub binary64 s1 s2)) hs3 in
+    (simd_sub64_rc known.args.fc known.add-ppp.result known.sub.result l known.sub.ensures.value omega omega ∙ ap (sub binary64 c) hppp,
+     simd_add64_rc known.args.fc known.sub-pmm.result known.add.result l known.add.ensures.value omega omega ∙ ap (add binary64 c) hpmm,
+     simd_sub64_rc known.args.fc known.add-pmp.result known.sub-2.result l known.sub-2.ensures.value omega omega ∙ ap (sub binary64 c) hpmp,
+     simd_add64_rc known.args.fc known.sub-ppm.result known.add-2.result l known.add-2.ensures.value omega omega ∙ ap (add binary64 c) hppm,
+     simd_sub64_rc known.args.fc known.sub-ppm.result known.sub-3.result l known.sub-3.ensures.value omega omega ∙ ap (sub binary64 c) hppm,
+     simd_add64_rc known.args.fc known.add-pmp.result known.add-3.result l known.add-3.ensures.value omega omega ∙ ap (add binary64 c) hpmp,
+     simd_sub64_rc known.args.fc known.sub-pmm.result known.sub-4.result l known.sub-4.ensures.value omega omega ∙ ap (sub binary64 c) hpmm,
+     simd_add64_rc known.args.fc known.add-ppp.result known.add-4.result l known.add-4.ensures.value omega omega ∙ ap (add binary64 c) hppp)
+
+pub prolong_minmod_3d_batch_base-pmm_base-preserved {𝓁} : needs.prolong_minmod_3d_batch_base-pmm_base-preserved-goal {𝓁}
+prolong_minmod_3d_batch_base-pmm_base-preserved known =
+    let i = known.pmm_base.i in
+    let prev = known.pmm_base.invariant.9 in
+    let v = known.prolong_minmod_cell_scalar-v0.result in
+    (omega,
+     omega (length-set known.pmm_base.c000 i v.0),
+     omega (length-set known.pmm_base.c001 i v.1),
+     omega (length-set known.pmm_base.c010 i v.2),
+     omega (length-set known.pmm_base.c011 i v.3),
+     omega (length-set known.pmm_base.c100 i v.4),
+     omega (length-set known.pmm_base.c101 i v.5),
+     omega (length-set known.pmm_base.c110 i v.6),
+     omega (length-set known.pmm_base.c111 i v.7),
+     λ k hlt.
+        let c : (k < i) ⊎ (k ≡ i) = omega in
+        elim c [
+          | inl lt_i ↦
+              let ne : k ≢ i = omega in
+              let p = prev k lt_i in
+              (clane_f64_set_other known.pmm_base.c000 i k v.0 ne ∙ p.0,
+               clane_f64_set_other known.pmm_base.c001 i k v.1 ne ∙ p.1,
+               clane_f64_set_other known.pmm_base.c010 i k v.2 ne ∙ p.2,
+               clane_f64_set_other known.pmm_base.c011 i k v.3 ne ∙ p.3,
+               clane_f64_set_other known.pmm_base.c100 i k v.4 ne ∙ p.4,
+               clane_f64_set_other known.pmm_base.c101 i k v.5 ne ∙ p.5,
+               clane_f64_set_other known.pmm_base.c110 i k v.6 ne ∙ p.6,
+               clane_f64_set_other known.pmm_base.c111 i k v.7 ne ∙ p.7)
+          | inr eq_i ↦
+              let hs = known.prolong_minmod_cell_scalar-v0.ensures.value in
+              let e0 = elem_lane_f64 known.args.fc.now i k known.element-fc.value eq_i known.element-fc.is in
+              let e1 = elem_lane_f64 known.args.fxm.now i k known.element-fxm.value eq_i known.element-fxm.is in
+              let e2 = elem_lane_f64 known.args.fxp.now i k known.element-fxp.value eq_i known.element-fxp.is in
+              let e3 = elem_lane_f64 known.args.fym.now i k known.element-fym.value eq_i known.element-fym.is in
+              let e4 = elem_lane_f64 known.args.fyp.now i k known.element-fyp.value eq_i known.element-fyp.is in
+              let e5 = elem_lane_f64 known.args.fzm.now i k known.element-fzm.value eq_i known.element-fzm.is in
+              let e6 = elem_lane_f64 known.args.fzp.now i k known.element-fzp.value eq_i known.element-fzp.is in
+              let s0 = ap (λ idx. clane_f64 (set known.pmm_base.c000 i v.0) idx) eq_i ∙ clane_f64_set_same known.pmm_base.c000 i v.0 omega in
+              let s1 = ap (λ idx. clane_f64 (set known.pmm_base.c001 i v.1) idx) eq_i ∙ clane_f64_set_same known.pmm_base.c001 i v.1 omega in
+              let s2 = ap (λ idx. clane_f64 (set known.pmm_base.c010 i v.2) idx) eq_i ∙ clane_f64_set_same known.pmm_base.c010 i v.2 omega in
+              let s3 = ap (λ idx. clane_f64 (set known.pmm_base.c011 i v.3) idx) eq_i ∙ clane_f64_set_same known.pmm_base.c011 i v.3 omega in
+              let s4 = ap (λ idx. clane_f64 (set known.pmm_base.c100 i v.4) idx) eq_i ∙ clane_f64_set_same known.pmm_base.c100 i v.4 omega in
+              let s5 = ap (λ idx. clane_f64 (set known.pmm_base.c101 i v.5) idx) eq_i ∙ clane_f64_set_same known.pmm_base.c101 i v.5 omega in
+              let s6 = ap (λ idx. clane_f64 (set known.pmm_base.c110 i v.6) idx) eq_i ∙ clane_f64_set_same known.pmm_base.c110 i v.6 omega in
+              let s7 = ap (λ idx. clane_f64 (set known.pmm_base.c111 i v.7) idx) eq_i ∙ clane_f64_set_same known.pmm_base.c111 i v.7 omega in
+              (grind_qf only (s0, hs.0, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s1, hs.1, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s2, hs.2, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s3, hs.3, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s4, hs.4, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s5, hs.5, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s6, hs.6, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s7, hs.7, e0, e1, e2, e3, e4, e5, e6))
+        ])
+
+pub prolong_minmod_3d_batch_opt-pmm_opt_main-preserved {𝓁} : needs.prolong_minmod_3d_batch_opt-pmm_opt_main-preserved-goal {𝓁}
+prolong_minmod_3d_batch_opt-pmm_opt_main-preserved known =
+    let i = known.pmm_opt_main.i in
+    let prev = known.pmm_opt_main.invariant.9 in
+    (omega, omega, omega, omega, omega, omega, omega, omega, omega, λ k hlt.
+        let c : (k < i) ⊎ (i ≤ k) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              (ap canonicalize (known.store_f64x4.ensures.before k lt_i) ∙ p.0,
+               ap canonicalize (known.store_f64x4-2.ensures.before k lt_i) ∙ p.1,
+               ap canonicalize (known.store_f64x4-3.ensures.before k lt_i) ∙ p.2,
+               ap canonicalize (known.store_f64x4-4.ensures.before k lt_i) ∙ p.3,
+               ap canonicalize (known.store_f64x4-5.ensures.before k lt_i) ∙ p.4,
+               ap canonicalize (known.store_f64x4-6.ensures.before k lt_i) ∙ p.5,
+               ap canonicalize (known.store_f64x4-7.ensures.before k lt_i) ∙ p.6,
+               ap canonicalize (known.store_f64x4-8.ensures.before k lt_i) ∙ p.7)
+          | inr ge_i ↦
+              let l = k - i in
+              let hl : l < 4 = omega in
+              let hk : i + l ≡ k = omega only ge_i in
+              let hres = known.prolong_minmod_cell_f64x4-v0.ensures.value l hl in
+              let l0 = known.load_f64x4.ensures.value l hl ∙ ap (lane_f64 known.args.fc.now) hk in
+              let l1 = known.load_f64x4-2.ensures.value l hl ∙ ap (lane_f64 known.args.fxm.now) hk in
+              let l2 = known.load_f64x4-3.ensures.value l hl ∙ ap (lane_f64 known.args.fxp.now) hk in
+              let l3 = known.load_f64x4-4.ensures.value l hl ∙ ap (lane_f64 known.args.fym.now) hk in
+              let l4 = known.load_f64x4-5.ensures.value l hl ∙ ap (lane_f64 known.args.fyp.now) hk in
+              let l5 = known.load_f64x4-6.ensures.value l hl ∙ ap (lane_f64 known.args.fzm.now) hk in
+              let l6 = known.load_f64x4-7.ensures.value l hl ∙ ap (lane_f64 known.args.fzp.now) hk in
+              let s0 = ap (λ idx. clane_f64 known.borrow-store_f64x4.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4.ensures.inside l hl) in
+              let s1 = ap (λ idx. clane_f64 known.borrow-store_f64x4-2.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-2.ensures.inside l hl) in
+              let s2 = ap (λ idx. clane_f64 known.borrow-store_f64x4-3.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-3.ensures.inside l hl) in
+              let s3 = ap (λ idx. clane_f64 known.borrow-store_f64x4-4.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-4.ensures.inside l hl) in
+              let s4 = ap (λ idx. clane_f64 known.borrow-store_f64x4-5.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-5.ensures.inside l hl) in
+              let s5 = ap (λ idx. clane_f64 known.borrow-store_f64x4-6.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-6.ensures.inside l hl) in
+              let s6 = ap (λ idx. clane_f64 known.borrow-store_f64x4-7.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-7.ensures.inside l hl) in
+              let s7 = ap (λ idx. clane_f64 known.borrow-store_f64x4-8.new idx) (sym hk) ∙ ap canonicalize (known.store_f64x4-8.ensures.inside l hl) in
+              (grind_qf only (s0, hres.0, l0, l1, l2, l3, l4, l5, l6),
+               grind_qf only (s1, hres.1, l0, l1, l2, l3, l4, l5, l6),
+               grind_qf only (s2, hres.2, l0, l1, l2, l3, l4, l5, l6),
+               grind_qf only (s3, hres.3, l0, l1, l2, l3, l4, l5, l6),
+               grind_qf only (s4, hres.4, l0, l1, l2, l3, l4, l5, l6),
+               grind_qf only (s5, hres.5, l0, l1, l2, l3, l4, l5, l6),
+               grind_qf only (s6, hres.6, l0, l1, l2, l3, l4, l5, l6),
+               grind_qf only (s7, hres.7, l0, l1, l2, l3, l4, l5, l6))
+        ])
+
+pub prolong_minmod_3d_batch_opt-pmm_opt_tail-preserved {𝓁} : needs.prolong_minmod_3d_batch_opt-pmm_opt_tail-preserved-goal {𝓁}
+prolong_minmod_3d_batch_opt-pmm_opt_tail-preserved known =
+    let i = known.pmm_opt_tail.i in
+    let prev = known.pmm_opt_tail.invariant.9 in
+    let v = known.prolong_minmod_cell_scalar-v0.result in
+    (omega,
+     omega (length-set known.pmm_opt_tail.c000 i v.0),
+     omega (length-set known.pmm_opt_tail.c001 i v.1),
+     omega (length-set known.pmm_opt_tail.c010 i v.2),
+     omega (length-set known.pmm_opt_tail.c011 i v.3),
+     omega (length-set known.pmm_opt_tail.c100 i v.4),
+     omega (length-set known.pmm_opt_tail.c101 i v.5),
+     omega (length-set known.pmm_opt_tail.c110 i v.6),
+     omega (length-set known.pmm_opt_tail.c111 i v.7),
+     λ k hlt.
+        let c : (k < i) ⊎ (k ≡ i) = omega in
+        elim c [
+          | inl lt_i ↦
+              let ne : k ≢ i = omega in
+              let p = prev k lt_i in
+              (clane_f64_set_other known.pmm_opt_tail.c000 i k v.0 ne ∙ p.0,
+               clane_f64_set_other known.pmm_opt_tail.c001 i k v.1 ne ∙ p.1,
+               clane_f64_set_other known.pmm_opt_tail.c010 i k v.2 ne ∙ p.2,
+               clane_f64_set_other known.pmm_opt_tail.c011 i k v.3 ne ∙ p.3,
+               clane_f64_set_other known.pmm_opt_tail.c100 i k v.4 ne ∙ p.4,
+               clane_f64_set_other known.pmm_opt_tail.c101 i k v.5 ne ∙ p.5,
+               clane_f64_set_other known.pmm_opt_tail.c110 i k v.6 ne ∙ p.6,
+               clane_f64_set_other known.pmm_opt_tail.c111 i k v.7 ne ∙ p.7)
+          | inr eq_i ↦
+              let hs = known.prolong_minmod_cell_scalar-v0.ensures.value in
+              let e0 = elem_lane_f64 known.args.fc.now i k known.element-fc.value eq_i known.element-fc.is in
+              let e1 = elem_lane_f64 known.args.fxm.now i k known.element-fxm.value eq_i known.element-fxm.is in
+              let e2 = elem_lane_f64 known.args.fxp.now i k known.element-fxp.value eq_i known.element-fxp.is in
+              let e3 = elem_lane_f64 known.args.fym.now i k known.element-fym.value eq_i known.element-fym.is in
+              let e4 = elem_lane_f64 known.args.fyp.now i k known.element-fyp.value eq_i known.element-fyp.is in
+              let e5 = elem_lane_f64 known.args.fzm.now i k known.element-fzm.value eq_i known.element-fzm.is in
+              let e6 = elem_lane_f64 known.args.fzp.now i k known.element-fzp.value eq_i known.element-fzp.is in
+              let s0 = ap (λ idx. clane_f64 (set known.pmm_opt_tail.c000 i v.0) idx) eq_i ∙ clane_f64_set_same known.pmm_opt_tail.c000 i v.0 omega in
+              let s1 = ap (λ idx. clane_f64 (set known.pmm_opt_tail.c001 i v.1) idx) eq_i ∙ clane_f64_set_same known.pmm_opt_tail.c001 i v.1 omega in
+              let s2 = ap (λ idx. clane_f64 (set known.pmm_opt_tail.c010 i v.2) idx) eq_i ∙ clane_f64_set_same known.pmm_opt_tail.c010 i v.2 omega in
+              let s3 = ap (λ idx. clane_f64 (set known.pmm_opt_tail.c011 i v.3) idx) eq_i ∙ clane_f64_set_same known.pmm_opt_tail.c011 i v.3 omega in
+              let s4 = ap (λ idx. clane_f64 (set known.pmm_opt_tail.c100 i v.4) idx) eq_i ∙ clane_f64_set_same known.pmm_opt_tail.c100 i v.4 omega in
+              let s5 = ap (λ idx. clane_f64 (set known.pmm_opt_tail.c101 i v.5) idx) eq_i ∙ clane_f64_set_same known.pmm_opt_tail.c101 i v.5 omega in
+              let s6 = ap (λ idx. clane_f64 (set known.pmm_opt_tail.c110 i v.6) idx) eq_i ∙ clane_f64_set_same known.pmm_opt_tail.c110 i v.6 omega in
+              let s7 = ap (λ idx. clane_f64 (set known.pmm_opt_tail.c111 i v.7) idx) eq_i ∙ clane_f64_set_same known.pmm_opt_tail.c111 i v.7 omega in
+              (grind_qf only (s0, hs.0, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s1, hs.1, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s2, hs.2, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s3, hs.3, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s4, hs.4, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s5, hs.5, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s6, hs.6, e0, e1, e2, e3, e4, e5, e6),
+               grind_qf only (s7, hs.7, e0, e1, e2, e3, e4, e5, e6))
+        ])
+
+-- ============================================================================
+-- 2. ProlongateQuadratic 3D Separable proofs (0 ULP scalar == f64x4)
+-- ============================================================================
+
+pub prolong_quad1d_lo_f64x4-returns {𝓁} : needs.prolong_quad1d_lo_f64x4-returns-goal {𝓁}
+prolong_quad1d_lo_f64x4-returns known l lt =
+    let qm = lane_f64 known.args.qm l in
+    let qc = lane_f64 known.args.qc l in
+    let qp = lane_f64 known.args.qp l in
+    let hwa = splat_lane_eq 4 pro_wa64 known.splat-wa.result l known.splat-wa.ensures.value lt in
+    let hwb = splat_lane_eq 4 pro_wb64 known.splat-wb.result l known.splat-wb.ensures.value lt in
+    let hwc = splat_lane_eq 4 pro_wc64 known.splat-wc.result l known.splat-wc.ensures.value lt in
+    let hm0 = simd_op64 (mul binary64) known.splat-wa.result known.args.qm known.mul.result l known.mul.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a qm) hwa in
+    let hm1 = simd_op64 (mul binary64) known.splat-wb.result known.args.qc known.mul-2.result l known.mul-2.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a qc) hwb in
+    let hm2 = simd_op64 (mul binary64) known.splat-wc.result known.args.qp known.mul-3.result l known.mul-3.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a qp) hwc in
+    let ha1 = simd_add64_cc known.mul.result known.mul-2.result known.add.result l known.add.ensures.value omega omega
+        ∙ ap (λ a. add binary64 a (clane_f64 known.mul-2.result l)) hm0
+        ∙ ap (add binary64 (mul binary64 pro_wa64 qm)) hm1 in
+    simd_add64_cc known.add.result known.mul-3.result known.add-2.result l known.add-2.ensures.value omega omega
+    ∙ ap (λ a. add binary64 a (clane_f64 known.mul-3.result l)) ha1
+    ∙ ap (add binary64 (add binary64 (mul binary64 pro_wa64 qm) (mul binary64 pro_wb64 qc))) hm2
+
+pub prolong_quad1d_hi_f64x4-returns {𝓁} : needs.prolong_quad1d_hi_f64x4-returns-goal {𝓁}
+prolong_quad1d_hi_f64x4-returns known l lt =
+    let qm = lane_f64 known.args.qm l in
+    let qc = lane_f64 known.args.qc l in
+    let qp = lane_f64 known.args.qp l in
+    let hwa = splat_lane_eq 4 pro_wa64 known.splat-wa.result l known.splat-wa.ensures.value lt in
+    let hwb = splat_lane_eq 4 pro_wb64 known.splat-wb.result l known.splat-wb.ensures.value lt in
+    let hwc = splat_lane_eq 4 pro_wc64 known.splat-wc.result l known.splat-wc.ensures.value lt in
+    let hm0 = simd_op64 (mul binary64) known.splat-wc.result known.args.qm known.mul.result l known.mul.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a qm) hwc in
+    let hm1 = simd_op64 (mul binary64) known.splat-wb.result known.args.qc known.mul-2.result l known.mul-2.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a qc) hwb in
+    let hm2 = simd_op64 (mul binary64) known.splat-wa.result known.args.qp known.mul-3.result l known.mul-3.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a qp) hwa in
+    let ha1 = simd_add64_cc known.mul.result known.mul-2.result known.add.result l known.add.ensures.value omega omega
+        ∙ ap (λ a. add binary64 a (clane_f64 known.mul-2.result l)) hm0
+        ∙ ap (add binary64 (mul binary64 pro_wc64 qm)) hm1 in
+    simd_add64_cc known.add.result known.mul-3.result known.add-2.result l known.add-2.ensures.value omega omega
+    ∙ ap (λ a. add binary64 a (clane_f64 known.mul-3.result l)) ha1
+    ∙ ap (add binary64 (add binary64 (mul binary64 pro_wc64 qm) (mul binary64 pro_wb64 qc))) hm2
+
+pub quad_plane_scalar-returns {𝓁} : needs.quad_plane_scalar-returns-goal {𝓁}
+quad_plane_scalar-returns known =
+    let c = known.args.coarse.now in
+    let nj = known.args.nj in
+    let ni = known.args.ni in
+    let k = known.args.k in
+    let cj = known.args.cj in
+    let ci = known.args.ci in
+    let hr0 = known.grid3d_row-r0.ensures.val in
+    let hr1 = known.grid3d_row-r1.ensures.val in
+    let hr2 = known.grid3d_row-r2.ensures.val in
+    let e0m = elem_lane_f64 c (known.grid3d_row-r0.result + ci - 1) (pro_grid3d_idx nj ni k (cj - 1) (ci - 1)) known.element-coarse.value (omega hr0) known.element-coarse.is in
+    let e0c = elem_lane_f64 c (known.grid3d_row-r0.result + ci) (pro_grid3d_idx nj ni k (cj - 1) ci) known.element-coarse-2.value (omega hr0) known.element-coarse-2.is in
+    let e0p = elem_lane_f64 c (known.grid3d_row-r0.result + ci + 1) (pro_grid3d_idx nj ni k (cj - 1) (ci + 1)) known.element-coarse-3.value (omega hr0) known.element-coarse-3.is in
+    let e1m = elem_lane_f64 c (known.grid3d_row-r1.result + ci - 1) (pro_grid3d_idx nj ni k cj (ci - 1)) known.element-coarse-4.value (omega hr1) known.element-coarse-4.is in
+    let e1c = elem_lane_f64 c (known.grid3d_row-r1.result + ci) (pro_grid3d_idx nj ni k cj ci) known.element-coarse-5.value (omega hr1) known.element-coarse-5.is in
+    let e1p = elem_lane_f64 c (known.grid3d_row-r1.result + ci + 1) (pro_grid3d_idx nj ni k cj (ci + 1)) known.element-coarse-6.value (omega hr1) known.element-coarse-6.is in
+    let e2m = elem_lane_f64 c (known.grid3d_row-r2.result + ci - 1) (pro_grid3d_idx nj ni k (cj + 1) (ci - 1)) known.element-coarse-7.value (omega hr2) known.element-coarse-7.is in
+    let e2c = elem_lane_f64 c (known.grid3d_row-r2.result + ci) (pro_grid3d_idx nj ni k (cj + 1) ci) known.element-coarse-8.value (omega hr2) known.element-coarse-8.is in
+    let e2p = elem_lane_f64 c (known.grid3d_row-r2.result + ci + 1) (pro_grid3d_idx nj ni k (cj + 1) (ci + 1)) known.element-coarse-9.value (omega hr2) known.element-coarse-9.is in
+    (grind only (canon, known.prolong_quad1d_lo_scalar-i0_lo.ensures.value, known.prolong_quad1d_lo_scalar-i1_lo.ensures.value, known.prolong_quad1d_lo_scalar-i2_lo.ensures.value, known.prolong_quad1d_lo_scalar.ensures.value, e0m, e0c, e0p, e1m, e1c, e1p, e2m, e2c, e2p),
+     grind only (canon, known.prolong_quad1d_hi_scalar-i0_hi.ensures.value, known.prolong_quad1d_hi_scalar-i1_hi.ensures.value, known.prolong_quad1d_hi_scalar-i2_hi.ensures.value, known.prolong_quad1d_lo_scalar-2.ensures.value, e0m, e0c, e0p, e1m, e1c, e1p, e2m, e2c, e2p),
+     grind only (canon, known.prolong_quad1d_lo_scalar-i0_lo.ensures.value, known.prolong_quad1d_lo_scalar-i1_lo.ensures.value, known.prolong_quad1d_lo_scalar-i2_lo.ensures.value, known.prolong_quad1d_hi_scalar.ensures.value, e0m, e0c, e0p, e1m, e1c, e1p, e2m, e2c, e2p),
+     grind only (canon, known.prolong_quad1d_hi_scalar-i0_hi.ensures.value, known.prolong_quad1d_hi_scalar-i1_hi.ensures.value, known.prolong_quad1d_hi_scalar-i2_hi.ensures.value, known.prolong_quad1d_hi_scalar-2.ensures.value, e0m, e0c, e0p, e1m, e1c, e1p, e2m, e2c, e2p))
+
+-- Shared 4-row frame & preservation helper for 3D quadratic prolongation inner loops
+four_row_preserve_step :
+    (coarse : List Float) (nk nj ni fnk fnj fni ck cj ci step w : ℕ)
+    (r00 r01 r10 r11 fi0 : ℕ)
+    (f0 f1 f2 f3 f4 : List Float)
+    → (3 ≤ nk) → (3 ≤ nj) → (3 ≤ ni)
+    → (fnk ≡ 2 * (nk - 2)) → (fnj ≡ 2 * (nj - 2)) → (fni ≡ 2 * (ni - 2))
+    → (1 ≤ ck) → (ck + 1 < nk) → (1 ≤ cj) → (cj + 1 < nj) → (1 ≤ ci) → (ci + step < ni)
+    → (fi0 ≡ 2 * (ci - 1)) → (w ≡ 2 * step)
+    → (r00 ≡ ((2 * (ck - 1)) * fnj + 2 * (cj - 1)) * fni)
+    → (r01 ≡ ((2 * (ck - 1)) * fnj + (2 * (cj - 1) + 1)) * fni)
+    → (r10 ≡ (((2 * (ck - 1) + 1)) * fnj + 2 * (cj - 1)) * fni)
+    → (r11 ≡ (((2 * (ck - 1) + 1)) * fnj + (2 * (cj - 1) + 1)) * fni)
+    → ((p : ℕ) → p < r00 + fi0 → lane_f64 f1 p ≡ lane_f64 f0 p)
+    → ((p : ℕ) → (r00 + fi0) + w ≤ p → lane_f64 f1 p ≡ lane_f64 f0 p)
+    → ((p : ℕ) → p < r01 + fi0 → lane_f64 f2 p ≡ lane_f64 f1 p)
+    → ((p : ℕ) → (r01 + fi0) + w ≤ p → lane_f64 f2 p ≡ lane_f64 f1 p)
+    → ((p : ℕ) → p < r10 + fi0 → lane_f64 f3 p ≡ lane_f64 f2 p)
+    → ((p : ℕ) → (r10 + fi0) + w ≤ p → lane_f64 f3 p ≡ lane_f64 f2 p)
+    → ((p : ℕ) → p < r11 + fi0 → lane_f64 f4 p ≡ lane_f64 f3 p)
+    → ((p : ℕ) → (r11 + fi0) + w ≤ p → lane_f64 f4 p ≡ lane_f64 f3 p)
+    → ((k j i ok oj oi : ℕ) → 1 ≤ k → k + 1 < nk → 1 ≤ j → j + 1 < nj → 1 ≤ i → i + 1 < ni → ok < 2 → oj < 2 → oi < 2 →
+          ((k < ck) ⊎ ((k ≡ ck) × (j < cj)) ⊎ ((k ≡ ck) × (j ≡ cj) × (i < ci))) →
+          clane_f64 f0 (pro_grid3d_idx fnj fni (2 * (k - 1) + ok) (2 * (j - 1) + oj) (2 * (i - 1) + oi))
+              ≡ prolong_quad_3d_child_spec coarse nj ni k j i ok oj oi)
+    → ((l ok oj oi : ℕ) → l < step → ok < 2 → oj < 2 → oi < 2 →
+          clane_f64 f4 (pro_grid3d_idx fnj fni (2 * (ck - 1) + ok) (2 * (cj - 1) + oj) (2 * ((ci + l) - 1) + oi))
+              ≡ prolong_quad_3d_child_spec coarse nj ni ck cj (ci + l) ok oj oi)
+    → ((k j i ok oj oi : ℕ) → 1 ≤ k → k + 1 < nk → 1 ≤ j → j + 1 < nj → 1 ≤ i → i + 1 < ni → ok < 2 → oj < 2 → oi < 2 →
+          ((k < ck) ⊎ ((k ≡ ck) × (j < cj)) ⊎ ((k ≡ ck) × (j ≡ cj) × (i < ci + step))) →
+          clane_f64 f4 (pro_grid3d_idx fnj fni (2 * (k - 1) + ok) (2 * (j - 1) + oj) (2 * (i - 1) + oi))
+              ≡ prolong_quad_3d_child_spec coarse nj ni k j i ok oj oi)
+four_row_preserve_step coarse nk nj ni fnk fnj fni ck cj ci step w r00 r01 r10 r11 fi0 f0 f1 f2 f3 f4
+    hnk hnj hni hfnk hfnj hfni hck1 hck2 hcj1 hcj2 hci1 hci2 hfi0 hw hr00 hr01 hr10 hr11
+    b1 a1 b2 a2 b3 a3 b4 a4 prev cur k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi hord =
+    let fk0 = 2 * (ck - 1) in
+    let fj0 = 2 * (cj - 1) in
+    let fk = 2 * (k - 1) + ok in
+    let fj = 2 * (j - 1) + oj in
+    let fi = 2 * (i - 1) + oi in
+    let idx = pro_grid3d_idx fnj fni fk fj fi in
+    let h01 : r00 + fni ≤ r01 =
+        let d = grid3d_row_disjoint_lt fnj fni fk0 fj0 fk0 (fj0 + 1) omega omega (inr (refl, omega)) in
+        omega (d, hr00, hr01) in
+    let h12 : r01 + fni ≤ r10 =
+        let d = grid3d_row_disjoint_lt fnj fni fk0 (fj0 + 1) (fk0 + 1) fj0 omega omega (inl omega) in
+        omega (d, hr01, hr10) in
+    let h23 : r10 + fni ≤ r11 =
+        let d = grid3d_row_disjoint_lt fnj fni (fk0 + 1) fj0 (fk0 + 1) (fj0 + 1) omega omega (inr (refl, omega)) in
+        omega (d, hr10, hr11) in
+    let hfw : fi0 + w ≤ fni = omega in
+    elim hord [
+      | inl hlt_k ↦
+          let d = grid3d_row_disjoint_lt fnj fni fk fj fk0 fj0 omega omega (inl omega) in
+          let hlt0 : idx < r00 = omega (d, hr00) in
+          ap canonicalize (b4 idx omega ∙ b3 idx omega ∙ b2 idx omega ∙ b1 idx omega)
+          ∙ prev k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi (inl hlt_k)
+      | inr rest ↦
+          elim rest [
+            | inl (eqk, hlt_j) ↦
+                let hok_c : (ok ≡ 0) ⊎ (ok ≡ 1) = omega in
+                elim hok_c [
+                  | inl eok ↦
+                      let d = grid3d_row_disjoint_lt fnj fni fk fj fk0 fj0 omega omega (inr (omega, omega)) in
+                      let hlt0 : idx < r00 = omega (d, hr00) in
+                      ap canonicalize (b4 idx omega ∙ b3 idx omega ∙ b2 idx omega ∙ b1 idx omega)
+                      ∙ prev k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi (inr (inl (eqk, hlt_j)))
+                  | inr eok ↦
+                      let d_lo = grid3d_row_disjoint_lt fnj fni fk0 (fj0 + 1) fk fj omega omega (inl omega) in
+                      let d_hi = grid3d_row_disjoint_lt fnj fni fk fj (fk0 + 1) fj0 omega omega (inr (omega, omega)) in
+                      let hge01 : r01 + fni ≤ idx = omega (d_lo, hr01) in
+                      let hlt10 : idx < r10 = omega (d_hi, hr10) in
+                      ap canonicalize (b4 idx omega ∙ b3 idx omega ∙ a2 idx omega ∙ a1 idx omega)
+                      ∙ prev k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi (inr (inl (eqk, hlt_j)))
+                ]
+            | inr (eqk, eqj, hlt_i) ↦
+                let split_i : (i < ci) ⊎ (ci ≤ i) = omega in
+                elim split_i [
+                  | inl lt_ci ↦
+                      let pprev = prev k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi (inr (inr (eqk, eqj, lt_ci))) in
+                      let hok_c : (ok ≡ 0) ⊎ (ok ≡ 1) = omega in
+                      let hoj_c : (oj ≡ 0) ⊎ (oj ≡ 1) = omega in
+                      elim hok_c [
+                        | inl eok ↦
+                            elim hoj_c [
+                              | inl eoj ↦
+                                  let hrm = row_match fnj fni fk fj fk0 fj0 r00 omega omega hr00 in
+                                  ap canonicalize (b4 idx omega ∙ b3 idx omega ∙ b2 idx omega ∙ b1 idx omega) ∙ pprev
+                              | inr eoj ↦
+                                  let hrm = row_match fnj fni fk fj fk0 (fj0 + 1) r01 omega omega hr01 in
+                                  ap canonicalize (b4 idx omega ∙ b3 idx omega ∙ b2 idx omega ∙ a1 idx omega) ∙ pprev
+                            ]
+                        | inr eok ↦
+                            elim hoj_c [
+                              | inl eoj ↦
+                                  let hrm = row_match fnj fni fk fj (fk0 + 1) fj0 r10 omega omega hr10 in
+                                  ap canonicalize (b4 idx omega ∙ b3 idx omega ∙ a2 idx omega ∙ a1 idx omega) ∙ pprev
+                              | inr eoj ↦
+                                  let hrm = row_match fnj fni fk fj (fk0 + 1) (fj0 + 1) r11 omega omega hr11 in
+                                  ap canonicalize (b4 idx omega ∙ a3 idx omega ∙ a2 idx omega ∙ a1 idx omega) ∙ pprev
+                            ]
+                      ]
+                  | inr ge_ci ↦
+                      let l = i - ci in
+                      let hl : l < step = omega in
+                      let heqi : ci + l ≡ i = omega only ge_ci in
+                      let hcur = cur l ok oj oi hl hok hoj hoi in
+                      let hidx : pro_grid3d_idx fnj fni (2 * (ck - 1) + ok) (2 * (cj - 1) + oj) (2 * ((ci + l) - 1) + oi) ≡ idx =
+                          ap (λ a. pro_grid3d_idx fnj fni (2 * (a - 1) + ok) (2 * (cj - 1) + oj) (2 * ((ci + l) - 1) + oi)) (sym eqk)
+                          ∙ ap (λ b. pro_grid3d_idx fnj fni (2 * (k - 1) + ok) (2 * (b - 1) + oj) (2 * ((ci + l) - 1) + oi)) (sym eqj)
+                          ∙ ap (λ c. pro_grid3d_idx fnj fni (2 * (k - 1) + ok) (2 * (j - 1) + oj) (2 * (c - 1) + oi)) heqi in
+                      let hspec : prolong_quad_3d_child_spec coarse nj ni ck cj (ci + l) ok oj oi
+                                ≡ prolong_quad_3d_child_spec coarse nj ni k j i ok oj oi =
+                          ap (λ a. prolong_quad_3d_child_spec coarse nj ni a cj (ci + l) ok oj oi) (sym eqk)
+                          ∙ ap (λ b. prolong_quad_3d_child_spec coarse nj ni k b (ci + l) ok oj oi) (sym eqj)
+                          ∙ ap (λ c. prolong_quad_3d_child_spec coarse nj ni k j c ok oj oi) heqi in
+                      ap (clane_f64 f4) (sym hidx) ∙ hcur ∙ hspec
+                ]
+          ]
+    ]
+
+child_spec_subst : (c : List Float) (nj ni ck cj ci1 ci2 a1 a2 b1 b2 c1 c2 : ℕ)
+    → ci1 ≡ ci2 → a1 ≡ a2 → b1 ≡ b2 → c1 ≡ c2
+    → prolong_quad_3d_child_spec c nj ni ck cj ci1 a1 b1 c1
+      ≡ prolong_quad_3d_child_spec c nj ni ck cj ci2 a2 b2 c2
+child_spec_subst c nj ni ck cj ci1 ci2 a1 a2 b1 b2 c1 c2 eci ea eb ec =
+    ap (λ x. prolong_quad_3d_child_spec c nj ni ck cj x a1 b1 c1) eci
+    ∙ ap (λ y. prolong_quad_3d_child_spec c nj ni ck cj ci2 y b1 c1) ea
+    ∙ ap (λ z. prolong_quad_3d_child_spec c nj ni ck cj ci2 a2 z c1) eb
+    ∙ ap (λ w. prolong_quad_3d_child_spec c nj ni ck cj ci2 a2 b2 w) ec
+
+four_pair_cur :
+    (coarse : List Float) (nk nj ni fnj fni ck cj ci r00 r01 r10 r11 fi0 : ℕ)
+    (f0 f1 f2 f3 f4 : List Float)
+    (v0 v1 v2 v3 v4 v5 v6 v7 : Float)
+    → (3 ≤ nk) → (3 ≤ nj) → (3 ≤ ni)
+    → (fnj ≡ 2 * (nj - 2)) → (fni ≡ 2 * (ni - 2))
+    → (1 ≤ ck) → (ck + 1 < nk) → (1 ≤ cj) → (cj + 1 < nj) → (1 ≤ ci) → (ci + 1 < ni)
+    → (fi0 ≡ 2 * (ci - 1))
+    → (r00 ≡ ((2 * (ck - 1)) * fnj + 2 * (cj - 1)) * fni)
+    → (r01 ≡ ((2 * (ck - 1)) * fnj + (2 * (cj - 1) + 1)) * fni)
+    → (r10 ≡ (((2 * (ck - 1) + 1)) * fnj + 2 * (cj - 1)) * fni)
+    → (r11 ≡ (((2 * (ck - 1) + 1)) * fnj + (2 * (cj - 1) + 1)) * fni)
+    → (lane_f64 f1 (r00 + fi0) ≡ v0) × (lane_f64 f1 ((r00 + fi0) + 1) ≡ v1)
+    → (lane_f64 f2 (r01 + fi0) ≡ v2) × (lane_f64 f2 ((r01 + fi0) + 1) ≡ v3)
+    → (lane_f64 f3 (r10 + fi0) ≡ v4) × (lane_f64 f3 ((r10 + fi0) + 1) ≡ v5)
+    → (lane_f64 f4 (r11 + fi0) ≡ v6) × (lane_f64 f4 ((r11 + fi0) + 1) ≡ v7)
+    → ((p : ℕ) → p < r01 + fi0 → lane_f64 f2 p ≡ lane_f64 f1 p)
+    → ((p : ℕ) → p < r10 + fi0 → lane_f64 f3 p ≡ lane_f64 f2 p)
+    → ((p : ℕ) → p < r11 + fi0 → lane_f64 f4 p ≡ lane_f64 f3 p)
+    → (canonicalize v0 ≡ prolong_quad_3d_child_spec coarse nj ni ck cj ci 0 0 0)
+      × (canonicalize v1 ≡ prolong_quad_3d_child_spec coarse nj ni ck cj ci 0 0 1)
+      × (canonicalize v2 ≡ prolong_quad_3d_child_spec coarse nj ni ck cj ci 0 1 0)
+      × (canonicalize v3 ≡ prolong_quad_3d_child_spec coarse nj ni ck cj ci 0 1 1)
+      × (canonicalize v4 ≡ prolong_quad_3d_child_spec coarse nj ni ck cj ci 1 0 0)
+      × (canonicalize v5 ≡ prolong_quad_3d_child_spec coarse nj ni ck cj ci 1 0 1)
+      × (canonicalize v6 ≡ prolong_quad_3d_child_spec coarse nj ni ck cj ci 1 1 0)
+      × (canonicalize v7 ≡ prolong_quad_3d_child_spec coarse nj ni ck cj ci 1 1 1)
+    → ((l ok oj oi : ℕ) → l < 1 → ok < 2 → oj < 2 → oi < 2 →
+          clane_f64 f4 (pro_grid3d_idx fnj fni (2 * (ck - 1) + ok) (2 * (cj - 1) + oj) (2 * ((ci + l) - 1) + oi))
+              ≡ prolong_quad_3d_child_spec coarse nj ni ck cj (ci + l) ok oj oi)
+four_pair_cur coarse nk nj ni fnj fni ck cj ci r00 r01 r10 r11 fi0 f0 f1 f2 f3 f4 v0 v1 v2 v3 v4 v5 v6 v7
+    hnk hnj hni hfnj hfni hck1 hck2 hcj1 hcj2 hci1 hci2 hfi0 hr00 hr01 hr10 hr11
+    s1 s2 s3 s4 b2 b3 b4 hv l ok oj oi hl hok hoj hoi =
+    let fk0 = 2 * (ck - 1) in
+    let fj0 = 2 * (cj - 1) in
+    let h01 : r00 + fni ≤ r01 =
+        let d = grid3d_row_disjoint_lt fnj fni fk0 fj0 fk0 (fj0 + 1) omega omega (inr (refl, omega)) in
+        omega (d, hr00, hr01) in
+    let h12 : r01 + fni ≤ r10 =
+        let d = grid3d_row_disjoint_lt fnj fni fk0 (fj0 + 1) (fk0 + 1) fj0 omega omega (inl omega) in
+        omega (d, hr01, hr10) in
+    let h23 : r10 + fni ≤ r11 =
+        let d = grid3d_row_disjoint_lt fnj fni (fk0 + 1) fj0 (fk0 + 1) (fj0 + 1) omega omega (inr (refl, omega)) in
+        omega (d, hr10, hr11) in
+    let hci : ci ≡ ci + l = omega in
+    let idx = pro_grid3d_idx fnj fni (fk0 + ok) (fj0 + oj) (2 * ((ci + l) - 1) + oi) in
+    let hok_c : (ok ≡ 0) ⊎ (ok ≡ 1) = omega in
+    let hoj_c : (oj ≡ 0) ⊎ (oj ≡ 1) = omega in
+    let hoi_c : (oi ≡ 0) ⊎ (oi ≡ 1) = omega in
+    elim hok_c [
+      | inl eok ↦
+          elim hoj_c [
+            | inl eoj ↦
+                let hrm = row_match fnj fni (fk0 + ok) (fj0 + oj) fk0 fj0 r00 omega omega hr00 in
+                elim hoi_c [
+                  | inl eoi ↦
+                      let heq : idx ≡ r00 + fi0 = omega hrm in
+                      ap canonicalize (b4 idx omega ∙ b3 idx omega ∙ b2 idx omega ∙ ap (lane_f64 f1) heq ∙ s1.0)
+                      ∙ hv.0 ∙ child_spec_subst coarse nj ni ck cj ci (ci + l) 0 ok 0 oj 0 oi hci (sym eok) (sym eoj) (sym eoi)
+                  | inr eoi ↦
+                      let heq : idx ≡ (r00 + fi0) + 1 = omega hrm in
+                      ap canonicalize (b4 idx omega ∙ b3 idx omega ∙ b2 idx omega ∙ ap (lane_f64 f1) heq ∙ s1.1)
+                      ∙ hv.1 ∙ child_spec_subst coarse nj ni ck cj ci (ci + l) 0 ok 0 oj 1 oi hci (sym eok) (sym eoj) (sym eoi)
+                ]
+            | inr eoj ↦
+                let hrm = row_match fnj fni (fk0 + ok) (fj0 + oj) fk0 (fj0 + 1) r01 omega omega hr01 in
+                elim hoi_c [
+                  | inl eoi ↦
+                      let heq : idx ≡ r01 + fi0 = omega hrm in
+                      ap canonicalize (b4 idx omega ∙ b3 idx omega ∙ ap (lane_f64 f2) heq ∙ s2.0)
+                      ∙ hv.2 ∙ child_spec_subst coarse nj ni ck cj ci (ci + l) 0 ok 1 oj 0 oi hci (sym eok) (sym eoj) (sym eoi)
+                  | inr eoi ↦
+                      let heq : idx ≡ (r01 + fi0) + 1 = omega hrm in
+                      ap canonicalize (b4 idx omega ∙ b3 idx omega ∙ ap (lane_f64 f2) heq ∙ s2.1)
+                      ∙ hv.3 ∙ child_spec_subst coarse nj ni ck cj ci (ci + l) 0 ok 1 oj 1 oi hci (sym eok) (sym eoj) (sym eoi)
+                ]
+          ]
+      | inr eok ↦
+          elim hoj_c [
+            | inl eoj ↦
+                let hrm = row_match fnj fni (fk0 + ok) (fj0 + oj) (fk0 + 1) fj0 r10 omega omega hr10 in
+                elim hoi_c [
+                  | inl eoi ↦
+                      let heq : idx ≡ r10 + fi0 = omega hrm in
+                      ap canonicalize (b4 idx omega ∙ ap (lane_f64 f3) heq ∙ s3.0)
+                      ∙ hv.4 ∙ child_spec_subst coarse nj ni ck cj ci (ci + l) 1 ok 0 oj 0 oi hci (sym eok) (sym eoj) (sym eoi)
+                  | inr eoi ↦
+                      let heq : idx ≡ (r10 + fi0) + 1 = omega hrm in
+                      ap canonicalize (b4 idx omega ∙ ap (lane_f64 f3) heq ∙ s3.1)
+                      ∙ hv.5 ∙ child_spec_subst coarse nj ni ck cj ci (ci + l) 1 ok 0 oj 1 oi hci (sym eok) (sym eoj) (sym eoi)
+                ]
+            | inr eoj ↦
+                let hrm = row_match fnj fni (fk0 + ok) (fj0 + oj) (fk0 + 1) (fj0 + 1) r11 omega omega hr11 in
+                elim hoi_c [
+                  | inl eoi ↦
+                      let heq : idx ≡ r11 + fi0 = omega hrm in
+                      ap canonicalize (ap (lane_f64 f4) heq ∙ s4.0)
+                      ∙ hv.6 ∙ child_spec_subst coarse nj ni ck cj ci (ci + l) 1 ok 1 oj 0 oi hci (sym eok) (sym eoj) (sym eoi)
+                  | inr eoi ↦
+                      let heq : idx ≡ (r11 + fi0) + 1 = omega hrm in
+                      ap canonicalize (ap (lane_f64 f4) heq ∙ s4.1)
+                      ∙ hv.7 ∙ child_spec_subst coarse nj ni ck cj ci (ci + l) 1 ok 1 oj 1 oi hci (sym eok) (sym eoj) (sym eoi)
+                ]
+          ]
+    ]
+
+pub prolong_quad_3d_batch_base-pq_base_i-preserved {𝓁} : needs.prolong_quad_3d_batch_base-pq_base_i-preserved-goal {𝓁}
+prolong_quad_3d_batch_base-pq_base_i-preserved known =
+    let s1 = known.store_pair_f64.ensures in
+    let s2 = known.store_pair_f64-2.ensures in
+    let s3 = known.store_pair_f64-3.ensures in
+    let s4 = known.store_pair_f64-4.ensures in
+    let v = known.quad_cell_scalar-v000.result in
+    let cur = four_pair_cur known.args.coarse.now known.args.nk known.args.nj known.args.ni
+        known.fnj.result known.fni.result known.pq_base_k.ck known.pq_base_j.cj known.pq_base_i.ci
+        known.grid3d_row-r00.result known.grid3d_row-r01.result known.grid3d_row-r10.result known.grid3d_row-r11.result
+        known.fi0.result
+        known.pq_base_i.fine known.borrow-store_pair_f64.new known.borrow-store_pair_f64-2.new
+        known.borrow-store_pair_f64-3.new known.borrow-store_pair_f64-4.new
+        v.0 v.1 v.2 v.3 v.4 v.5 v.6 v.7
+        known.requires.0 known.requires.1 known.requires.2
+        known.fnj.is known.fni.is
+        known.pq_base_k.invariant.0 known.pq_base_k-test.is
+        known.pq_base_j.invariant.0 known.pq_base_j-test.is
+        known.pq_base_i.invariant.0 known.pq_base_i-test.is
+        known.fi0.is
+        (known.grid3d_row-r00.ensures.val ∙ ap (λ a. (a * known.fnj.result + known.fj0.result) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_base_k.ck - 1)) * known.fnj.result + b) * known.fni.result) known.fj0.is)
+        (known.grid3d_row-r01.ensures.val ∙ ap (λ a. (a * known.fnj.result + (known.fj0.result + 1)) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_base_k.ck - 1)) * known.fnj.result + (b + 1)) * known.fni.result) known.fj0.is)
+        (known.grid3d_row-r10.ensures.val ∙ ap (λ a. ((a + 1) * known.fnj.result + known.fj0.result) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_base_k.ck - 1) + 1) * known.fnj.result + b) * known.fni.result) known.fj0.is)
+        (known.grid3d_row-r11.ensures.val ∙ ap (λ a. ((a + 1) * known.fnj.result + (known.fj0.result + 1)) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_base_k.ck - 1) + 1) * known.fnj.result + (b + 1)) * known.fni.result) known.fj0.is)
+        (s1.lo, s1.hi) (s2.lo, s2.hi) (s3.lo, s3.hi) (s4.lo, s4.hi)
+        s2.before s3.before s4.before
+        known.quad_cell_scalar-v000.ensures.value in
+    (omega, omega, omega,
+     λ k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi hord.
+         four_row_preserve_step known.args.coarse.now known.args.nk known.args.nj known.args.ni
+             known.fnk.result known.fnj.result known.fni.result
+             known.pq_base_k.ck known.pq_base_j.cj known.pq_base_i.ci 1 2
+             known.grid3d_row-r00.result known.grid3d_row-r01.result known.grid3d_row-r10.result known.grid3d_row-r11.result
+             known.fi0.result
+             known.pq_base_i.fine known.borrow-store_pair_f64.new known.borrow-store_pair_f64-2.new
+             known.borrow-store_pair_f64-3.new known.borrow-store_pair_f64-4.new
+             known.requires.0 known.requires.1 known.requires.2
+             known.fnk.is known.fnj.is known.fni.is
+             known.pq_base_k.invariant.0 known.pq_base_k-test.is
+             known.pq_base_j.invariant.0 known.pq_base_j-test.is
+             known.pq_base_i.invariant.0 known.pq_base_i-test.is
+             known.fi0.is refl
+             (known.grid3d_row-r00.ensures.val ∙ ap (λ a. (a * known.fnj.result + known.fj0.result) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_base_k.ck - 1)) * known.fnj.result + b) * known.fni.result) known.fj0.is)
+             (known.grid3d_row-r01.ensures.val ∙ ap (λ a. (a * known.fnj.result + (known.fj0.result + 1)) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_base_k.ck - 1)) * known.fnj.result + (b + 1)) * known.fni.result) known.fj0.is)
+             (known.grid3d_row-r10.ensures.val ∙ ap (λ a. ((a + 1) * known.fnj.result + known.fj0.result) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_base_k.ck - 1) + 1) * known.fnj.result + b) * known.fni.result) known.fj0.is)
+             (known.grid3d_row-r11.ensures.val ∙ ap (λ a. ((a + 1) * known.fnj.result + (known.fj0.result + 1)) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_base_k.ck - 1) + 1) * known.fnj.result + (b + 1)) * known.fni.result) known.fj0.is)
+             s1.before s1.after s2.before s2.after s3.before s3.after s4.before s4.after
+             known.pq_base_i.invariant.3 cur
+             k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi
+             (elim hord [ | inl a ↦ inl a | inr b ↦ elim b [ | inl c ↦ inr (inl c) | inr (ek, ej, hlt) ↦ inr (inr (ek, ej, omega (hlt, known.ci.is))) ] ]))
+
+pub prolong_quad_3d_batch_opt-pq_opt_i_tail-preserved {𝓁} : needs.prolong_quad_3d_batch_opt-pq_opt_i_tail-preserved-goal {𝓁}
+prolong_quad_3d_batch_opt-pq_opt_i_tail-preserved known =
+    let s1 = known.store_pair_f64.ensures in
+    let s2 = known.store_pair_f64-2.ensures in
+    let s3 = known.store_pair_f64-3.ensures in
+    let s4 = known.store_pair_f64-4.ensures in
+    let v = known.quad_cell_scalar-v000.result in
+    let cur = four_pair_cur known.args.coarse.now known.args.nk known.args.nj known.args.ni
+        known.fnj.result known.fni.result known.pq_opt_k.ck known.pq_opt_j.cj known.pq_opt_i_tail.ci
+        known.grid3d_row-r00.result known.grid3d_row-r01.result known.grid3d_row-r10.result known.grid3d_row-r11.result
+        known.fi0.result
+        known.pq_opt_i_tail.fine known.borrow-store_pair_f64.new known.borrow-store_pair_f64-2.new
+        known.borrow-store_pair_f64-3.new known.borrow-store_pair_f64-4.new
+        v.0 v.1 v.2 v.3 v.4 v.5 v.6 v.7
+        known.requires.0 known.requires.1 known.requires.2
+        known.fnj.is known.fni.is
+        known.pq_opt_k.invariant.0 known.pq_opt_k-test.is
+        known.pq_opt_j.invariant.0 known.pq_opt_j-test.is
+        known.pq_opt_i_tail.invariant.0 known.pq_opt_i_tail-test.is
+        known.fi0.is
+        (known.grid3d_row-r00.ensures.val ∙ ap (λ a. (a * known.fnj.result + known.fj0.result) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_opt_k.ck - 1)) * known.fnj.result + b) * known.fni.result) known.fj0.is)
+        (known.grid3d_row-r01.ensures.val ∙ ap (λ a. (a * known.fnj.result + (known.fj0.result + 1)) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_opt_k.ck - 1)) * known.fnj.result + (b + 1)) * known.fni.result) known.fj0.is)
+        (known.grid3d_row-r10.ensures.val ∙ ap (λ a. ((a + 1) * known.fnj.result + known.fj0.result) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_opt_k.ck - 1) + 1) * known.fnj.result + b) * known.fni.result) known.fj0.is)
+        (known.grid3d_row-r11.ensures.val ∙ ap (λ a. ((a + 1) * known.fnj.result + (known.fj0.result + 1)) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_opt_k.ck - 1) + 1) * known.fnj.result + (b + 1)) * known.fni.result) known.fj0.is)
+        (s1.lo, s1.hi) (s2.lo, s2.hi) (s3.lo, s3.hi) (s4.lo, s4.hi)
+        s2.before s3.before s4.before
+        known.quad_cell_scalar-v000.ensures.value in
+    (omega, omega, omega,
+     λ k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi hord.
+         four_row_preserve_step known.args.coarse.now known.args.nk known.args.nj known.args.ni
+             known.fnk.result known.fnj.result known.fni.result
+             known.pq_opt_k.ck known.pq_opt_j.cj known.pq_opt_i_tail.ci 1 2
+             known.grid3d_row-r00.result known.grid3d_row-r01.result known.grid3d_row-r10.result known.grid3d_row-r11.result
+             known.fi0.result
+             known.pq_opt_i_tail.fine known.borrow-store_pair_f64.new known.borrow-store_pair_f64-2.new
+             known.borrow-store_pair_f64-3.new known.borrow-store_pair_f64-4.new
+             known.requires.0 known.requires.1 known.requires.2
+             known.fnk.is known.fnj.is known.fni.is
+             known.pq_opt_k.invariant.0 known.pq_opt_k-test.is
+             known.pq_opt_j.invariant.0 known.pq_opt_j-test.is
+             known.pq_opt_i_tail.invariant.0 known.pq_opt_i_tail-test.is
+             known.fi0.is refl
+             (known.grid3d_row-r00.ensures.val ∙ ap (λ a. (a * known.fnj.result + known.fj0.result) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_opt_k.ck - 1)) * known.fnj.result + b) * known.fni.result) known.fj0.is)
+             (known.grid3d_row-r01.ensures.val ∙ ap (λ a. (a * known.fnj.result + (known.fj0.result + 1)) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_opt_k.ck - 1)) * known.fnj.result + (b + 1)) * known.fni.result) known.fj0.is)
+             (known.grid3d_row-r10.ensures.val ∙ ap (λ a. ((a + 1) * known.fnj.result + known.fj0.result) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_opt_k.ck - 1) + 1) * known.fnj.result + b) * known.fni.result) known.fj0.is)
+             (known.grid3d_row-r11.ensures.val ∙ ap (λ a. ((a + 1) * known.fnj.result + (known.fj0.result + 1)) * known.fni.result) known.fk0.is ∙ ap (λ b. ((2 * (known.pq_opt_k.ck - 1) + 1) * known.fnj.result + (b + 1)) * known.fni.result) known.fj0.is)
+             s1.before s1.after s2.before s2.after s3.before s3.after s4.before s4.after
+             known.pq_opt_i_tail.invariant.3 cur
+             k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi
+             (elim hord [ | inl a ↦ inl a | inr b ↦ elim b [ | inl c ↦ inr (inl c) | inr (ek, ej, hlt) ↦ inr (inr (ek, ej, omega (hlt, known.ci.is))) ] ]))
+
+pub prolong_quad_3d_batch_opt-pq_opt_i_vec-preserved {𝓁} : needs.prolong_quad_3d_batch_opt-pq_opt_i_vec-preserved-goal {𝓁}
+prolong_quad_3d_batch_opt-pq_opt_i_vec-preserved known =
+    let s1 = known.store_interleaved_f64x4.ensures in
+    let s2 = known.store_interleaved_f64x4-2.ensures in
+    let s3 = known.store_interleaved_f64x4-3.ensures in
+    let s4 = known.store_interleaved_f64x4-4.ensures in
+    let fnj = known.fnj.result in
+    let fni = known.fni.result in
+    let ck = known.pq_opt_k.ck in
+    let cj = known.pq_opt_j.cj in
+    let ci = known.pq_opt_i_vec.ci in
+    let fk0 = 2 * (ck - 1) in
+    let fj0 = 2 * (cj - 1) in
+    let r00 = known.grid3d_row-r00.result in
+    let r01 = known.grid3d_row-r01.result in
+    let r10 = known.grid3d_row-r10.result in
+    let r11 = known.grid3d_row-r11.result in
+    let fi0 = known.fi0.result in
+    let hr00 : r00 ≡ (fk0 * fnj + fj0) * fni =
+        known.grid3d_row-r00.ensures.val ∙ ap (λ a. (a * fnj + known.fj0.result) * fni) known.fk0.is ∙ ap (λ b. (fk0 * fnj + b) * fni) known.fj0.is in
+    let hr01 : r01 ≡ (fk0 * fnj + (fj0 + 1)) * fni =
+        known.grid3d_row-r01.ensures.val ∙ ap (λ a. (a * fnj + (known.fj0.result + 1)) * fni) known.fk0.is ∙ ap (λ b. (fk0 * fnj + (b + 1)) * fni) known.fj0.is in
+    let hr10 : r10 ≡ ((fk0 + 1) * fnj + fj0) * fni =
+        known.grid3d_row-r10.ensures.val ∙ ap (λ a. ((a + 1) * fnj + known.fj0.result) * fni) known.fk0.is ∙ ap (λ b. ((fk0 + 1) * fnj + b) * fni) known.fj0.is in
+    let hr11 : r11 ≡ ((fk0 + 1) * fnj + (fj0 + 1)) * fni =
+        known.grid3d_row-r11.ensures.val ∙ ap (λ a. ((a + 1) * fnj + (known.fj0.result + 1)) * fni) known.fk0.is ∙ ap (λ b. ((fk0 + 1) * fnj + (b + 1)) * fni) known.fj0.is in
+    let h01 : r00 + fni ≤ r01 =
+        let d = grid3d_row_disjoint_lt fnj fni fk0 fj0 fk0 (fj0 + 1) omega omega (inr (refl, omega)) in
+        omega (d, hr00, hr01) in
+    let h12 : r01 + fni ≤ r10 =
+        let d = grid3d_row_disjoint_lt fnj fni fk0 (fj0 + 1) (fk0 + 1) fj0 omega omega (inl omega) in
+        omega (d, hr01, hr10) in
+    let h23 : r10 + fni ≤ r11 =
+        let d = grid3d_row_disjoint_lt fnj fni (fk0 + 1) fj0 (fk0 + 1) (fj0 + 1) omega omega (inr (refl, omega)) in
+        omega (d, hr10, hr11) in
+    let f1 = known.borrow-store_interleaved_f64x4.new in
+    let f2 = known.borrow-store_interleaved_f64x4-2.new in
+    let f3 = known.borrow-store_interleaved_f64x4-3.new in
+    let f4 = known.borrow-store_interleaved_f64x4-4.new in
+    let cur : (l ok oj oi : ℕ) → l < 4 → ok < 2 → oj < 2 → oi < 2 →
+            clane_f64 f4 (pro_grid3d_idx fnj fni (fk0 + ok) (fj0 + oj) (2 * ((ci + l) - 1) + oi))
+                ≡ prolong_quad_3d_child_spec known.args.coarse.now known.args.nj known.args.ni ck cj (ci + l) ok oj oi =
+      λ l ok oj oi hl hok hoj hoi.
+        let hv = known.quad_cell_f64x4-v000.ensures.value l hl in
+        let idx = pro_grid3d_idx fnj fni (fk0 + ok) (fj0 + oj) (2 * ((ci + l) - 1) + oi) in
+        let hok_c : (ok ≡ 0) ⊎ (ok ≡ 1) = omega in
+        let hoj_c : (oj ≡ 0) ⊎ (oj ≡ 1) = omega in
+        let hoi_c : (oi ≡ 0) ⊎ (oi ≡ 1) = omega in
+        elim hok_c [
+          | inl eok ↦
+              elim hoj_c [
+                | inl eoj ↦
+                    let hrm = row_match fnj fni (fk0 + ok) (fj0 + oj) fk0 fj0 r00 omega omega hr00 in
+                    elim hoi_c [
+                      | inl eoi ↦
+                          let heq : idx ≡ (r00 + fi0) + 2 * l = omega (hrm, known.fi0.is) in
+                          ap canonicalize (s4.before idx omega ∙ s3.before idx omega ∙ s2.before idx omega ∙ ap (lane_f64 f1) heq ∙ s1.lo_lanes l hl)
+                          ∙ hv.0 ∙ child_spec_subst known.args.coarse.now known.args.nj known.args.ni ck cj (ci + l) (ci + l) 0 ok 0 oj 0 oi refl (sym eok) (sym eoj) (sym eoi)
+                      | inr eoi ↦
+                          let heq : idx ≡ (r00 + fi0) + 2 * l + 1 = omega (hrm, known.fi0.is) in
+                          ap canonicalize (s4.before idx omega ∙ s3.before idx omega ∙ s2.before idx omega ∙ ap (lane_f64 f1) heq ∙ s1.hi_lanes l hl)
+                          ∙ hv.1 ∙ child_spec_subst known.args.coarse.now known.args.nj known.args.ni ck cj (ci + l) (ci + l) 0 ok 0 oj 1 oi refl (sym eok) (sym eoj) (sym eoi)
+                    ]
+                | inr eoj ↦
+                    let hrm = row_match fnj fni (fk0 + ok) (fj0 + oj) fk0 (fj0 + 1) r01 omega omega hr01 in
+                    elim hoi_c [
+                      | inl eoi ↦
+                          let heq : idx ≡ (r01 + fi0) + 2 * l = omega (hrm, known.fi0.is) in
+                          ap canonicalize (s4.before idx omega ∙ s3.before idx omega ∙ ap (lane_f64 f2) heq ∙ s2.lo_lanes l hl)
+                          ∙ hv.2 ∙ child_spec_subst known.args.coarse.now known.args.nj known.args.ni ck cj (ci + l) (ci + l) 0 ok 1 oj 0 oi refl (sym eok) (sym eoj) (sym eoi)
+                      | inr eoi ↦
+                          let heq : idx ≡ (r01 + fi0) + 2 * l + 1 = omega (hrm, known.fi0.is) in
+                          ap canonicalize (s4.before idx omega ∙ s3.before idx omega ∙ ap (lane_f64 f2) heq ∙ s2.hi_lanes l hl)
+                          ∙ hv.3 ∙ child_spec_subst known.args.coarse.now known.args.nj known.args.ni ck cj (ci + l) (ci + l) 0 ok 1 oj 1 oi refl (sym eok) (sym eoj) (sym eoi)
+                    ]
+              ]
+          | inr eok ↦
+              elim hoj_c [
+                | inl eoj ↦
+                    let hrm = row_match fnj fni (fk0 + ok) (fj0 + oj) (fk0 + 1) fj0 r10 omega omega hr10 in
+                    elim hoi_c [
+                      | inl eoi ↦
+                          let heq : idx ≡ (r10 + fi0) + 2 * l = omega (hrm, known.fi0.is) in
+                          ap canonicalize (s4.before idx omega ∙ ap (lane_f64 f3) heq ∙ s3.lo_lanes l hl)
+                          ∙ hv.4 ∙ child_spec_subst known.args.coarse.now known.args.nj known.args.ni ck cj (ci + l) (ci + l) 1 ok 0 oj 0 oi refl (sym eok) (sym eoj) (sym eoi)
+                      | inr eoi ↦
+                          let heq : idx ≡ (r10 + fi0) + 2 * l + 1 = omega (hrm, known.fi0.is) in
+                          ap canonicalize (s4.before idx omega ∙ ap (lane_f64 f3) heq ∙ s3.hi_lanes l hl)
+                          ∙ hv.5 ∙ child_spec_subst known.args.coarse.now known.args.nj known.args.ni ck cj (ci + l) (ci + l) 1 ok 0 oj 1 oi refl (sym eok) (sym eoj) (sym eoi)
+                    ]
+                | inr eoj ↦
+                    let hrm = row_match fnj fni (fk0 + ok) (fj0 + oj) (fk0 + 1) (fj0 + 1) r11 omega omega hr11 in
+                    elim hoi_c [
+                      | inl eoi ↦
+                          let heq : idx ≡ (r11 + fi0) + 2 * l = omega (hrm, known.fi0.is) in
+                          ap canonicalize (ap (lane_f64 f4) heq ∙ s4.lo_lanes l hl)
+                          ∙ hv.6 ∙ child_spec_subst known.args.coarse.now known.args.nj known.args.ni ck cj (ci + l) (ci + l) 1 ok 1 oj 0 oi refl (sym eok) (sym eoj) (sym eoi)
+                      | inr eoi ↦
+                          let heq : idx ≡ (r11 + fi0) + 2 * l + 1 = omega (hrm, known.fi0.is) in
+                          ap canonicalize (ap (lane_f64 f4) heq ∙ s4.hi_lanes l hl)
+                          ∙ hv.7 ∙ child_spec_subst known.args.coarse.now known.args.nj known.args.ni ck cj (ci + l) (ci + l) 1 ok 1 oj 1 oi refl (sym eok) (sym eoj) (sym eoi)
+                    ]
+              ]
+        ] in
+    (omega, omega, omega,
+     λ k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi hord.
+         four_row_preserve_step known.args.coarse.now known.args.nk known.args.nj known.args.ni
+             known.fnk.result fnj fni ck cj ci 4 8
+             r00 r01 r10 r11 fi0
+             known.pq_opt_i_vec.fine f1 f2 f3 f4
+             known.requires.0 known.requires.1 known.requires.2
+             known.fnk.is known.fnj.is known.fni.is
+             known.pq_opt_k.invariant.0 known.pq_opt_k-test.is
+             known.pq_opt_j.invariant.0 known.pq_opt_j-test.is
+             known.pq_opt_i_vec.invariant.0 known.pq_opt_i_vec-test.is
+             known.fi0.is refl
+             hr00 hr01 hr10 hr11
+             s1.before s1.after s2.before s2.after s3.before s3.after s4.before s4.after
+             known.pq_opt_i_vec.invariant.3 cur
+             k j i ok oj oi hk1 hk2 hj1 hj2 hi1 hi2 hok hoj hoi
+             (elim hord [ | inl a ↦ inl a | inr b ↦ elim b [ | inl c ↦ inr (inl c) | inr (ek, ej, hlt) ↦ inr (inr (ek, ej, omega (hlt, known.ci.is))) ] ]))
+
+-- ============================================================================
+-- 3. Exact ℚ Physics, Conservation & Separability Theorems (0 axioms)
+-- ============================================================================
+
+pro_nat8_eq : nat 8 ≡ ((𝟙 +ℚ 𝟙) +ℚ (𝟙 +ℚ 𝟙)) +ℚ ((𝟙 +ℚ 𝟙) +ℚ (𝟙 +ℚ 𝟙))
+pro_nat8_eq =
+    let h2 : nat 2 ≡ 𝟙 +ℚ 𝟙 = nat-add 1 1 in
+    let h4 : nat 4 ≡ (𝟙 +ℚ 𝟙) +ℚ (𝟙 +ℚ 𝟙) = nat-add 2 2 ∙ ap (λ x. x +ℚ nat 2) h2 ∙ ap (λ x. (𝟙 +ℚ 𝟙) +ℚ x) h2 in
+    nat-add 4 4 ∙ ap (λ x. x +ℚ nat 4) h4 ∙ ap (λ x. ((𝟙 +ℚ 𝟙) +ℚ (𝟙 +ℚ 𝟙)) +ℚ x) h4
+
+-- Fundamental AMR Discrete Conservation Theorem:
+-- RestrictAverage(ProlongateSharedMinMod(fc, s1, s2, s3)) ≡ fc for ALL fc, s1, s2, s3 ∈ ℚ!
+pub restrict_prolong_minmod_conserves_q : (fc s1 s2 s3 : ℚ)
+    → restrict_avg_3d_q
+        (fc -ℚ ((s1 +ℚ s2) +ℚ s3))
+        (fc -ℚ ((s1 -ℚ s2) +ℚ s3))
+        (fc +ℚ ((s1 -ℚ s2) -ℚ s3))
+        (fc +ℚ ((s1 +ℚ s2) -ℚ s3))
+        (fc -ℚ ((s1 +ℚ s2) -ℚ s3))
+        (fc -ℚ ((s1 -ℚ s2) -ℚ s3))
+        (fc +ℚ ((s1 -ℚ s2) +ℚ s3))
+        (fc +ℚ ((s1 +ℚ s2) +ℚ s3))
+      ≡ fc
+restrict_prolong_minmod_conserves_q fc s1 s2 s3 =
+    let h8 : res_eighth_q *ℚ (((𝟙 +ℚ 𝟙) +ℚ (𝟙 +ℚ 𝟙)) +ℚ ((𝟙 +ℚ 𝟙) +ℚ (𝟙 +ℚ 𝟙))) ≡ 𝟙 =
+        ap (λ x. res_eighth_q *ℚ x) (sym pro_nat8_eq) ∙ //-mul 1 8 omega in
+    (ring (reify atom) unfold alike in tt)
+    ∙ ap (λ x. fc *ℚ x) h8
+    ∙ (ring (reify atom) unfold alike in tt)
+
+-- TVD slope bound for non-negative slopes: 0 ≤ s ≤ (1/4)*dm and s ≤ (1/4)*dp
+prolong_minmod_slope_bound_case : (dm dp : ℚ)
+    → 𝟘 ≤ℚ dm → 𝟘 ≤ℚ dp
+    → (d : (dm ≤ℚ dp) ⊎ (dp <ℚ dm))
+    → let s : ℚ = elim d as (λ _. ℚ) [ | inl _ ↦ pro_qtr_q *ℚ dm | inr _ ↦ pro_qtr_q *ℚ dp ] in
+      (𝟘 ≤ℚ s) × (s ≤ℚ pro_qtr_q *ℚ dm) × (s ≤ℚ pro_qtr_q *ℚ dp)
+prolong_minmod_slope_bound_case dm dp hdm hdp (inl hle) =
+    let hq : 𝟘 ≤ℚ pro_qtr_q = //_nonneg 1 4 in
+    let diff : 𝟘 ≤ℚ dp -ℚ dm = lin hle (reify atom) unfold follows in tt in
+    (lin (hq ✕ hdm) (reify atom) unfold follows in tt,
+     lin tt (reify atom) unfold follows in tt,
+     lin (hq ✕ diff) (reify atom) unfold follows in tt)
+prolong_minmod_slope_bound_case dm dp hdm hdp (inr hgt) =
+    let hq : 𝟘 ≤ℚ pro_qtr_q = //_nonneg 1 4 in
+    let diff : 𝟘 ≤ℚ dm -ℚ dp = lin hgt (reify atom) unfold follows in tt in
+    (lin (hq ✕ hdp) (reify atom) unfold follows in tt,
+     lin (hq ✕ diff) (reify atom) unfold follows in tt,
+     lin tt (reify atom) unfold follows in tt)
+
+pub prolong_minmod_slope_bound_q : (dm dp : ℚ)
+    → 𝟘 ≤ℚ dm → 𝟘 ≤ℚ dp
+    → (𝟘 ≤ℚ prolong_minmod_pos_q dm dp)
+      × (prolong_minmod_pos_q dm dp ≤ℚ pro_qtr_q *ℚ dm)
+      × (prolong_minmod_pos_q dm dp ≤ℚ pro_qtr_q *ℚ dp)
+prolong_minmod_slope_bound_q dm dp hdm hdp =
+    prolong_minmod_slope_bound_case dm dp hdm hdp (≤_dec dm dp)
+
+-- Tomida & Stone (2022) quadratic Lagrange weights: exact partition of unity (5/32 + 30/32 - 3/32 ≡ 1)
+pub prolong_quad_1d_partition_q : (pro_wa_q +ℚ pro_wb_q) +ℚ pro_wc_q ≡ 𝟙
+prolong_quad_1d_partition_q =
+    ring (reify atom) unfold alike in tt
+
+-- Exact quadratic polynomial reproduction: for any p(x) = a + b*x + c*x^2,
+-- prolong_quad1d_lo_q (p(-1)) (p(0)) (p(1)) ≡ p(-1/4) and prolong_quad1d_hi_q (p(-1)) (p(0)) (p(1)) ≡ p(+1/4)!
+pub prolong_quad_1d_repro_q : (a b c : ℚ)
+    → (prolong_quad1d_lo_q (a -ℚ b +ℚ c) a (a +ℚ b +ℚ c) ≡ a -ℚ (1 // 4) *ℚ b +ℚ (1 // 16) *ℚ c)
+      × (prolong_quad1d_hi_q (a -ℚ b +ℚ c) a (a +ℚ b +ℚ c) ≡ a +ℚ (1 // 4) *ℚ b +ℚ (1 // 16) *ℚ c)
+prolong_quad_1d_repro_q a b c =
+    (ring (reify atom) unfold alike in tt,
+     ring (reify atom) unfold alike in tt)
+
+-- Exact 3D separable tensor-product contraction ≡ naive 27-point tensor sum over ℚ!
+-- Proves that cutting ProlongateQuadratic from 216 loads / 864 FLOPs to 27 loads / 190 FLOPs
+-- is an EXACT algebraic identity for ALL 27 coarse inputs and ALL axis weights wk, wj, wi ∈ ℚ^3.
+pub prolong_quad_3d_sep_eq_naive_q :
+    (c : ℕ → ℕ → ℕ → ℚ) (wk0 wk1 wk2 wj0 wj1 wj2 wi0 wi1 wi2 : ℚ)
+    → prolong_quad_3d_sep_q c wk0 wk1 wk2 wj0 wj1 wj2 wi0 wi1 wi2
+      ≡ prolong_quad_3d_naive_q c wk0 wk1 wk2 wj0 wj1 wj2 wi0 wi1 wi2
+prolong_quad_3d_sep_eq_naive_q c wk0 wk1 wk2 wj0 wj1 wj2 wi0 wi1 wi2 =
+    ring (reify atom) unfold alike in tt
+
+-- ============================================================================
+-- 4. Regime C (ℝ) Forward Rounding-Error Proofs (`Near` / `Estimate`)
+-- ============================================================================
+
+mod _ where
+  unfolding r_follows
+
+  wa64_near : Near (rat (5 // 32)) 𝟘ℝ pro_wa64 (rat (5 // 32))
+  unfolding val
+  wa64_near = (tt, linear tt (reify r_atom))
+
+  wb64_near : Near (rat (30 // 32)) 𝟘ℝ pro_wb64 (rat (30 // 32))
+  unfolding val
+  wb64_near = (tt, linear tt (reify r_atom))
+
+  wc_pos64_near : Near (rat (3 // 32)) 𝟘ℝ (of_bits binary64 0x3fb8000000000000) (rat (3 // 32))
+  unfolding val
+  wc_pos64_near = (tt, linear tt (reify r_atom))
+
+  wc64_near : Near (rat (3 // 32)) 𝟘ℝ pro_wc64 (𝟘ℝ -ℝ rat (3 // 32))
+  wc64_near =
+      let hn = Near-neg binary64 wc_pos64_near in
+      (hn.0, linear hn.1 (reify r_atom))
+
+  -- 1D quadratic prolongation `((5/32)*qm + (30/32)*qc) + (-3/32)*qp` forward error bound:
+  -- Total forward error ≤ 4 * ulp(binary64) * s for |qm|, |qc|, |qp| ≤ s.
+  pub prolong_quad1d_lo_near :
+      (qm qc qp : Float) (s : ℝ)
+      → IsFinite qm → IsFinite qc → IsFinite qp
+      → (real qm ≤± s) → (real qc ≤± s) → (real qp ≤± s)
+      → (whole 32 *ℝ tiny ≤ℝ s) × (whole 2 *ℝ s ≤ℝ huge)
+      → Near (whole 2 *ℝ s) (whole 4 *ℝ ulp binary64 *ℝ s)
+          (prolong_quad1d_lo_spec qm qc qp)
+          ((rat (5 // 32) *ℝ real qm +ℝ rat (30 // 32) *ℝ real qc)
+            +ℝ (𝟘ℝ -ℝ rat (3 // 32)) *ℝ real qp)
+  prolong_quad1d_lo_near qm qc qp s hm hc hp bm bc bp range =
+      let t0 = est_mul binary64 (given wa64_near) (given (Near-self s qm hm bm)) in
+      let t1 = est_mul binary64 (given wb64_near) (given (Near-self s qc hc bc)) in
+      let t2 = est_mul binary64 (given wc64_near) (given (Near-self s qp hp bp)) in
+      let est = est_add binary64 (est_add binary64 t0 t1) t2 in
+      check est (linear (bm &ℝ bc &ℝ bp &ℝ range) (reify r_atom))
+
+  -- 3D MinMod prolongation child `fc + ((s1 + s2) + s3)` forward error bound:
+  -- For |fc|, |s1|, |s2|, |s3| ≤ s, total forward error ≤ 9 * ulp(binary64) * s.
+  pub prolong_minmod_c111_near :
+      (fc s1 s2 s3 : Float) (s : ℝ)
+      → IsFinite fc → IsFinite s1 → IsFinite s2 → IsFinite s3
+      → (real fc ≤± s) → (real s1 ≤± s) → (real s2 ≤± s) → (real s3 ≤± s)
+      → (whole 2 *ℝ tiny ≤ℝ s) × (whole 4 *ℝ s ≤ℝ huge)
+      → Near (whole 4 *ℝ s) (whole 9 *ℝ ulp binary64 *ℝ s)
+          (prolong_minmod_c111_spec fc s1 s2 s3)
+          (real fc +ℝ ((real s1 +ℝ real s2) +ℝ real s3))
+  prolong_minmod_c111_near fc s1 s2 s3 s hf h1 h2 h3 bf b1 b2 b3 range =
+      let p12 = est_add binary64 (given (Near-self s s1 h1 b1)) (given (Near-self s s2 h2 b2)) in
+      let ppp = est_add binary64 p12 (given (Near-self s s3 h3 b3)) in
+      let est = est_add binary64 (given (Near-self s fc hf bf)) ppp in
+      check est (linear (bf &ℝ b1 &ℝ b2 &ℝ b3 &ℝ range) (reify r_atom))

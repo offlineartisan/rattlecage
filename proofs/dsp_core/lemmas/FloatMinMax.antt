@@ -4,9 +4,14 @@
 -- Justifies single-instruction SIMD `[min, -max]` BBox union (`vminps`).
 -- Promoted from madmann91/bvh (`MIT`).
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.core.specs.Numbers.Simd use bools
+pub from Rattle.dsp_core.specs.FloatMinMax use
+    absmax_fold32, absmax_fold64, absmax_step, float_nonneg_eq, hmax16_f64, hmax4_f64, hmax8_f32,
+    iamax_scan, iamax_spec, iamax_step, is_nonneg_float
 from Rattle.dsp_core.specs.Geom use aabb_max_spec, robust_max_spec, robust_min_spec
-from Rattle.dsp_core.specs.Lanes use zero32
+from Rattle.dsp_core.specs.Lanes use lane_f32, lane_f64, zero32, zero64
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use simd_abs64, simd_lt64
 from RattleFloats.Proofs.Compare use eq_iff, lt_iff
 from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
 from RattleFloats.Support.Numbers use T
@@ -14,9 +19,12 @@ from RattleFloats.Value use IsFinite, val
 from RattleGenerated.Prelude use ⊤
 from RattleIeee.Compare use below, eq, lt as flt
 from RattleIeee.Float use Float, fin, inf, nan, neg, with_sign
+from RattleIntegers.Integer use ℤ
+from native.List use get_or, length
 from reals.Rational.Rat use ℚ, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
 from reals.Rational.RatLaws use stable, total, ≤_trans
-from std.Bool use Bool, cond, false, not, true
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, map, zip_with
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub neg_neg_float : (x : Float) → neg (neg x) ≡ x
@@ -60,22 +68,16 @@ neg_robust_min_neg a b =
 
 -- Exact IEEE-754 non-negative max / absmax monoid (commutativity, associativity, congruence).
 -- Holds for all IEEE-754 floats (finite, ±0, ±inf, and NaN payloads) in binary32 and binary64.
--- Promoted from bitsandbytes-foundation/bitsandbytes (`MIT`).
-abbrev pub is_nonneg_float : Float → Type 0
-is_nonneg_float (nan _ _ _) = ⊥
-is_nonneg_float (inf false) = ⊤
-is_nonneg_float (inf true) = ⊥
-is_nonneg_float (fin false _ _) = ⊤
-is_nonneg_float (fin true _ _) = ⊥
-
-abbrev pub float_nonneg_eq : Float → Float → Type 0
-float_nonneg_eq a b = (is_nonneg_float a) × (is_nonneg_float b) × (eq a b ≡ true)
-
-abbrev pub absmax_step : Float → Float → Float
-absmax_step acc x = aabb_max_spec acc (with_sign false x)
+-- Specs (`is_nonneg_float`, `float_nonneg_eq`, `absmax_step`, `absmax_fold32/64`, `hmax4_f64`,
+-- `hmax8_f32`, `iamax_*`) are re-exported from `Rattle.dsp_core.specs.FloatMinMax`.
+-- Promoted from bitsandbytes-foundation/bitsandbytes (`MIT`), Kokkos (`Apache-2.0 WITH LLVM-exception`),
+-- SUNDIALS (`BSD-3-Clause`), and Kokkos Kernels (`Apache-2.0 WITH LLVM-exception`).
 
 pub zero32_nonneg : is_nonneg_float zero32
 zero32_nonneg = tt
+
+pub zero64_nonneg : is_nonneg_float zero64
+zero64_nonneg = tt
 
 pub amax_nan_r : (a : Float) → (s q : Bool) (p : ℕ) → aabb_max_spec a (nan s q p) ≡ a
 amax_nan_r (nan _ _ _) _ _ _ = refl
@@ -362,3 +364,431 @@ eq_absmax_step_swap a b (fin _ m e) ha hb =
         (eq_nonneg_sym _ _
             (amax_nonneg _ _ (amax_nonneg a c ha tt) hb)
             (amax_nonneg a _ ha (amax_nonneg c b tt hb)) p3))
+
+-- ============================================================================
+-- Composed monoid, horizontal-max, pull-through & BLAS iamax block-skip lemmas
+-- Promoted from Kokkos (`Apache-2.0 WITH LLVM-exception`), SUNDIALS (`BSD-3-Clause`),
+-- and Kokkos Kernels (`Apache-2.0 WITH LLVM-exception`).
+-- ============================================================================
+
+pub amax_comm_nn : (a b : Float) → is_nonneg_float a → is_nonneg_float b
+    → float_nonneg_eq (aabb_max_spec a b) (aabb_max_spec b a)
+amax_comm_nn a b ha hb = (amax_nonneg a b ha hb, amax_nonneg b a hb ha, eq_amax_comm a b ha hb)
+
+pub amax_assoc_nn : (a b c : Float) → is_nonneg_float a → is_nonneg_float b → is_nonneg_float c
+    → float_nonneg_eq (aabb_max_spec (aabb_max_spec a b) c) (aabb_max_spec a (aabb_max_spec b c))
+amax_assoc_nn a b c ha hb hc =
+    ( amax_nonneg _ _ (amax_nonneg a b ha hb) hc
+    , amax_nonneg a _ ha (amax_nonneg b c hb hc)
+    , eq_amax_assoc a b c ha hb hc )
+
+pub amax_interchange : (a b c d : Float)
+    → is_nonneg_float a → is_nonneg_float b → is_nonneg_float c → is_nonneg_float d
+    → float_nonneg_eq
+        (aabb_max_spec (aabb_max_spec a b) (aabb_max_spec c d))
+        (aabb_max_spec (aabb_max_spec a c) (aabb_max_spec b d))
+amax_interchange a b c d ha hb hc hd =
+    let hcd = amax_nonneg c d hc hd in
+    let hbd = amax_nonneg b d hb hd in
+    let s1 = amax_assoc_nn a b (aabb_max_spec c d) ha hb hcd in
+    let s2 = eq_amax_congr a a (aabb_max_spec b (aabb_max_spec c d)) (aabb_max_spec (aabb_max_spec b c) d)
+        (float_nonneg_eq_refl a ha) (float_nonneg_eq_sym _ _ (amax_assoc_nn b c d hb hc hd)) in
+    let s3 = eq_amax_congr a a (aabb_max_spec (aabb_max_spec b c) d) (aabb_max_spec (aabb_max_spec c b) d)
+        (float_nonneg_eq_refl a ha)
+        (eq_amax_congr (aabb_max_spec b c) (aabb_max_spec c b) d d (amax_comm_nn b c hb hc) (float_nonneg_eq_refl d hd)) in
+    let s4 = eq_amax_congr a a (aabb_max_spec (aabb_max_spec c b) d) (aabb_max_spec c (aabb_max_spec b d))
+        (float_nonneg_eq_refl a ha) (amax_assoc_nn c b d hc hb hd) in
+    let s5 = float_nonneg_eq_sym _ _ (amax_assoc_nn a c (aabb_max_spec b d) ha hc hbd) in
+    float_nonneg_eq_trans _ _ _ s1
+      (float_nonneg_eq_trans _ _ _ s2
+        (float_nonneg_eq_trans _ _ _ s3
+          (float_nonneg_eq_trans _ _ _ s4 s5)))
+
+pub amax_step_l : (a b x : Float) → is_nonneg_float a → is_nonneg_float b
+    → float_nonneg_eq (aabb_max_spec (absmax_step a x) b) (absmax_step (aabb_max_spec a b) x)
+amax_step_l a b x ha hb = float_nonneg_eq_sym _ _ (eq_absmax_step_swap a b x ha hb)
+
+pub amax_step_r : (a b y : Float) → is_nonneg_float a → is_nonneg_float b
+    → float_nonneg_eq (aabb_max_spec a (absmax_step b y)) (absmax_step (aabb_max_spec a b) y)
+amax_step_r a b y ha hb =
+    let hby = absmax_step_nonneg b y hb in
+    let s1 = amax_comm_nn a (absmax_step b y) ha hby in
+    let s2 = amax_step_l b a y hb ha in
+    let s3 = eq_absmax_step_congr (aabb_max_spec b a) (aabb_max_spec a b) y (amax_comm_nn b a hb ha) in
+    float_nonneg_eq_trans _ _ _ s1 (float_nonneg_eq_trans _ _ _ s2 s3)
+
+pub amax_step_pair : (a b x y : Float) → is_nonneg_float a → is_nonneg_float b
+    → float_nonneg_eq
+        (aabb_max_spec (absmax_step a x) (absmax_step b y))
+        (absmax_step (absmax_step (aabb_max_spec a b) x) y)
+amax_step_pair a b x y ha hb =
+    let hax = absmax_step_nonneg a x ha in
+    let s1 = amax_step_r (absmax_step a x) b y hax hb in
+    let s2 = eq_absmax_step_congr (aabb_max_spec (absmax_step a x) b) (absmax_step (aabb_max_spec a b) x) y
+        (amax_step_l a b x ha hb) in
+    float_nonneg_eq_trans _ _ _ s1 s2
+
+pub absmax_step_comm : (acc x y : Float) → is_nonneg_float acc
+    → float_nonneg_eq (absmax_step (absmax_step acc x) y) (absmax_step (absmax_step acc y) x)
+absmax_step_comm acc (nan _ q p) y hacc =
+    let h1 = amax_nan_r acc false q p in
+    let h2 = amax_nan_r (absmax_step acc y) false q p in
+    subst (λ z. float_nonneg_eq (absmax_step z y) (absmax_step (absmax_step acc y) (nan false q p))) (sym h1)
+        (subst (λ z. float_nonneg_eq (absmax_step acc y) z) (sym h2) (float_nonneg_eq_refl _ (absmax_step_nonneg acc y hacc)))
+absmax_step_comm acc (inf _) y hacc = eq_absmax_step_swap acc (inf false) y hacc tt
+absmax_step_comm acc (fin _ m e) y hacc = eq_absmax_step_swap acc (fin false m e) y hacc tt
+
+pub hmax4_nonneg : (v : List Float)
+    → ((l : ℕ) → l < 4 → is_nonneg_float (lane_f64 v l))
+    → is_nonneg_float (hmax4_f64 v)
+hmax4_nonneg v hv =
+    amax_nonneg _ _ (amax_nonneg _ _ (hv 0 omega) (hv 1 omega))
+                    (amax_nonneg _ _ (hv 2 omega) (hv 3 omega))
+
+pub hmax8_nonneg : (v : List Float)
+    → ((l : ℕ) → l < 8 → is_nonneg_float (lane_f32 v l))
+    → is_nonneg_float (hmax8_f32 v)
+hmax8_nonneg v hv =
+    amax_nonneg _ _
+      (amax_nonneg _ _ (amax_nonneg _ _ (hv 0 omega) (hv 1 omega))
+                       (amax_nonneg _ _ (hv 2 omega) (hv 3 omega)))
+      (amax_nonneg _ _ (amax_nonneg _ _ (hv 4 omega) (hv 5 omega))
+                       (amax_nonneg _ _ (hv 6 omega) (hv 7 omega)))
+
+pub hmax4_amax_dist : (u v w : List Float)
+    → ((l : ℕ) → l < 4 → is_nonneg_float (lane_f64 u l))
+    → ((l : ℕ) → l < 4 → is_nonneg_float (lane_f64 v l))
+    → ((l : ℕ) → l < 4 → lane_f64 w l ≡ aabb_max_spec (lane_f64 u l) (lane_f64 v l))
+    → float_nonneg_eq (hmax4_f64 w) (aabb_max_spec (hmax4_f64 u) (hmax4_f64 v))
+hmax4_amax_dist u v w hu hv hw =
+    let rw : hmax4_f64 w ≡ aabb_max_spec
+        (aabb_max_spec (aabb_max_spec (lane_f64 u 0) (lane_f64 v 0))
+                       (aabb_max_spec (lane_f64 u 1) (lane_f64 v 1)))
+        (aabb_max_spec (aabb_max_spec (lane_f64 u 2) (lane_f64 v 2))
+                       (aabb_max_spec (lane_f64 u 3) (lane_f64 v 3))) =
+        grind_qf only (hw 0 omega, hw 1 omega, hw 2 omega, hw 3 omega) in
+    let p01 = amax_interchange (lane_f64 u 0) (lane_f64 v 0) (lane_f64 u 1) (lane_f64 v 1)
+        (hu 0 omega) (hv 0 omega) (hu 1 omega) (hv 1 omega) in
+    let p23 = amax_interchange (lane_f64 u 2) (lane_f64 v 2) (lane_f64 u 3) (lane_f64 v 3)
+        (hu 2 omega) (hv 2 omega) (hu 3 omega) (hv 3 omega) in
+    let c1 = eq_amax_congr _ _ _ _ p01 p23 in
+    let c2 = amax_interchange
+        (aabb_max_spec (lane_f64 u 0) (lane_f64 u 1)) (aabb_max_spec (lane_f64 v 0) (lane_f64 v 1))
+        (aabb_max_spec (lane_f64 u 2) (lane_f64 u 3)) (aabb_max_spec (lane_f64 v 2) (lane_f64 v 3))
+        (amax_nonneg _ _ (hu 0 omega) (hu 1 omega)) (amax_nonneg _ _ (hv 0 omega) (hv 1 omega))
+        (amax_nonneg _ _ (hu 2 omega) (hu 3 omega)) (amax_nonneg _ _ (hv 2 omega) (hv 3 omega)) in
+    subst (λ x. float_nonneg_eq x (aabb_max_spec (hmax4_f64 u) (hmax4_f64 v))) (sym rw)
+      (float_nonneg_eq_trans _ _ _ c1 c2)
+
+pub hmax8_amax_dist : (u v w : List Float)
+    → ((l : ℕ) → l < 8 → is_nonneg_float (lane_f32 u l))
+    → ((l : ℕ) → l < 8 → is_nonneg_float (lane_f32 v l))
+    → ((l : ℕ) → l < 8 → lane_f32 w l ≡ aabb_max_spec (lane_f32 u l) (lane_f32 v l))
+    → float_nonneg_eq (hmax8_f32 w) (aabb_max_spec (hmax8_f32 u) (hmax8_f32 v))
+hmax8_amax_dist u v w hu hv hw =
+    let rw : hmax8_f32 w ≡ aabb_max_spec
+        (aabb_max_spec
+          (aabb_max_spec (aabb_max_spec (lane_f32 u 0) (lane_f32 v 0))
+                         (aabb_max_spec (lane_f32 u 1) (lane_f32 v 1)))
+          (aabb_max_spec (aabb_max_spec (lane_f32 u 2) (lane_f32 v 2))
+                         (aabb_max_spec (lane_f32 u 3) (lane_f32 v 3))))
+        (aabb_max_spec
+          (aabb_max_spec (aabb_max_spec (lane_f32 u 4) (lane_f32 v 4))
+                         (aabb_max_spec (lane_f32 u 5) (lane_f32 v 5)))
+          (aabb_max_spec (aabb_max_spec (lane_f32 u 6) (lane_f32 v 6))
+                         (aabb_max_spec (lane_f32 u 7) (lane_f32 v 7)))) =
+        grind_qf only (hw 0 omega, hw 1 omega, hw 2 omega, hw 3 omega, hw 4 omega, hw 5 omega, hw 6 omega, hw 7 omega) in
+    let p01 = amax_interchange (lane_f32 u 0) (lane_f32 v 0) (lane_f32 u 1) (lane_f32 v 1)
+        (hu 0 omega) (hv 0 omega) (hu 1 omega) (hv 1 omega) in
+    let p23 = amax_interchange (lane_f32 u 2) (lane_f32 v 2) (lane_f32 u 3) (lane_f32 v 3)
+        (hu 2 omega) (hv 2 omega) (hu 3 omega) (hv 3 omega) in
+    let p45 = amax_interchange (lane_f32 u 4) (lane_f32 v 4) (lane_f32 u 5) (lane_f32 v 5)
+        (hu 4 omega) (hv 4 omega) (hu 5 omega) (hv 5 omega) in
+    let p67 = amax_interchange (lane_f32 u 6) (lane_f32 v 6) (lane_f32 u 7) (lane_f32 v 7)
+        (hu 6 omega) (hv 6 omega) (hu 7 omega) (hv 7 omega) in
+    let lo = float_nonneg_eq_trans _ _ _ (eq_amax_congr _ _ _ _ p01 p23)
+        (amax_interchange
+          (aabb_max_spec (lane_f32 u 0) (lane_f32 u 1)) (aabb_max_spec (lane_f32 v 0) (lane_f32 v 1))
+          (aabb_max_spec (lane_f32 u 2) (lane_f32 u 3)) (aabb_max_spec (lane_f32 v 2) (lane_f32 v 3))
+          (amax_nonneg _ _ (hu 0 omega) (hu 1 omega)) (amax_nonneg _ _ (hv 0 omega) (hv 1 omega))
+          (amax_nonneg _ _ (hu 2 omega) (hu 3 omega)) (amax_nonneg _ _ (hv 2 omega) (hv 3 omega))) in
+    let hi = float_nonneg_eq_trans _ _ _ (eq_amax_congr _ _ _ _ p45 p67)
+        (amax_interchange
+          (aabb_max_spec (lane_f32 u 4) (lane_f32 u 5)) (aabb_max_spec (lane_f32 v 4) (lane_f32 v 5))
+          (aabb_max_spec (lane_f32 u 6) (lane_f32 u 7)) (aabb_max_spec (lane_f32 v 6) (lane_f32 v 7))
+          (amax_nonneg _ _ (hu 4 omega) (hu 5 omega)) (amax_nonneg _ _ (hv 4 omega) (hv 5 omega))
+          (amax_nonneg _ _ (hu 6 omega) (hu 7 omega)) (amax_nonneg _ _ (hv 6 omega) (hv 7 omega))) in
+    let hulo = amax_nonneg _ _ (amax_nonneg _ _ (hu 0 omega) (hu 1 omega)) (amax_nonneg _ _ (hu 2 omega) (hu 3 omega)) in
+    let hvlo = amax_nonneg _ _ (amax_nonneg _ _ (hv 0 omega) (hv 1 omega)) (amax_nonneg _ _ (hv 2 omega) (hv 3 omega)) in
+    let huhi = amax_nonneg _ _ (amax_nonneg _ _ (hu 4 omega) (hu 5 omega)) (amax_nonneg _ _ (hu 6 omega) (hu 7 omega)) in
+    let hvhi = amax_nonneg _ _ (amax_nonneg _ _ (hv 4 omega) (hv 5 omega)) (amax_nonneg _ _ (hv 6 omega) (hv 7 omega)) in
+    let top = float_nonneg_eq_trans _ _ _ (eq_amax_congr _ _ _ _ lo hi)
+        (amax_interchange _ _ _ _ hulo hvlo huhi hvhi) in
+    subst (λ x. float_nonneg_eq x (aabb_max_spec (hmax8_f32 u) (hmax8_f32 v))) (sym rw) top
+
+pub hmax4_step_pull : (v v' : List Float) (x0 x1 x2 x3 : Float)
+    → ((l : ℕ) → l < 4 → is_nonneg_float (lane_f64 v l))
+    → lane_f64 v' 0 ≡ absmax_step (lane_f64 v 0) x0
+    → lane_f64 v' 1 ≡ absmax_step (lane_f64 v 1) x1
+    → lane_f64 v' 2 ≡ absmax_step (lane_f64 v 2) x2
+    → lane_f64 v' 3 ≡ absmax_step (lane_f64 v 3) x3
+    → float_nonneg_eq (hmax4_f64 v')
+        (absmax_step (absmax_step (absmax_step (absmax_step (hmax4_f64 v) x0) x1) x2) x3)
+hmax4_step_pull v v' x0 x1 x2 x3 hv e0 e1 e2 e3 =
+    let a01 = aabb_max_spec (lane_f64 v 0) (lane_f64 v 1) in
+    let a23 = aabb_max_spec (lane_f64 v 2) (lane_f64 v 3) in
+    let ha01 = amax_nonneg _ _ (hv 0 omega) (hv 1 omega) in
+    let ha23 = amax_nonneg _ _ (hv 2 omega) (hv 3 omega) in
+    let p01 = amax_step_pair (lane_f64 v 0) (lane_f64 v 1) x0 x1 (hv 0 omega) (hv 1 omega) in
+    let p23 = amax_step_pair (lane_f64 v 2) (lane_f64 v 3) x2 x3 (hv 2 omega) (hv 3 omega) in
+    let rw : hmax4_f64 v' ≡ aabb_max_spec
+        (aabb_max_spec (absmax_step (lane_f64 v 0) x0) (absmax_step (lane_f64 v 1) x1))
+        (aabb_max_spec (absmax_step (lane_f64 v 2) x2) (absmax_step (lane_f64 v 3) x3)) =
+        grind_qf only (e0, e1, e2, e3) in
+    let s1 = eq_amax_congr _ _ _ _ p01 p23 in
+    let ha01_x0 = absmax_step_nonneg a01 x0 ha01 in
+    let ha01_x01 = absmax_step_nonneg _ x1 ha01_x0 in
+    let ha23_x2 = absmax_step_nonneg a23 x2 ha23 in
+    let s2 = amax_step_r (absmax_step (absmax_step a01 x0) x1) (absmax_step a23 x2) x3 ha01_x01 ha23_x2 in
+    let s3 = eq_absmax_step_congr _ _ x3 (amax_step_r (absmax_step (absmax_step a01 x0) x1) a23 x2 ha01_x01 ha23) in
+    let s4 = eq_absmax_step_congr _ _ x3 (eq_absmax_step_congr _ _ x2 (amax_step_l (absmax_step a01 x0) a23 x1 ha01_x0 ha23)) in
+    let s5 = eq_absmax_step_congr _ _ x3 (eq_absmax_step_congr _ _ x2 (eq_absmax_step_congr _ _ x1 (amax_step_l a01 a23 x0 ha01 ha23))) in
+    let res = float_nonneg_eq_trans _ _ _ s1
+        (float_nonneg_eq_trans _ _ _ s2
+          (float_nonneg_eq_trans _ _ _ s3
+            (float_nonneg_eq_trans _ _ _ s4 s5))) in
+    subst (λ z. float_nonneg_eq z (absmax_step (absmax_step (absmax_step (absmax_step (hmax4_f64 v) x0) x1) x2) x3)) (sym rw) res
+
+pub absmax_pull4_l : (a b x0 x1 x2 x3 : Float) → is_nonneg_float a → is_nonneg_float b
+    → float_nonneg_eq
+        (aabb_max_spec (absmax_step (absmax_step (absmax_step (absmax_step a x0) x1) x2) x3) b)
+        (absmax_step (absmax_step (absmax_step (absmax_step (aabb_max_spec a b) x0) x1) x2) x3)
+absmax_pull4_l a b x0 x1 x2 x3 ha hb =
+    let h1 = absmax_step_nonneg a x0 ha in
+    let h2 = absmax_step_nonneg _ x1 h1 in
+    let h3 = absmax_step_nonneg _ x2 h2 in
+    let s3 = amax_step_l _ b x3 h3 hb in
+    let s2 = eq_absmax_step_congr _ _ x3 (amax_step_l _ b x2 h2 hb) in
+    let s1 = eq_absmax_step_congr _ _ x3 (eq_absmax_step_congr _ _ x2 (amax_step_l _ b x1 h1 hb)) in
+    let s0 = eq_absmax_step_congr _ _ x3 (eq_absmax_step_congr _ _ x2 (eq_absmax_step_congr _ _ x1 (amax_step_l a b x0 ha hb))) in
+    float_nonneg_eq_trans _ _ _ s3 (float_nonneg_eq_trans _ _ _ s2 (float_nonneg_eq_trans _ _ _ s1 s0))
+
+pub absmax_pull4_r : (a b x0 x1 x2 x3 : Float) → is_nonneg_float a → is_nonneg_float b
+    → float_nonneg_eq
+        (aabb_max_spec a (absmax_step (absmax_step (absmax_step (absmax_step b x0) x1) x2) x3))
+        (absmax_step (absmax_step (absmax_step (absmax_step (aabb_max_spec a b) x0) x1) x2) x3)
+absmax_pull4_r a b x0 x1 x2 x3 ha hb =
+    let h1 = absmax_step_nonneg b x0 hb in
+    let h2 = absmax_step_nonneg _ x1 h1 in
+    let h3 = absmax_step_nonneg _ x2 h2 in
+    let s3 = amax_step_r a _ x3 ha h3 in
+    let s2 = eq_absmax_step_congr _ _ x3 (amax_step_r a _ x2 ha h2) in
+    let s1 = eq_absmax_step_congr _ _ x3 (eq_absmax_step_congr _ _ x2 (amax_step_r a _ x1 ha h1)) in
+    let s0 = eq_absmax_step_congr _ _ x3 (eq_absmax_step_congr _ _ x2 (eq_absmax_step_congr _ _ x1 (amax_step_r a b x0 ha hb))) in
+    float_nonneg_eq_trans _ _ _ s3 (float_nonneg_eq_trans _ _ _ s2 (float_nonneg_eq_trans _ _ _ s1 s0))
+
+pub hmax8_step_pull : (v v' : List Float) (x0 x1 x2 x3 x4 x5 x6 x7 : Float)
+    → ((l : ℕ) → l < 8 → is_nonneg_float (lane_f32 v l))
+    → lane_f32 v' 0 ≡ absmax_step (lane_f32 v 0) x0
+    → lane_f32 v' 1 ≡ absmax_step (lane_f32 v 1) x1
+    → lane_f32 v' 2 ≡ absmax_step (lane_f32 v 2) x2
+    → lane_f32 v' 3 ≡ absmax_step (lane_f32 v 3) x3
+    → lane_f32 v' 4 ≡ absmax_step (lane_f32 v 4) x4
+    → lane_f32 v' 5 ≡ absmax_step (lane_f32 v 5) x5
+    → lane_f32 v' 6 ≡ absmax_step (lane_f32 v 6) x6
+    → lane_f32 v' 7 ≡ absmax_step (lane_f32 v 7) x7
+    → float_nonneg_eq (hmax8_f32 v')
+        (absmax_step (absmax_step (absmax_step (absmax_step
+          (absmax_step (absmax_step (absmax_step (absmax_step (hmax8_f32 v) x0) x1) x2) x3)
+          x4) x5) x6) x7)
+hmax8_step_pull v v' x0 x1 x2 x3 x4 x5 x6 x7 hv e0 e1 e2 e3 e4 e5 e6 e7 =
+    let vlo = aabb_max_spec (aabb_max_spec (lane_f32 v 0) (lane_f32 v 1))
+                            (aabb_max_spec (lane_f32 v 2) (lane_f32 v 3)) in
+    let vhi = aabb_max_spec (aabb_max_spec (lane_f32 v 4) (lane_f32 v 5))
+                            (aabb_max_spec (lane_f32 v 6) (lane_f32 v 7)) in
+    let hvlo = amax_nonneg _ _ (amax_nonneg _ _ (hv 0 omega) (hv 1 omega)) (amax_nonneg _ _ (hv 2 omega) (hv 3 omega)) in
+    let hvhi = amax_nonneg _ _ (amax_nonneg _ _ (hv 4 omega) (hv 5 omega)) (amax_nonneg _ _ (hv 6 omega) (hv 7 omega)) in
+    let p01 = amax_step_pair (lane_f32 v 0) (lane_f32 v 1) x0 x1 (hv 0 omega) (hv 1 omega) in
+    let p23 = amax_step_pair (lane_f32 v 2) (lane_f32 v 3) x2 x3 (hv 2 omega) (hv 3 omega) in
+    let p45 = amax_step_pair (lane_f32 v 4) (lane_f32 v 5) x4 x5 (hv 4 omega) (hv 5 omega) in
+    let p67 = amax_step_pair (lane_f32 v 6) (lane_f32 v 7) x6 x7 (hv 6 omega) (hv 7 omega) in
+    let plo : float_nonneg_eq
+        (aabb_max_spec (aabb_max_spec (absmax_step (lane_f32 v 0) x0) (absmax_step (lane_f32 v 1) x1))
+                       (aabb_max_spec (absmax_step (lane_f32 v 2) x2) (absmax_step (lane_f32 v 3) x3)))
+        (absmax_step (absmax_step (absmax_step (absmax_step vlo x0) x1) x2) x3) =
+        let a01 = aabb_max_spec (lane_f32 v 0) (lane_f32 v 1) in
+        let a23 = aabb_max_spec (lane_f32 v 2) (lane_f32 v 3) in
+        let ha01 = amax_nonneg _ _ (hv 0 omega) (hv 1 omega) in
+        let ha23 = amax_nonneg _ _ (hv 2 omega) (hv 3 omega) in
+        let ha01_0 = absmax_step_nonneg a01 x0 ha01 in
+        let ha01_01 = absmax_step_nonneg _ x1 ha01_0 in
+        let ha23_2 = absmax_step_nonneg a23 x2 ha23 in
+        float_nonneg_eq_trans _ _ _ (eq_amax_congr _ _ _ _ p01 p23)
+          (float_nonneg_eq_trans _ _ _ (amax_step_r _ _ x3 ha01_01 ha23_2)
+            (float_nonneg_eq_trans _ _ _ (eq_absmax_step_congr _ _ x3 (amax_step_r _ _ x2 ha01_01 ha23))
+              (float_nonneg_eq_trans _ _ _ (eq_absmax_step_congr _ _ x3 (eq_absmax_step_congr _ _ x2 (amax_step_l _ _ x1 ha01_0 ha23)))
+                (eq_absmax_step_congr _ _ x3 (eq_absmax_step_congr _ _ x2 (eq_absmax_step_congr _ _ x1 (amax_step_l _ _ x0 ha01 ha23))))))) in
+    let phi : float_nonneg_eq
+        (aabb_max_spec (aabb_max_spec (absmax_step (lane_f32 v 4) x4) (absmax_step (lane_f32 v 5) x5))
+                       (aabb_max_spec (absmax_step (lane_f32 v 6) x6) (absmax_step (lane_f32 v 7) x7)))
+        (absmax_step (absmax_step (absmax_step (absmax_step vhi x4) x5) x6) x7) =
+        let a45 = aabb_max_spec (lane_f32 v 4) (lane_f32 v 5) in
+        let a67 = aabb_max_spec (lane_f32 v 6) (lane_f32 v 7) in
+        let ha45 = amax_nonneg _ _ (hv 4 omega) (hv 5 omega) in
+        let ha67 = amax_nonneg _ _ (hv 6 omega) (hv 7 omega) in
+        let ha45_4 = absmax_step_nonneg a45 x4 ha45 in
+        let ha45_45 = absmax_step_nonneg _ x5 ha45_4 in
+        let ha67_6 = absmax_step_nonneg a67 x6 ha67 in
+        float_nonneg_eq_trans _ _ _ (eq_amax_congr _ _ _ _ p45 p67)
+          (float_nonneg_eq_trans _ _ _ (amax_step_r _ _ x7 ha45_45 ha67_6)
+            (float_nonneg_eq_trans _ _ _ (eq_absmax_step_congr _ _ x7 (amax_step_r _ _ x6 ha45_45 ha67))
+              (float_nonneg_eq_trans _ _ _ (eq_absmax_step_congr _ _ x7 (eq_absmax_step_congr _ _ x6 (amax_step_l _ _ x5 ha45_4 ha67)))
+                (eq_absmax_step_congr _ _ x7 (eq_absmax_step_congr _ _ x6 (eq_absmax_step_congr _ _ x5 (amax_step_l _ _ x4 ha45 ha67))))))) in
+    let hvlo4 = absmax_step_nonneg _ x3 (absmax_step_nonneg _ x2 (absmax_step_nonneg _ x1 (absmax_step_nonneg vlo x0 hvlo))) in
+    let comb1 = eq_amax_congr _ _ _ _ plo phi in
+    let comb2 = absmax_pull4_r _ vhi x4 x5 x6 x7 hvlo4 hvhi in
+    let comb3 = eq_absmax_step_congr _ _ x7 (eq_absmax_step_congr _ _ x6 (eq_absmax_step_congr _ _ x5 (eq_absmax_step_congr _ _ x4
+        (absmax_pull4_l vlo vhi x0 x1 x2 x3 hvlo hvhi)))) in
+    let rw : hmax8_f32 v' ≡ aabb_max_spec
+        (aabb_max_spec (aabb_max_spec (absmax_step (lane_f32 v 0) x0) (absmax_step (lane_f32 v 1) x1))
+                       (aabb_max_spec (absmax_step (lane_f32 v 2) x2) (absmax_step (lane_f32 v 3) x3)))
+        (aabb_max_spec (aabb_max_spec (absmax_step (lane_f32 v 4) x4) (absmax_step (lane_f32 v 5) x5))
+                       (aabb_max_spec (absmax_step (lane_f32 v 6) x6) (absmax_step (lane_f32 v 7) x7))) =
+        grind_qf only (e0, e1, e2, e3, e4, e5, e6, e7) in
+    subst (λ z. float_nonneg_eq z (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (hmax8_f32 v) x0) x1) x2) x3) x4) x5) x6) x7))
+      (sym rw)
+      (float_nonneg_eq_trans _ _ _ comb1 (float_nonneg_eq_trans _ _ _ comb2 comb3))
+
+pub absmax_pull8_l : (a b x0 x1 x2 x3 x4 x5 x6 x7 : Float) → is_nonneg_float a → is_nonneg_float b
+    → float_nonneg_eq
+        (aabb_max_spec (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step a x0) x1) x2) x3) x4) x5) x6) x7) b)
+        (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (aabb_max_spec a b) x0) x1) x2) x3) x4) x5) x6) x7)
+absmax_pull8_l a b x0 x1 x2 x3 x4 x5 x6 x7 ha hb =
+    let ha4 = absmax_step_nonneg _ x3 (absmax_step_nonneg _ x2 (absmax_step_nonneg _ x1 (absmax_step_nonneg a x0 ha))) in
+    let s1 = absmax_pull4_l _ b x4 x5 x6 x7 ha4 hb in
+    let s2 = eq_absmax_step_congr _ _ x7 (eq_absmax_step_congr _ _ x6 (eq_absmax_step_congr _ _ x5 (eq_absmax_step_congr _ _ x4
+        (absmax_pull4_l a b x0 x1 x2 x3 ha hb)))) in
+    float_nonneg_eq_trans _ _ _ s1 s2
+
+pub absmax_pull8_r : (a b x0 x1 x2 x3 x4 x5 x6 x7 : Float) → is_nonneg_float a → is_nonneg_float b
+    → float_nonneg_eq
+        (aabb_max_spec a (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step b x0) x1) x2) x3) x4) x5) x6) x7))
+        (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (aabb_max_spec a b) x0) x1) x2) x3) x4) x5) x6) x7)
+absmax_pull8_r a b x0 x1 x2 x3 x4 x5 x6 x7 ha hb =
+    let hb4 = absmax_step_nonneg _ x3 (absmax_step_nonneg _ x2 (absmax_step_nonneg _ x1 (absmax_step_nonneg b x0 hb))) in
+    let s1 = absmax_pull4_r a _ x4 x5 x6 x7 ha hb4 in
+    let s2 = eq_absmax_step_congr _ _ x7 (eq_absmax_step_congr _ _ x6 (eq_absmax_step_congr _ _ x5 (eq_absmax_step_congr _ _ x4
+        (absmax_pull4_r a b x0 x1 x2 x3 ha hb)))) in
+    float_nonneg_eq_trans _ _ _ s1 s2
+
+pub absmax_congr4 : (a b x0 x1 x2 x3 : Float) → float_nonneg_eq a b
+    → float_nonneg_eq
+        (absmax_step (absmax_step (absmax_step (absmax_step a x0) x1) x2) x3)
+        (absmax_step (absmax_step (absmax_step (absmax_step b x0) x1) x2) x3)
+absmax_congr4 a b x0 x1 x2 x3 h =
+    eq_absmax_step_congr _ _ x3 (eq_absmax_step_congr _ _ x2 (eq_absmax_step_congr _ _ x1 (eq_absmax_step_congr a b x0 h)))
+
+pub absmax_congr8 : (a b x0 x1 x2 x3 x4 x5 x6 x7 : Float) → float_nonneg_eq a b
+    → float_nonneg_eq
+        (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step a x0) x1) x2) x3) x4) x5) x6) x7)
+        (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step b x0) x1) x2) x3) x4) x5) x6) x7)
+absmax_congr8 a b x0 x1 x2 x3 x4 x5 x6 x7 h =
+    absmax_congr4 _ _ x4 x5 x6 x7 (absmax_congr4 a b x0 x1 x2 x3 h)
+
+pub absmax_fold32_step4 : (xs : List Float) (k : ℕ)
+    → absmax_fold32 xs (k + 4)
+      ≡ absmax_step (absmax_step (absmax_step (absmax_step (absmax_fold32 xs k) (lane_f32 xs k)) (lane_f32 xs (k + 1))) (lane_f32 xs (k + 2))) (lane_f32 xs (k + 3))
+absmax_fold32_step4 xs k =
+    let h4 : k + 4 ≡ suc (suc (suc (suc k))) = omega in
+    let h1 : suc k ≡ k + 1 = omega in
+    let h2 : suc (suc k) ≡ k + 2 = omega in
+    let h3 : suc (suc (suc k)) ≡ k + 3 = omega in
+    ap (absmax_fold32 xs) h4 ∙ grind_qf only (h1, h2, h3)
+
+pub absmax_fold64_step4 : (xs : List Float) (k : ℕ)
+    → absmax_fold64 xs (k + 4)
+      ≡ absmax_step (absmax_step (absmax_step (absmax_step (absmax_fold64 xs k) (lane_f64 xs k)) (lane_f64 xs (k + 1))) (lane_f64 xs (k + 2))) (lane_f64 xs (k + 3))
+absmax_fold64_step4 xs k =
+    let h4 : k + 4 ≡ suc (suc (suc (suc k))) = omega in
+    let h1 : suc k ≡ k + 1 = omega in
+    let h2 : suc (suc k) ≡ k + 2 = omega in
+    let h3 : suc (suc (suc k)) ≡ k + 3 = omega in
+    ap (absmax_fold64 xs) h4 ∙ grind_qf only (h1, h2, h3)
+
+pub absmax_fold32_step8 : (xs : List Float) (k : ℕ)
+    → absmax_fold32 xs (k + 8)
+      ≡ absmax_step (absmax_step (absmax_step (absmax_step
+          (absmax_step (absmax_step (absmax_step (absmax_step (absmax_fold32 xs k)
+            (lane_f32 xs k)) (lane_f32 xs (k + 1))) (lane_f32 xs (k + 2))) (lane_f32 xs (k + 3)))
+          (lane_f32 xs (k + 4))) (lane_f32 xs (k + 5))) (lane_f32 xs (k + 6))) (lane_f32 xs (k + 7))
+absmax_fold32_step8 xs k =
+    let h8 : k + 8 ≡ (k + 4) + 4 = omega in
+    let h1 = ap (absmax_fold32 xs) h8 ∙ absmax_fold32_step4 xs (k + 4) in
+    let h2 = absmax_fold32_step4 xs k in
+    let e5 : (k + 4) + 1 ≡ k + 5 = omega in
+    let e6 : (k + 4) + 2 ≡ k + 6 = omega in
+    let e7 : (k + 4) + 3 ≡ k + 7 = omega in
+    grind_qf only (h1, h2, e5, e6, e7)
+
+-- ============================================================================
+-- Bit-exact BLAS iamax value bridge & SIMD block-skipping lemmas
+-- Promoted from Kokkos Kernels (`Apache-2.0 WITH LLVM-exception`).
+-- ============================================================================
+
+pub bool_or_false_l : (a b : Bool) → (a || b) ≡ false → a ≡ false
+bool_or_false_l false _ _ = refl
+bool_or_false_l true _ h = absurd (grind_qf only h)
+
+pub bool_or_false_r : (a b : Bool) → (a || b) ≡ false → b ≡ false
+bool_or_false_r false false _ = refl
+bool_or_false_r false true h = absurd (grind_qf only h)
+bool_or_false_r true _ h = absurd (grind_qf only h)
+
+-- Bridge between `iamax_scan` value component and `absmax_step`:
+-- on every step, `(iamax_scan x (suc m)).0 ≡ absmax_step (iamax_scan x m).0 (lane_f64 x (suc m))`.
+pub iamax_val_eq_absmax_step :
+    (x : List Float) (m : ℕ)
+    → (iamax_scan x (suc m)).0 ≡ absmax_step (iamax_scan x m).0 (lane_f64 x (suc m))
+iamax_val_eq_absmax_step x m =
+    let cur = iamax_scan x m in
+    let v = with_sign false (lane_f64 x (suc m)) in
+    elim (flt cur.0 v) as (λ b. (cond b (v, suc m) cur).0 ≡ cond b v cur.0) [
+      | true ↦ refl
+      | false ↦ refl
+    ]
+
+-- Soundness of block-skipping: if no element in `x[m+1 .. m+count]` strictly exceeds
+-- the running best magnitude, `iamax_scan x (m + count)` equals `iamax_scan x m` bit-for-bit.
+pub iamax_scan_skip :
+    (x : List Float) (m count : ℕ)
+    → ((d : ℕ) → d < count → flt (iamax_scan x m).0 (with_sign false (lane_f64 x (suc m + d))) ≡ false)
+    → iamax_scan x (m + count) ≡ iamax_scan x m
+iamax_scan_skip x m zero _ =
+    let h0 : m + zero ≡ m = omega in
+    ap (iamax_scan x) h0
+iamax_scan_skip x m (suc count) hno =
+    let ih = iamax_scan_skip x m count (λ d lt. hno d omega) in
+    let hnext : m + suc count ≡ suc (m + count) = omega in
+    let hidx : suc (m + count) ≡ suc m + count = omega in
+    let hlt : flt (iamax_scan x m).0 (with_sign false (lane_f64 x (suc (m + count)))) ≡ false =
+        ap (λ idx. flt (iamax_scan x m).0 (with_sign false (lane_f64 x idx))) hidx ∙ hno count omega in
+    ap (iamax_scan x) hnext
+    ∙ ap (λ cur. iamax_step cur (lane_f64 x (suc (m + count))) (suc (m + count))) ih
+    ∙ ap (λ b. cond b (with_sign false (lane_f64 x (suc (m + count))), suc (m + count)) (iamax_scan x m)) hlt
+
+-- Extract scalar `flt best_val |x[off + l]| ≡ false` from a cleared AVX2 `f64x4` mask lane.
+pub iamax_mask_lane_lt_false :
+    (x v_best v_ld v_abs : List Float) (m : List ℤ) (best_val : Float) (off l : ℕ)
+    → l < 4 → length v_best ≡ 4 → length v_ld ≡ 4 → length v_abs ≡ 4
+    → ((j : ℕ) → j < 4 → lane_f64 v_best j ≡ best_val)
+    → ((j : ℕ) → j < 4 → lane_f64 v_ld j ≡ lane_f64 x (off + j))
+    → v_abs ≡ map (with_sign false) v_ld
+    → bools m ≡ zip_with flt v_best v_abs
+    → get_or (bools m) l false ≡ false
+    → flt best_val (with_sign false (lane_f64 x (off + l))) ≡ false
+iamax_mask_lane_lt_false x v_best v_ld v_abs m best_val off l lt hlb hll hla hvb hld habs hcmp hmf =
+    let h1 = simd_lt64 v_best v_abs m l hcmp (omega only (lt, hlb)) (omega only (lt, hla)) in
+    let h2 = simd_abs64 v_ld v_abs l habs (omega only (lt, hll)) in
+    let h3 = hvb l lt in
+    let h4 = hld l lt in
+    grind only (h1, h2, h3, h4, hmf)

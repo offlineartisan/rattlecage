@@ -1,0 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+-- SLEEF binary32 Regime C error-bound lemmas exported from `lemmas/`.
+
+pub mod ErrorBounds

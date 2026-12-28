@@ -35,6 +35,8 @@ pub mod InterpAlgebra
 pub mod RasterGeom
 pub mod SortSearch
 pub mod QuadrangleDp
+pub mod FloatMinMax
+pub mod TensorProductAlgebra
 pub mod Lemmas
 
 pub from Rattle.dsp_core.specs.Lanes use
@@ -50,8 +52,9 @@ pub from Rattle.dsp_core.specs.Biquad use
     biquad_lyapunov_det
 pub from Rattle.dsp_core.specs.Dot use
     dot3_fma32, dot3_fma64, dot3_q, dot4_fma64, dot_lane4_q, dot_lane8_q, dot_seq_q, dot_tail_q,
-    dot_4way_q, dot8_hsum_q, dot8_q, dot16_q, dot_seq64, fir_mac32, fir_mac64, fir_mac_fma32,
-    fir_mac_fma64, fir_mac_q, hsum4_f64
+    dot_4way_q, dot8_hsum_q, dot8_q, dot16_q, dot32_lane_q, dot32_merged_lane_q, dot32_q,
+    dot4_rem32_lane_q, dot_seq64, fir_mac32, fir_mac64, fir_mac_fma32, fir_mac_fma64, fir_mac_q,
+    hsum4_f64, sadd_elem_q, wrms_sq_lane4_q, wrms_sq_opt_q, wrms_sq_q
 pub from Rattle.dsp_core.specs.L2 use
     l2_diff_q, l2_seq_q, l2_step_fma32, l2_step_nofma32, l2sqr_simd32_q
 pub from Rattle.dsp_core.specs.Polynomial use
@@ -90,7 +93,7 @@ pub from Rattle.dsp_core.specs.Ring use
 pub from Rattle.dsp_core.specs.Csr use u32_at, valid_csr
 pub from Rattle.dsp_core.specs.Morton use
     expand2_u32, expand2_u64, morton32_spec, morton64_spec, shl32, shl64
-pub from Rattle.dsp_core.specs.CellHash use axis_bin, magic52_64, seven64
+pub from Rattle.dsp_core.specs.CellHash use axis_bin, magic52_64, of_int_u32, seven64
 pub from Rattle.dsp_core.specs.XorShift64 use
     XORSHIFT64_DEFAULT_SEED, XORSHIFT64_MULT, xorshift64_init, xorshift64_mul,
     xorshift64_mul_vec, xorshift64_output, xorshift64_seq, xorshift64_state_after,
@@ -103,7 +106,8 @@ pub from Rattle.dsp_core.specs.BitPack use
 pub from Rattle.dsp_core.specs.GridIndex use box3d_out_idx, box3d_src_idx
 pub from Rattle.dsp_core.specs.Geom use
     aabb_half_area_f64, aabb_half_area_q, aabb_max_spec, bbox_half_area32, bbox_half_area_q,
-    cross_q_x, cross_q_y, cross_q_z, robust_max_spec, robust_min_spec, sah_plane_cost_f64
+    box_box_dist_sq_q, cross_q_x, cross_q_y, cross_q_z, robust_max_spec, robust_min_spec,
+    sah_plane_cost_f64
 pub from Rattle.dsp_core.specs.Fixed24 use
     bucket_snap_div_spec, bucket_snap_mask_spec, clamp_u8_z, sign_extend_24_cond,
     sign_extend_24_shift, u32_le4
@@ -179,3 +183,11 @@ pub from Rattle.dsp_core.specs.QuadrangleDp use
     CostsBounded, GlobalOptIn, IsMinSplit_q, IsSmallestMinU64, QI_q, QI_table, block_cost_q,
     cand_cost_u64, cost_at, prefix_w_at, prefix_wx_at, prefix_wxx_at, range_cost64, range_cost_at,
     sum_sq_dev_q, sum_w_list_q, sum_wx_q, sum_wxx_q
+pub from Rattle.dsp_core.specs.FloatMinMax use
+    absmax_fold32, absmax_fold64, absmax_step, float_nonneg_eq, hmax16_f64, hmax4_f64, hmax8_f32,
+    iamax_scan, iamax_spec, iamax_step, is_nonneg_float
+unfoldable pub from Rattle.dsp_core.specs.TensorProductAlgebra use
+    eo4_anti_q, eo4_anti_spec, eo4_sym_q, eo4_sym_spec
+pub from Rattle.dsp_core.specs.TensorProductAlgebra use
+    IsAntiCentrosymmetric4, IsCentrosymmetric4, eo4_se_q, eo4_so_q, eo4_ye, eo4_ye_q, eo4_yo,
+    eo4_yo_q, matvec4_q

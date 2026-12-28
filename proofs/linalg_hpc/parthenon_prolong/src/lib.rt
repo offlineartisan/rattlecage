@@ -1,0 +1,684 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) Parthenon AMR
+//! prolongation kernels matching `src/prolong_restrict/pr_ops.hpp`:
+//! - `prolong_minmod_3d_batch_{base,opt}`: Default `ProlongateSharedMinMod` (`0 ULP` scalar == `f64x4`)
+//! - `prolong_quad_3d_batch_{base,opt}`: 3D separable Tomida & Stone `ProlongateQuadratic` (`0 ULP` scalar == `f64x4`)
+
+use core::simd::prelude::*;
+use dsp_core::{add64, load_f64x4, mul64, store_f64x4, sub64};
+
+// ============================================================================
+// 1. ProlongateSharedMinMod 3D (UniformCartesian, zero-division, 0 ULP)
+// ============================================================================
+
+#[inline(always)]
+pub fn prolong_minmod_slope_scalar(fc: f64, fm: f64, fp: f64) -> f64
+    ensures { specs.canonicalize result ≡ specs.prolong_minmod_slope_spec fc fm fp }
+{
+    let dm = sub64(fc, fm);
+    let dp = sub64(fp, fc);
+    let am = dm.copysign(0.0_f64);
+    let ap = dp.copysign(0.0_f64);
+    let mag = if ap < am { ap } else { am };
+    let sc = if dm < 0.0_f64 {
+        if dp < 0.0_f64 { -0.25_f64 } else { 0.0_f64 }
+    } else if dp < 0.0_f64 {
+        0.0_f64
+    } else {
+        0.25_f64
+    };
+    mul64(sc, mag)
+}
+
+#[inline(always)]
+fn prolong_minmod_slope_f64x4(fc: f64x4, fm: f64x4, fp: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l
+                ≡ specs.prolong_minmod_slope_spec
+                    (specs.lane_f64 fc l) (specs.lane_f64 fm l) (specs.lane_f64 fp l)
+    }
+{
+    let zero = f64x4::splat(0.0_f64);
+    let qtr = f64x4::splat(0.25_f64);
+    let neg_qtr = f64x4::splat(-0.25_f64);
+    let dm = fc - fm;
+    let dp = fp - fc;
+    let am = dm.abs();
+    let ap = dp.abs();
+    let mag = ap.simd_lt(am).select(ap, am);
+    let dm_neg = dm.simd_lt(zero);
+    let dp_neg = dp.simd_lt(zero);
+    let sc_neg = dp_neg.select(neg_qtr, zero);
+    let sc_pos = dp_neg.select(zero, qtr);
+    let sc = dm_neg.select(sc_neg, sc_pos);
+    sc * mag
+}
+
+#[inline(always)]
+fn prolong_minmod_cell_scalar(
+    fc: f64, fxm: f64, fxp: f64, fym: f64, fyp: f64, fzm: f64, fzp: f64,
+) -> (f64, f64, f64, f64, f64, f64, f64, f64)
+    ensures {
+        let s1 = specs.prolong_minmod_slope_spec fc fxm fxp in
+        let s2 = specs.prolong_minmod_slope_spec fc fym fyp in
+        let s3 = specs.prolong_minmod_slope_spec fc fzm fzp in
+        (specs.canonicalize result.0 ≡ specs.prolong_minmod_c000_spec fc s1 s2 s3)
+        × (specs.canonicalize result.1 ≡ specs.prolong_minmod_c001_spec fc s1 s2 s3)
+        × (specs.canonicalize result.2 ≡ specs.prolong_minmod_c010_spec fc s1 s2 s3)
+        × (specs.canonicalize result.3 ≡ specs.prolong_minmod_c011_spec fc s1 s2 s3)
+        × (specs.canonicalize result.4 ≡ specs.prolong_minmod_c100_spec fc s1 s2 s3)
+        × (specs.canonicalize result.5 ≡ specs.prolong_minmod_c101_spec fc s1 s2 s3)
+        × (specs.canonicalize result.6 ≡ specs.prolong_minmod_c110_spec fc s1 s2 s3)
+        × (specs.canonicalize result.7 ≡ specs.prolong_minmod_c111_spec fc s1 s2 s3)
+    }
+{
+    let s1 = prolong_minmod_slope_scalar(fc, fxm, fxp);
+    let s2 = prolong_minmod_slope_scalar(fc, fym, fyp);
+    let s3 = prolong_minmod_slope_scalar(fc, fzm, fzp);
+    let p12 = add64(s1, s2);
+    let m12 = sub64(s1, s2);
+    let ppp = add64(p12, s3);
+    let ppm = sub64(p12, s3);
+    let pmp = add64(m12, s3);
+    let pmm = sub64(m12, s3);
+    (
+        sub64(fc, ppp),
+        add64(fc, pmm),
+        sub64(fc, pmp),
+        add64(fc, ppm),
+        sub64(fc, ppm),
+        add64(fc, pmp),
+        sub64(fc, pmm),
+        add64(fc, ppp),
+    )
+}
+
+#[inline(always)]
+fn prolong_minmod_cell_f64x4(
+    fc: f64x4, fxm: f64x4, fxp: f64x4, fym: f64x4, fyp: f64x4, fzm: f64x4, fzp: f64x4,
+) -> (f64x4, f64x4, f64x4, f64x4, f64x4, f64x4, f64x4, f64x4)
+    ensures {
+        (l : ℕ) → l < 4 →
+            let c = specs.lane_f64 fc l in
+            let s1 = specs.prolong_minmod_slope_spec c (specs.lane_f64 fxm l) (specs.lane_f64 fxp l) in
+            let s2 = specs.prolong_minmod_slope_spec c (specs.lane_f64 fym l) (specs.lane_f64 fyp l) in
+            let s3 = specs.prolong_minmod_slope_spec c (specs.lane_f64 fzm l) (specs.lane_f64 fzp l) in
+            (specs.clane_f64 result.0 l ≡ specs.prolong_minmod_c000_spec c s1 s2 s3)
+            × (specs.clane_f64 result.1 l ≡ specs.prolong_minmod_c001_spec c s1 s2 s3)
+            × (specs.clane_f64 result.2 l ≡ specs.prolong_minmod_c010_spec c s1 s2 s3)
+            × (specs.clane_f64 result.3 l ≡ specs.prolong_minmod_c011_spec c s1 s2 s3)
+            × (specs.clane_f64 result.4 l ≡ specs.prolong_minmod_c100_spec c s1 s2 s3)
+            × (specs.clane_f64 result.5 l ≡ specs.prolong_minmod_c101_spec c s1 s2 s3)
+            × (specs.clane_f64 result.6 l ≡ specs.prolong_minmod_c110_spec c s1 s2 s3)
+            × (specs.clane_f64 result.7 l ≡ specs.prolong_minmod_c111_spec c s1 s2 s3)
+    }
+{
+    let s1 = prolong_minmod_slope_f64x4(fc, fxm, fxp);
+    let s2 = prolong_minmod_slope_f64x4(fc, fym, fyp);
+    let s3 = prolong_minmod_slope_f64x4(fc, fzm, fzp);
+    let p12 = s1 + s2;
+    let m12 = s1 - s2;
+    let ppp = p12 + s3;
+    let ppm = p12 - s3;
+    let pmp = m12 + s3;
+    let pmm = m12 - s3;
+    (
+        fc - ppp,
+        fc + pmm,
+        fc - pmp,
+        fc + ppm,
+        fc - ppm,
+        fc + pmp,
+        fc - pmm,
+        fc + ppp,
+    )
+}
+
+pub fn prolong_minmod_3d_batch_base(
+    fc: &[f64], fxm: &[f64], fxp: &[f64],
+    fym: &[f64], fyp: &[f64], fzm: &[f64], fzp: &[f64],
+    c000: &mut [f64], c001: &mut [f64], c010: &mut [f64], c011: &mut [f64],
+    c100: &mut [f64], c101: &mut [f64], c110: &mut [f64], c111: &mut [f64],
+)
+    requires {
+        (length fxm.now ≡ length fc.now)
+        × (length fxp.now ≡ length fc.now)
+        × (length fym.now ≡ length fc.now)
+        × (length fyp.now ≡ length fc.now)
+        × (length fzm.now ≡ length fc.now)
+        × (length fzp.now ≡ length fc.now)
+        × (length c000.old ≡ length fc.now)
+        × (length c001.old ≡ length fc.now)
+        × (length c010.old ≡ length fc.now)
+        × (length c011.old ≡ length fc.now)
+        × (length c100.old ≡ length fc.now)
+        × (length c101.old ≡ length fc.now)
+        × (length c110.old ≡ length fc.now)
+        × (length c111.old ≡ length fc.now)
+    }
+    ensures lens {
+        (length c000.new ≡ length fc.now)
+        × (length c001.new ≡ length fc.now)
+        × (length c010.new ≡ length fc.now)
+        × (length c011.new ≡ length fc.now)
+        × (length c100.new ≡ length fc.now)
+        × (length c101.new ≡ length fc.now)
+        × (length c110.new ≡ length fc.now)
+        × (length c111.new ≡ length fc.now)
+    }
+    ensures elems {
+        (k : ℕ) → k < length fc.now →
+            let c = specs.lane_f64 fc.now k in
+            let s1 = specs.prolong_minmod_slope_spec c (specs.lane_f64 fxm.now k) (specs.lane_f64 fxp.now k) in
+            let s2 = specs.prolong_minmod_slope_spec c (specs.lane_f64 fym.now k) (specs.lane_f64 fyp.now k) in
+            let s3 = specs.prolong_minmod_slope_spec c (specs.lane_f64 fzm.now k) (specs.lane_f64 fzp.now k) in
+            (specs.clane_f64 c000.new k ≡ specs.prolong_minmod_c000_spec c s1 s2 s3)
+            × (specs.clane_f64 c001.new k ≡ specs.prolong_minmod_c001_spec c s1 s2 s3)
+            × (specs.clane_f64 c010.new k ≡ specs.prolong_minmod_c010_spec c s1 s2 s3)
+            × (specs.clane_f64 c011.new k ≡ specs.prolong_minmod_c011_spec c s1 s2 s3)
+            × (specs.clane_f64 c100.new k ≡ specs.prolong_minmod_c100_spec c s1 s2 s3)
+            × (specs.clane_f64 c101.new k ≡ specs.prolong_minmod_c101_spec c s1 s2 s3)
+            × (specs.clane_f64 c110.new k ≡ specs.prolong_minmod_c110_spec c s1 s2 s3)
+            × (specs.clane_f64 c111.new k ≡ specs.prolong_minmod_c111_spec c s1 s2 s3)
+    }
+{
+    let n = fc.len();
+    let mut i: usize = 0;
+    'pmm_base: while i < n {
+        let (v0, v1, v2, v3, v4, v5, v6, v7) = prolong_minmod_cell_scalar(
+            fc[i], fxm[i], fxp[i], fym[i], fyp[i], fzm[i], fzp[i],
+        );
+        c000[i] = v0;
+        c001[i] = v1;
+        c010[i] = v2;
+        c011[i] = v3;
+        c100[i] = v4;
+        c101[i] = v5;
+        c110[i] = v6;
+        c111[i] = v7;
+        i += 1;
+    }
+}
+
+pub fn prolong_minmod_3d_batch_opt(
+    fc: &[f64], fxm: &[f64], fxp: &[f64],
+    fym: &[f64], fyp: &[f64], fzm: &[f64], fzp: &[f64],
+    c000: &mut [f64], c001: &mut [f64], c010: &mut [f64], c011: &mut [f64],
+    c100: &mut [f64], c101: &mut [f64], c110: &mut [f64], c111: &mut [f64],
+)
+    requires {
+        (length fxm.now ≡ length fc.now)
+        × (length fxp.now ≡ length fc.now)
+        × (length fym.now ≡ length fc.now)
+        × (length fyp.now ≡ length fc.now)
+        × (length fzm.now ≡ length fc.now)
+        × (length fzp.now ≡ length fc.now)
+        × (length c000.old ≡ length fc.now)
+        × (length c001.old ≡ length fc.now)
+        × (length c010.old ≡ length fc.now)
+        × (length c011.old ≡ length fc.now)
+        × (length c100.old ≡ length fc.now)
+        × (length c101.old ≡ length fc.now)
+        × (length c110.old ≡ length fc.now)
+        × (length c111.old ≡ length fc.now)
+    }
+    ensures lens {
+        (length c000.new ≡ length fc.now)
+        × (length c001.new ≡ length fc.now)
+        × (length c010.new ≡ length fc.now)
+        × (length c011.new ≡ length fc.now)
+        × (length c100.new ≡ length fc.now)
+        × (length c101.new ≡ length fc.now)
+        × (length c110.new ≡ length fc.now)
+        × (length c111.new ≡ length fc.now)
+    }
+    ensures elems {
+        (k : ℕ) → k < length fc.now →
+            let c = specs.lane_f64 fc.now k in
+            let s1 = specs.prolong_minmod_slope_spec c (specs.lane_f64 fxm.now k) (specs.lane_f64 fxp.now k) in
+            let s2 = specs.prolong_minmod_slope_spec c (specs.lane_f64 fym.now k) (specs.lane_f64 fyp.now k) in
+            let s3 = specs.prolong_minmod_slope_spec c (specs.lane_f64 fzm.now k) (specs.lane_f64 fzp.now k) in
+            (specs.clane_f64 c000.new k ≡ specs.prolong_minmod_c000_spec c s1 s2 s3)
+            × (specs.clane_f64 c001.new k ≡ specs.prolong_minmod_c001_spec c s1 s2 s3)
+            × (specs.clane_f64 c010.new k ≡ specs.prolong_minmod_c010_spec c s1 s2 s3)
+            × (specs.clane_f64 c011.new k ≡ specs.prolong_minmod_c011_spec c s1 s2 s3)
+            × (specs.clane_f64 c100.new k ≡ specs.prolong_minmod_c100_spec c s1 s2 s3)
+            × (specs.clane_f64 c101.new k ≡ specs.prolong_minmod_c101_spec c s1 s2 s3)
+            × (specs.clane_f64 c110.new k ≡ specs.prolong_minmod_c110_spec c s1 s2 s3)
+            × (specs.clane_f64 c111.new k ≡ specs.prolong_minmod_c111_spec c s1 s2 s3)
+    }
+{
+    let n = fc.len();
+    let mut i: usize = 0;
+    'pmm_opt_main: while i + 4 <= n {
+        let (v0, v1, v2, v3, v4, v5, v6, v7) = prolong_minmod_cell_f64x4(
+            load_f64x4(fc, i), load_f64x4(fxm, i), load_f64x4(fxp, i),
+            load_f64x4(fym, i), load_f64x4(fyp, i), load_f64x4(fzm, i), load_f64x4(fzp, i),
+        );
+        store_f64x4(c000, i, v0);
+        store_f64x4(c001, i, v1);
+        store_f64x4(c010, i, v2);
+        store_f64x4(c011, i, v3);
+        store_f64x4(c100, i, v4);
+        store_f64x4(c101, i, v5);
+        store_f64x4(c110, i, v6);
+        store_f64x4(c111, i, v7);
+        i += 4;
+    }
+    'pmm_opt_tail: while i < n {
+        let (v0, v1, v2, v3, v4, v5, v6, v7) = prolong_minmod_cell_scalar(
+            fc[i], fxm[i], fxp[i], fym[i], fyp[i], fzm[i], fzp[i],
+        );
+        c000[i] = v0;
+        c001[i] = v1;
+        c010[i] = v2;
+        c011[i] = v3;
+        c100[i] = v4;
+        c101[i] = v5;
+        c110[i] = v6;
+        c111[i] = v7;
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 2. ProlongateQuadratic 3D Separable (Tomida & Stone 2022, 0 ULP scalar == f64x4)
+// ============================================================================
+
+#[inline(always)]
+pub fn prolong_quad1d_lo_scalar(qm: f64, qc: f64, qp: f64) -> f64
+    ensures { specs.canonicalize result ≡ specs.prolong_quad1d_lo_spec qm qc qp }
+{
+    add64(add64(mul64(0.15625_f64, qm), mul64(0.9375_f64, qc)), mul64(-0.09375_f64, qp))
+}
+
+#[inline(always)]
+pub fn prolong_quad1d_hi_scalar(qm: f64, qc: f64, qp: f64) -> f64
+    ensures { specs.canonicalize result ≡ specs.prolong_quad1d_hi_spec qm qc qp }
+{
+    add64(add64(mul64(-0.09375_f64, qm), mul64(0.9375_f64, qc)), mul64(0.15625_f64, qp))
+}
+
+#[inline(always)]
+fn prolong_quad1d_lo_f64x4(qm: f64x4, qc: f64x4, qp: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l
+                ≡ specs.prolong_quad1d_lo_spec (specs.lane_f64 qm l) (specs.lane_f64 qc l) (specs.lane_f64 qp l)
+    }
+{
+    let wa = f64x4::splat(0.15625_f64);
+    let wb = f64x4::splat(0.9375_f64);
+    let wc = f64x4::splat(-0.09375_f64);
+    (wa * qm + wb * qc) + wc * qp
+}
+
+#[inline(always)]
+fn prolong_quad1d_hi_f64x4(qm: f64x4, qc: f64x4, qp: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l
+                ≡ specs.prolong_quad1d_hi_spec (specs.lane_f64 qm l) (specs.lane_f64 qc l) (specs.lane_f64 qp l)
+    }
+{
+    let wa = f64x4::splat(0.15625_f64);
+    let wb = f64x4::splat(0.9375_f64);
+    let wc = f64x4::splat(-0.09375_f64);
+    (wc * qm + wb * qc) + wa * qp
+}
+
+#[inline(always)]
+fn store_interleaved_f64x4(dst: &mut [f64], off: usize, lo: f64x4, hi: f64x4)
+    requires { off + 8 ≤ length dst.old }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures lo_lanes { (l : ℕ) → l < 4 → specs.lane_f64 dst.new (off + 2 * l) ≡ specs.lane_f64 lo l }
+    ensures hi_lanes { (l : ℕ) → l < 4 → specs.lane_f64 dst.new (off + 2 * l + 1) ≡ specs.lane_f64 hi l }
+    ensures before { (k : ℕ) → k < off → specs.lane_f64 dst.new k ≡ specs.lane_f64 dst.old k }
+    ensures after { (k : ℕ) → off + 8 ≤ k → specs.lane_f64 dst.new k ≡ specs.lane_f64 dst.old k }
+{
+    let a = lo.to_array();
+    let b = hi.to_array();
+    dst[off] = a[0];
+    dst[off + 1] = b[0];
+    dst[off + 2] = a[1];
+    dst[off + 3] = b[1];
+    dst[off + 4] = a[2];
+    dst[off + 5] = b[2];
+    dst[off + 6] = a[3];
+    dst[off + 7] = b[3];
+}
+
+#[inline(always)]
+fn grid3d_row(nk: usize, nj: usize, ni: usize, k: usize, j: usize, total: usize) -> usize
+    requires { (k < nk) × (j < nj) × (1 ≤ ni) × (nk * nj * ni ≡ total) }
+    ensures val { result ≡ (k * nj + j) * ni }
+    ensures bound { result + ni ≤ total }
+{
+    (k * nj + j) * ni
+}
+
+#[inline(always)]
+fn store_pair_f64(dst: &mut [f64], off: usize, a: f64, b: f64)
+    requires { off + 2 ≤ length dst.old }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures lo { specs.lane_f64 dst.new off ≡ a }
+    ensures hi { specs.lane_f64 dst.new (off + 1) ≡ b }
+    ensures before { (k : ℕ) → k < off → specs.lane_f64 dst.new k ≡ specs.lane_f64 dst.old k }
+    ensures after { (k : ℕ) → off + 2 ≤ k → specs.lane_f64 dst.new k ≡ specs.lane_f64 dst.old k }
+{
+    dst[off] = a;
+    dst[off + 1] = b;
+}
+
+#[inline(always)]
+fn quad_plane_scalar(
+    coarse: &[f64], nk: usize, nj: usize, ni: usize, k: usize, cj: usize, ci: usize,
+) -> (f64, f64, f64, f64)
+    requires {
+        (3 ≤ nk) × (3 ≤ nj) × (3 ≤ ni)
+        × (length coarse.now ≡ nk * nj * ni)
+        × (k < nk) × (1 ≤ cj) × (cj + 1 < nj) × (1 ≤ ci) × (ci + 1 < ni)
+    }
+    ensures {
+        (specs.canonicalize result.0 ≡ specs.prolong_quad_ij_spec coarse.now nj ni k cj ci 0 0)
+        × (specs.canonicalize result.1 ≡ specs.prolong_quad_ij_spec coarse.now nj ni k cj ci 0 1)
+        × (specs.canonicalize result.2 ≡ specs.prolong_quad_ij_spec coarse.now nj ni k cj ci 1 0)
+        × (specs.canonicalize result.3 ≡ specs.prolong_quad_ij_spec coarse.now nj ni k cj ci 1 1)
+    }
+{
+    let total = coarse.len();
+    let r0 = grid3d_row(nk, nj, ni, k, cj - 1, total);
+    let r1 = grid3d_row(nk, nj, ni, k, cj, total);
+    let r2 = grid3d_row(nk, nj, ni, k, cj + 1, total);
+    let a0 = coarse[r0 + ci - 1];
+    let b0 = coarse[r0 + ci];
+    let c0 = coarse[r0 + ci + 1];
+    let i0_lo = prolong_quad1d_lo_scalar(a0, b0, c0);
+    let i0_hi = prolong_quad1d_hi_scalar(a0, b0, c0);
+    let a1 = coarse[r1 + ci - 1];
+    let b1 = coarse[r1 + ci];
+    let c1 = coarse[r1 + ci + 1];
+    let i1_lo = prolong_quad1d_lo_scalar(a1, b1, c1);
+    let i1_hi = prolong_quad1d_hi_scalar(a1, b1, c1);
+    let a2 = coarse[r2 + ci - 1];
+    let b2 = coarse[r2 + ci];
+    let c2 = coarse[r2 + ci + 1];
+    let i2_lo = prolong_quad1d_lo_scalar(a2, b2, c2);
+    let i2_hi = prolong_quad1d_hi_scalar(a2, b2, c2);
+    (
+        prolong_quad1d_lo_scalar(i0_lo, i1_lo, i2_lo),
+        prolong_quad1d_lo_scalar(i0_hi, i1_hi, i2_hi),
+        prolong_quad1d_hi_scalar(i0_lo, i1_lo, i2_lo),
+        prolong_quad1d_hi_scalar(i0_hi, i1_hi, i2_hi),
+    )
+}
+
+#[inline(always)]
+fn quad_plane_f64x4(
+    coarse: &[f64], nk: usize, nj: usize, ni: usize, k: usize, cj: usize, ci: usize,
+) -> (f64x4, f64x4, f64x4, f64x4)
+    requires {
+        (3 ≤ nk) × (3 ≤ nj) × (3 ≤ ni)
+        × (length coarse.now ≡ nk * nj * ni)
+        × (k < nk) × (1 ≤ cj) × (cj + 1 < nj) × (1 ≤ ci) × (ci + 4 < ni)
+    }
+    ensures {
+        (l : ℕ) → l < 4 →
+            (specs.clane_f64 result.0 l ≡ specs.prolong_quad_ij_spec coarse.now nj ni k cj (ci + l) 0 0)
+            × (specs.clane_f64 result.1 l ≡ specs.prolong_quad_ij_spec coarse.now nj ni k cj (ci + l) 0 1)
+            × (specs.clane_f64 result.2 l ≡ specs.prolong_quad_ij_spec coarse.now nj ni k cj (ci + l) 1 0)
+            × (specs.clane_f64 result.3 l ≡ specs.prolong_quad_ij_spec coarse.now nj ni k cj (ci + l) 1 1)
+    }
+{
+    let total = coarse.len();
+    let r0 = grid3d_row(nk, nj, ni, k, cj - 1, total);
+    let r1 = grid3d_row(nk, nj, ni, k, cj, total);
+    let r2 = grid3d_row(nk, nj, ni, k, cj + 1, total);
+    let a0 = load_f64x4(coarse, r0 + ci - 1);
+    let b0 = load_f64x4(coarse, r0 + ci);
+    let c0 = load_f64x4(coarse, r0 + ci + 1);
+    let i0_lo = prolong_quad1d_lo_f64x4(a0, b0, c0);
+    let i0_hi = prolong_quad1d_hi_f64x4(a0, b0, c0);
+
+    let a1 = load_f64x4(coarse, r1 + ci - 1);
+    let b1 = load_f64x4(coarse, r1 + ci);
+    let c1 = load_f64x4(coarse, r1 + ci + 1);
+    let i1_lo = prolong_quad1d_lo_f64x4(a1, b1, c1);
+    let i1_hi = prolong_quad1d_hi_f64x4(a1, b1, c1);
+
+    let a2 = load_f64x4(coarse, r2 + ci - 1);
+    let b2 = load_f64x4(coarse, r2 + ci);
+    let c2 = load_f64x4(coarse, r2 + ci + 1);
+    let i2_lo = prolong_quad1d_lo_f64x4(a2, b2, c2);
+    let i2_hi = prolong_quad1d_hi_f64x4(a2, b2, c2);
+
+    (
+        prolong_quad1d_lo_f64x4(i0_lo, i1_lo, i2_lo),
+        prolong_quad1d_lo_f64x4(i0_hi, i1_hi, i2_hi),
+        prolong_quad1d_hi_f64x4(i0_lo, i1_lo, i2_lo),
+        prolong_quad1d_hi_f64x4(i0_hi, i1_hi, i2_hi),
+    )
+}
+
+#[inline(always)]
+fn quad_cell_scalar(
+    coarse: &[f64], nk: usize, nj: usize, ni: usize, ck: usize, cj: usize, ci: usize,
+) -> (f64, f64, f64, f64, f64, f64, f64, f64)
+    requires {
+        (3 ≤ nk) × (3 ≤ nj) × (3 ≤ ni)
+        × (length coarse.now ≡ nk * nj * ni)
+        × (1 ≤ ck) × (ck + 1 < nk) × (1 ≤ cj) × (cj + 1 < nj) × (1 ≤ ci) × (ci + 1 < ni)
+    }
+    ensures {
+        (specs.canonicalize result.0 ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj ci 0 0 0)
+        × (specs.canonicalize result.1 ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj ci 0 0 1)
+        × (specs.canonicalize result.2 ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj ci 0 1 0)
+        × (specs.canonicalize result.3 ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj ci 0 1 1)
+        × (specs.canonicalize result.4 ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj ci 1 0 0)
+        × (specs.canonicalize result.5 ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj ci 1 0 1)
+        × (specs.canonicalize result.6 ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj ci 1 1 0)
+        × (specs.canonicalize result.7 ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj ci 1 1 1)
+    }
+{
+    let (p0_00, p0_01, p0_10, p0_11) = quad_plane_scalar(coarse, nk, nj, ni, ck - 1, cj, ci);
+    let (p1_00, p1_01, p1_10, p1_11) = quad_plane_scalar(coarse, nk, nj, ni, ck, cj, ci);
+    let (p2_00, p2_01, p2_10, p2_11) = quad_plane_scalar(coarse, nk, nj, ni, ck + 1, cj, ci);
+    (
+        prolong_quad1d_lo_scalar(p0_00, p1_00, p2_00),
+        prolong_quad1d_lo_scalar(p0_01, p1_01, p2_01),
+        prolong_quad1d_lo_scalar(p0_10, p1_10, p2_10),
+        prolong_quad1d_lo_scalar(p0_11, p1_11, p2_11),
+        prolong_quad1d_hi_scalar(p0_00, p1_00, p2_00),
+        prolong_quad1d_hi_scalar(p0_01, p1_01, p2_01),
+        prolong_quad1d_hi_scalar(p0_10, p1_10, p2_10),
+        prolong_quad1d_hi_scalar(p0_11, p1_11, p2_11),
+    )
+}
+
+#[inline(always)]
+fn quad_cell_f64x4(
+    coarse: &[f64], nk: usize, nj: usize, ni: usize, ck: usize, cj: usize, ci: usize,
+) -> (f64x4, f64x4, f64x4, f64x4, f64x4, f64x4, f64x4, f64x4)
+    requires {
+        (3 ≤ nk) × (3 ≤ nj) × (3 ≤ ni)
+        × (length coarse.now ≡ nk * nj * ni)
+        × (1 ≤ ck) × (ck + 1 < nk) × (1 ≤ cj) × (cj + 1 < nj) × (1 ≤ ci) × (ci + 4 < ni)
+    }
+    ensures {
+        (l : ℕ) → l < 4 →
+            (specs.clane_f64 result.0 l ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj (ci + l) 0 0 0)
+            × (specs.clane_f64 result.1 l ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj (ci + l) 0 0 1)
+            × (specs.clane_f64 result.2 l ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj (ci + l) 0 1 0)
+            × (specs.clane_f64 result.3 l ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj (ci + l) 0 1 1)
+            × (specs.clane_f64 result.4 l ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj (ci + l) 1 0 0)
+            × (specs.clane_f64 result.5 l ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj (ci + l) 1 0 1)
+            × (specs.clane_f64 result.6 l ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj (ci + l) 1 1 0)
+            × (specs.clane_f64 result.7 l ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj (ci + l) 1 1 1)
+    }
+{
+    let (p0_00, p0_01, p0_10, p0_11) = quad_plane_f64x4(coarse, nk, nj, ni, ck - 1, cj, ci);
+    let (p1_00, p1_01, p1_10, p1_11) = quad_plane_f64x4(coarse, nk, nj, ni, ck, cj, ci);
+    let (p2_00, p2_01, p2_10, p2_11) = quad_plane_f64x4(coarse, nk, nj, ni, ck + 1, cj, ci);
+    (
+        prolong_quad1d_lo_f64x4(p0_00, p1_00, p2_00),
+        prolong_quad1d_lo_f64x4(p0_01, p1_01, p2_01),
+        prolong_quad1d_lo_f64x4(p0_10, p1_10, p2_10),
+        prolong_quad1d_lo_f64x4(p0_11, p1_11, p2_11),
+        prolong_quad1d_hi_f64x4(p0_00, p1_00, p2_00),
+        prolong_quad1d_hi_f64x4(p0_01, p1_01, p2_01),
+        prolong_quad1d_hi_f64x4(p0_10, p1_10, p2_10),
+        prolong_quad1d_hi_f64x4(p0_11, p1_11, p2_11),
+    )
+}
+
+pub fn prolong_quad_3d_batch_base(
+    coarse: &[f64], nk: usize, nj: usize, ni: usize, fine: &mut [f64],
+)
+    requires {
+        (3 ≤ nk) × (3 ≤ nj) × (3 ≤ ni)
+        × (length coarse.now ≡ nk * nj * ni)
+        × (length fine.old ≡ (2 * (nk - 2)) * (2 * (nj - 2)) * (2 * (ni - 2)))
+    }
+    ensures len { length fine.new ≡ length fine.old }
+    ensures elems {
+        (ck cj ci ok oj oi : ℕ)
+        → 1 ≤ ck → ck + 1 < nk
+        → 1 ≤ cj → cj + 1 < nj
+        → 1 ≤ ci → ci + 1 < ni
+        → ok < 2 → oj < 2 → oi < 2
+        → specs.clane_f64 fine.new
+              (specs.pro_grid3d_idx (2 * (nj - 2)) (2 * (ni - 2))
+                  (2 * (ck - 1) + ok) (2 * (cj - 1) + oj) (2 * (ci - 1) + oi))
+          ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj ci ok oj oi
+    }
+{
+    let fnk = 2 * (nk - 2);
+    let fnj = 2 * (nj - 2);
+    let fni = 2 * (ni - 2);
+    let flen = fine.len();
+    let mut ck: usize = 1;
+    'pq_base_k: while ck + 1 < nk {
+        let fk0 = 2 * (ck - 1);
+        let mut cj: usize = 1;
+        'pq_base_j: while cj + 1 < nj {
+            let fj0 = 2 * (cj - 1);
+            let r00 = grid3d_row(fnk, fnj, fni, fk0, fj0, flen);
+            let r01 = grid3d_row(fnk, fnj, fni, fk0, fj0 + 1, flen);
+            let r10 = grid3d_row(fnk, fnj, fni, fk0 + 1, fj0, flen);
+            let r11 = grid3d_row(fnk, fnj, fni, fk0 + 1, fj0 + 1, flen);
+            let mut ci: usize = 1;
+            'pq_base_i: while ci + 1 < ni {
+                let fi0 = 2 * (ci - 1);
+                let (v000, v001, v010, v011, v100, v101, v110, v111) =
+                    quad_cell_scalar(coarse, nk, nj, ni, ck, cj, ci);
+                store_pair_f64(fine, r00 + fi0, v000, v001);
+                store_pair_f64(fine, r01 + fi0, v010, v011);
+                store_pair_f64(fine, r10 + fi0, v100, v101);
+                store_pair_f64(fine, r11 + fi0, v110, v111);
+                ci += 1;
+            }
+            cj += 1;
+        }
+        ck += 1;
+    }
+}
+
+pub fn prolong_quad_3d_batch_opt(
+    coarse: &[f64], nk: usize, nj: usize, ni: usize, fine: &mut [f64],
+)
+    requires {
+        (3 ≤ nk) × (3 ≤ nj) × (3 ≤ ni)
+        × (length coarse.now ≡ nk * nj * ni)
+        × (length fine.old ≡ (2 * (nk - 2)) * (2 * (nj - 2)) * (2 * (ni - 2)))
+    }
+    ensures len { length fine.new ≡ length fine.old }
+    ensures elems {
+        (ck cj ci ok oj oi : ℕ)
+        → 1 ≤ ck → ck + 1 < nk
+        → 1 ≤ cj → cj + 1 < nj
+        → 1 ≤ ci → ci + 1 < ni
+        → ok < 2 → oj < 2 → oi < 2
+        → specs.clane_f64 fine.new
+              (specs.pro_grid3d_idx (2 * (nj - 2)) (2 * (ni - 2))
+                  (2 * (ck - 1) + ok) (2 * (cj - 1) + oj) (2 * (ci - 1) + oi))
+          ≡ specs.prolong_quad_3d_child_spec coarse.now nj ni ck cj ci ok oj oi
+    }
+{
+    let fnk = 2 * (nk - 2);
+    let fnj = 2 * (nj - 2);
+    let fni = 2 * (ni - 2);
+    let flen = fine.len();
+    let mut ck: usize = 1;
+    'pq_opt_k: while ck + 1 < nk {
+        let fk0 = 2 * (ck - 1);
+        let mut cj: usize = 1;
+        'pq_opt_j: while cj + 1 < nj {
+            let fj0 = 2 * (cj - 1);
+            let r00 = grid3d_row(fnk, fnj, fni, fk0, fj0, flen);
+            let r01 = grid3d_row(fnk, fnj, fni, fk0, fj0 + 1, flen);
+            let r10 = grid3d_row(fnk, fnj, fni, fk0 + 1, fj0, flen);
+            let r11 = grid3d_row(fnk, fnj, fni, fk0 + 1, fj0 + 1, flen);
+            let mut ci: usize = 1;
+            'pq_opt_i_vec: while ci + 4 < ni {
+                let fi0 = 2 * (ci - 1);
+                let (v000, v001, v010, v011, v100, v101, v110, v111) =
+                    quad_cell_f64x4(coarse, nk, nj, ni, ck, cj, ci);
+                store_interleaved_f64x4(fine, r00 + fi0, v000, v001);
+                store_interleaved_f64x4(fine, r01 + fi0, v010, v011);
+                store_interleaved_f64x4(fine, r10 + fi0, v100, v101);
+                store_interleaved_f64x4(fine, r11 + fi0, v110, v111);
+                ci += 4;
+            }
+            'pq_opt_i_tail: while ci + 1 < ni {
+                let fi0 = 2 * (ci - 1);
+                let (v000, v001, v010, v011, v100, v101, v110, v111) =
+                    quad_cell_scalar(coarse, nk, nj, ni, ck, cj, ci);
+                store_pair_f64(fine, r00 + fi0, v000, v001);
+                store_pair_f64(fine, r01 + fi0, v010, v011);
+                store_pair_f64(fine, r10 + fi0, v100, v101);
+                store_pair_f64(fine, r11 + fi0, v110, v111);
+                ci += 1;
+            }
+            cj += 1;
+        }
+        ck += 1;
+    }
+}
+
+#[test]
+fn test_prolong_smoke() {
+    let fc = [1.0_f64, 2.0, 3.0, 4.0, 5.0];
+    let fxm = [0.5_f64, 1.0, 2.5, 4.5, 4.0];
+    let fxp = [1.5_f64, 3.0, 3.5, 3.5, 6.0];
+    let mut b0 = [0.0_f64; 5]; let mut b1 = [0.0_f64; 5];
+    let mut b2 = [0.0_f64; 5]; let mut b3 = [0.0_f64; 5];
+    let mut b4 = [0.0_f64; 5]; let mut b5 = [0.0_f64; 5];
+    let mut b6 = [0.0_f64; 5]; let mut b7 = [0.0_f64; 5];
+    let mut o0 = [0.0_f64; 5]; let mut o1 = [0.0_f64; 5];
+    let mut o2 = [0.0_f64; 5]; let mut o3 = [0.0_f64; 5];
+    let mut o4 = [0.0_f64; 5]; let mut o5 = [0.0_f64; 5];
+    let mut o6 = [0.0_f64; 5]; let mut o7 = [0.0_f64; 5];
+    prolong_minmod_3d_batch_base(
+        &fc, &fxm, &fxp, &fxm, &fxp, &fxm, &fxp,
+        &mut b0, &mut b1, &mut b2, &mut b3, &mut b4, &mut b5, &mut b6, &mut b7,
+    );
+    prolong_minmod_3d_batch_opt(
+        &fc, &fxm, &fxp, &fxm, &fxp, &fxm, &fxp,
+        &mut o0, &mut o1, &mut o2, &mut o3, &mut o4, &mut o5, &mut o6, &mut o7,
+    );
+    assert_eq!(b0.len(), 5);
+    assert_eq!(o7.len(), 5);
+
+    // 3x3x7 coarse grid -> 2x2x10 fine grid (exercises both 4-wide SIMD and scalar tail)
+    let coarse = [1.0_f64; 63];
+    let mut fine_b = [0.0_f64; 40];
+    let mut fine_o = [0.0_f64; 40];
+    prolong_quad_3d_batch_base(&coarse, 3, 3, 7, &mut fine_b);
+    prolong_quad_3d_batch_opt(&coarse, 3, 3, 7, &mut fine_o);
+    assert_eq!(fine_b.len(), 40);
+    assert_eq!(fine_o.len(), 40);
+}

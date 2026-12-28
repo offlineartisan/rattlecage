@@ -1,0 +1,159 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.parthenon_prolong.crate.given use
+    prolong_minmod_3d_batch_base-given, prolong_minmod_3d_batch_opt-given,
+    prolong_quad_3d_batch_base-given, prolong_quad_3d_batch_opt-given
+from Rattle.parthenon_prolong.specs use
+    clane_f64, lane_f64, pro_grid3d_idx,
+    prolong_minmod_c000_spec, prolong_minmod_c001_spec, prolong_minmod_c010_spec,
+    prolong_minmod_c011_spec, prolong_minmod_c100_spec, prolong_minmod_c101_spec,
+    prolong_minmod_c110_spec, prolong_minmod_c111_spec, prolong_minmod_slope_spec,
+    prolong_quad_3d_child_spec
+from native.List use length
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub prolong_minmod_3d_batch_base {𝓁} : prolong_minmod_3d_batch_base-given {𝓁, _}
+prolong_minmod_3d_batch_base = record {
+  pmm_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.c000.old ≡ now.n)
+      × (length now.c001.old ≡ now.n)
+      × (length now.c010.old ≡ now.n)
+      × (length now.c011.old ≡ now.n)
+      × (length now.c100.old ≡ now.n)
+      × (length now.c101.old ≡ now.n)
+      × (length now.c110.old ≡ now.n)
+      × (length now.c111.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          let c = lane_f64 now.fc.now k in
+          let s1 = prolong_minmod_slope_spec c (lane_f64 now.fxm.now k) (lane_f64 now.fxp.now k) in
+          let s2 = prolong_minmod_slope_spec c (lane_f64 now.fym.now k) (lane_f64 now.fyp.now k) in
+          let s3 = prolong_minmod_slope_spec c (lane_f64 now.fzm.now k) (lane_f64 now.fzp.now k) in
+          (clane_f64 now.c000.old k ≡ prolong_minmod_c000_spec c s1 s2 s3)
+          × (clane_f64 now.c001.old k ≡ prolong_minmod_c001_spec c s1 s2 s3)
+          × (clane_f64 now.c010.old k ≡ prolong_minmod_c010_spec c s1 s2 s3)
+          × (clane_f64 now.c011.old k ≡ prolong_minmod_c011_spec c s1 s2 s3)
+          × (clane_f64 now.c100.old k ≡ prolong_minmod_c100_spec c s1 s2 s3)
+          × (clane_f64 now.c101.old k ≡ prolong_minmod_c101_spec c s1 s2 s3)
+          × (clane_f64 now.c110.old k ≡ prolong_minmod_c110_spec c s1 s2 s3)
+          × (clane_f64 now.c111.old k ≡ prolong_minmod_c111_spec c s1 s2 s3));
+  pmm_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub prolong_minmod_3d_batch_opt {𝓁} : prolong_minmod_3d_batch_opt-given {𝓁, _}
+prolong_minmod_3d_batch_opt = record {
+  pmm_opt_main = λ now.
+      (now.i ≤ now.n)
+      × (length now.c000.old ≡ now.n)
+      × (length now.c001.old ≡ now.n)
+      × (length now.c010.old ≡ now.n)
+      × (length now.c011.old ≡ now.n)
+      × (length now.c100.old ≡ now.n)
+      × (length now.c101.old ≡ now.n)
+      × (length now.c110.old ≡ now.n)
+      × (length now.c111.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          let c = lane_f64 now.fc.now k in
+          let s1 = prolong_minmod_slope_spec c (lane_f64 now.fxm.now k) (lane_f64 now.fxp.now k) in
+          let s2 = prolong_minmod_slope_spec c (lane_f64 now.fym.now k) (lane_f64 now.fyp.now k) in
+          let s3 = prolong_minmod_slope_spec c (lane_f64 now.fzm.now k) (lane_f64 now.fzp.now k) in
+          (clane_f64 now.c000.old k ≡ prolong_minmod_c000_spec c s1 s2 s3)
+          × (clane_f64 now.c001.old k ≡ prolong_minmod_c001_spec c s1 s2 s3)
+          × (clane_f64 now.c010.old k ≡ prolong_minmod_c010_spec c s1 s2 s3)
+          × (clane_f64 now.c011.old k ≡ prolong_minmod_c011_spec c s1 s2 s3)
+          × (clane_f64 now.c100.old k ≡ prolong_minmod_c100_spec c s1 s2 s3)
+          × (clane_f64 now.c101.old k ≡ prolong_minmod_c101_spec c s1 s2 s3)
+          × (clane_f64 now.c110.old k ≡ prolong_minmod_c110_spec c s1 s2 s3)
+          × (clane_f64 now.c111.old k ≡ prolong_minmod_c111_spec c s1 s2 s3));
+  pmm_opt_main-measure = λ now. now.n - now.i;
+  pmm_opt_tail = λ now.
+      (now.i ≤ now.n)
+      × (length now.c000.old ≡ now.n)
+      × (length now.c001.old ≡ now.n)
+      × (length now.c010.old ≡ now.n)
+      × (length now.c011.old ≡ now.n)
+      × (length now.c100.old ≡ now.n)
+      × (length now.c101.old ≡ now.n)
+      × (length now.c110.old ≡ now.n)
+      × (length now.c111.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          let c = lane_f64 now.fc.now k in
+          let s1 = prolong_minmod_slope_spec c (lane_f64 now.fxm.now k) (lane_f64 now.fxp.now k) in
+          let s2 = prolong_minmod_slope_spec c (lane_f64 now.fym.now k) (lane_f64 now.fyp.now k) in
+          let s3 = prolong_minmod_slope_spec c (lane_f64 now.fzm.now k) (lane_f64 now.fzp.now k) in
+          (clane_f64 now.c000.old k ≡ prolong_minmod_c000_spec c s1 s2 s3)
+          × (clane_f64 now.c001.old k ≡ prolong_minmod_c001_spec c s1 s2 s3)
+          × (clane_f64 now.c010.old k ≡ prolong_minmod_c010_spec c s1 s2 s3)
+          × (clane_f64 now.c011.old k ≡ prolong_minmod_c011_spec c s1 s2 s3)
+          × (clane_f64 now.c100.old k ≡ prolong_minmod_c100_spec c s1 s2 s3)
+          × (clane_f64 now.c101.old k ≡ prolong_minmod_c101_spec c s1 s2 s3)
+          × (clane_f64 now.c110.old k ≡ prolong_minmod_c110_spec c s1 s2 s3)
+          × (clane_f64 now.c111.old k ≡ prolong_minmod_c111_spec c s1 s2 s3));
+  pmm_opt_tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub prolong_quad_3d_batch_base {𝓁} : prolong_quad_3d_batch_base-given {𝓁, _}
+prolong_quad_3d_batch_base = record {
+  pq_base_k = λ now.
+      (1 ≤ now.ck) × (now.ck ≤ now.nk - 1)
+      × (length now.fine.old ≡ now.fnk * now.fnj * now.fni)
+      × ((k j i ok oj oi : ℕ) → 1 ≤ k → k < now.ck → 1 ≤ j → j + 1 < now.nj → 1 ≤ i → i + 1 < now.ni → ok < 2 → oj < 2 → oi < 2 →
+          clane_f64 now.fine.old (pro_grid3d_idx now.fnj now.fni (2 * (k - 1) + ok) (2 * (j - 1) + oj) (2 * (i - 1) + oi))
+              ≡ prolong_quad_3d_child_spec now.coarse.now now.nj now.ni k j i ok oj oi);
+  pq_base_k-measure = λ now. now.nk - now.ck;
+  pq_base_j = λ now.
+      (1 ≤ now.cj) × (now.cj ≤ now.nj - 1)
+      × (length now.fine.old ≡ now.fnk * now.fnj * now.fni)
+      × ((k j i ok oj oi : ℕ) → 1 ≤ k → k + 1 < now.nk → 1 ≤ j → j + 1 < now.nj → 1 ≤ i → i + 1 < now.ni → ok < 2 → oj < 2 → oi < 2 →
+          ((k < now.ck) ⊎ ((k ≡ now.ck) × (j < now.cj))) →
+          clane_f64 now.fine.old (pro_grid3d_idx now.fnj now.fni (2 * (k - 1) + ok) (2 * (j - 1) + oj) (2 * (i - 1) + oi))
+              ≡ prolong_quad_3d_child_spec now.coarse.now now.nj now.ni k j i ok oj oi);
+  pq_base_j-measure = λ now. now.nj - now.cj;
+  pq_base_i = λ now.
+      (1 ≤ now.ci) × (now.ci ≤ now.ni - 1)
+      × (length now.fine.old ≡ now.fnk * now.fnj * now.fni)
+      × ((k j i ok oj oi : ℕ) → 1 ≤ k → k + 1 < now.nk → 1 ≤ j → j + 1 < now.nj → 1 ≤ i → i + 1 < now.ni → ok < 2 → oj < 2 → oi < 2 →
+          ((k < now.ck) ⊎ ((k ≡ now.ck) × (j < now.cj)) ⊎ ((k ≡ now.ck) × (j ≡ now.cj) × (i < now.ci))) →
+          clane_f64 now.fine.old (pro_grid3d_idx now.fnj now.fni (2 * (k - 1) + ok) (2 * (j - 1) + oj) (2 * (i - 1) + oi))
+              ≡ prolong_quad_3d_child_spec now.coarse.now now.nj now.ni k j i ok oj oi);
+  pq_base_i-measure = λ now. now.ni - now.ci;
+}
+
+abbrev pub prolong_quad_3d_batch_opt {𝓁} : prolong_quad_3d_batch_opt-given {𝓁, _}
+prolong_quad_3d_batch_opt = record {
+  pq_opt_k = λ now.
+      (1 ≤ now.ck) × (now.ck ≤ now.nk - 1)
+      × (length now.fine.old ≡ now.fnk * now.fnj * now.fni)
+      × ((k j i ok oj oi : ℕ) → 1 ≤ k → k < now.ck → 1 ≤ j → j + 1 < now.nj → 1 ≤ i → i + 1 < now.ni → ok < 2 → oj < 2 → oi < 2 →
+          clane_f64 now.fine.old (pro_grid3d_idx now.fnj now.fni (2 * (k - 1) + ok) (2 * (j - 1) + oj) (2 * (i - 1) + oi))
+              ≡ prolong_quad_3d_child_spec now.coarse.now now.nj now.ni k j i ok oj oi);
+  pq_opt_k-measure = λ now. now.nk - now.ck;
+  pq_opt_j = λ now.
+      (1 ≤ now.cj) × (now.cj ≤ now.nj - 1)
+      × (length now.fine.old ≡ now.fnk * now.fnj * now.fni)
+      × ((k j i ok oj oi : ℕ) → 1 ≤ k → k + 1 < now.nk → 1 ≤ j → j + 1 < now.nj → 1 ≤ i → i + 1 < now.ni → ok < 2 → oj < 2 → oi < 2 →
+          ((k < now.ck) ⊎ ((k ≡ now.ck) × (j < now.cj))) →
+          clane_f64 now.fine.old (pro_grid3d_idx now.fnj now.fni (2 * (k - 1) + ok) (2 * (j - 1) + oj) (2 * (i - 1) + oi))
+              ≡ prolong_quad_3d_child_spec now.coarse.now now.nj now.ni k j i ok oj oi);
+  pq_opt_j-measure = λ now. now.nj - now.cj;
+  pq_opt_i_vec = λ now.
+      (1 ≤ now.ci) × (now.ci ≤ now.ni - 1)
+      × (length now.fine.old ≡ now.fnk * now.fnj * now.fni)
+      × ((k j i ok oj oi : ℕ) → 1 ≤ k → k + 1 < now.nk → 1 ≤ j → j + 1 < now.nj → 1 ≤ i → i + 1 < now.ni → ok < 2 → oj < 2 → oi < 2 →
+          ((k < now.ck) ⊎ ((k ≡ now.ck) × (j < now.cj)) ⊎ ((k ≡ now.ck) × (j ≡ now.cj) × (i < now.ci))) →
+          clane_f64 now.fine.old (pro_grid3d_idx now.fnj now.fni (2 * (k - 1) + ok) (2 * (j - 1) + oj) (2 * (i - 1) + oi))
+              ≡ prolong_quad_3d_child_spec now.coarse.now now.nj now.ni k j i ok oj oi);
+  pq_opt_i_vec-measure = λ now. now.ni - now.ci;
+  pq_opt_i_tail = λ now.
+      (1 ≤ now.ci) × (now.ci ≤ now.ni - 1)
+      × (length now.fine.old ≡ now.fnk * now.fnj * now.fni)
+      × ((k j i ok oj oi : ℕ) → 1 ≤ k → k + 1 < now.nk → 1 ≤ j → j + 1 < now.nj → 1 ≤ i → i + 1 < now.ni → ok < 2 → oj < 2 → oi < 2 →
+          ((k < now.ck) ⊎ ((k ≡ now.ck) × (j < now.cj)) ⊎ ((k ≡ now.ck) × (j ≡ now.cj) × (i < now.ci))) →
+          clane_f64 now.fine.old (pro_grid3d_idx now.fnj now.fni (2 * (k - 1) + ok) (2 * (j - 1) + oj) (2 * (i - 1) + oi))
+              ≡ prolong_quad_3d_child_spec now.coarse.now now.nj now.ni k j i ok oj oi);
+  pq_opt_i_tail-measure = λ now. now.ni - now.ci;
+}

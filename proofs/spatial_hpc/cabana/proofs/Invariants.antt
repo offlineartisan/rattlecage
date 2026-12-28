@@ -77,6 +77,14 @@ aosoa_pack8_batch_opt = record {
           × (lane_f64 now.aosoa_out.old (bb * 24 + 8 + ll) ≡ lane_f64 now.y.now (bb * 8 + ll))
           × (lane_f64 now.aosoa_out.old (bb * 24 + 16 + ll) ≡ lane_f64 now.z.now (bb * 8 + ll)));
   pack_opt-measure = λ now. now.blocks - now.b;
+  pack_opt_tail = λ now.
+      (now.b ≤ now.blocks)
+      × (length now.aosoa_out.old ≡ 3 * length now.x.now)
+      × ((bb : ℕ) → (ll : ℕ) → bb < now.b → ll < 8 →
+          (lane_f64 now.aosoa_out.old (bb * 24 + ll) ≡ lane_f64 now.x.now (bb * 8 + ll))
+          × (lane_f64 now.aosoa_out.old (bb * 24 + 8 + ll) ≡ lane_f64 now.y.now (bb * 8 + ll))
+          × (lane_f64 now.aosoa_out.old (bb * 24 + 16 + ll) ≡ lane_f64 now.z.now (bb * 8 + ll)));
+  pack_opt_tail-measure = λ now. now.blocks - now.b;
 }
 
 abbrev pub verlet_dist2_mask_batch_base {𝓁} : verlet_dist2_mask_batch_base-given {𝓁, _}

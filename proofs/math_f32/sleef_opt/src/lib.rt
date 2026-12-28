@@ -7,10 +7,11 @@
 //!
 //! All 7 kernels process 16 floats per iteration (2x unrolled `f32x8`), followed by an 8-wide
 //! `f32x8` cleanup and scalar tail, with zero scalar branches in the vector loops and
-//! proof-discharged bounds checks (`from_slice_unchecked` / `copy_to_slice_unchecked`).
+//! 0-unsafe proof-discharged slice vector loads/stores (`dsp_core::{load_f32x8, store_f32x8}`).
 
 use core::simd::StdFloat;
 use core::simd::prelude::*;
+use dsp_core::{load_f32x8, store_f32x8};
 use sleef_base::{
     sleef_atanf_u35_scalar, sleef_cbrtf_u35_scalar, sleef_cosf_u35_scalar,
     sleef_expf_u10_scalar, sleef_hypotf_u35_scalar, sleef_logf_u35_scalar,
@@ -348,19 +349,19 @@ pub fn sinf_u35_opt(inp: &[f32], out: &mut [f32])
     let n = inp.len();
     let mut i: usize = 0;
     while i + 16 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
-        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let v0 = load_f32x8(inp, i);
+        let v1 = load_f32x8(inp, i + 8);
         let r0 = sinf_vec8(v0);
         let r1 = sinf_vec8(v1);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
-        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        store_f32x8(out, i, r0);
+        store_f32x8(out, i + 8, r1);
         i += 16;
     }
     let mut i8: usize = i;
     while i8 + 8 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let v0 = load_f32x8(inp, i8);
         let r0 = sinf_vec8(v0);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        store_f32x8(out, i8, r0);
         i8 += 8;
     }
     let mut it: usize = i8;
@@ -377,19 +378,19 @@ pub fn cosf_u35_opt(inp: &[f32], out: &mut [f32])
     let n = inp.len();
     let mut i: usize = 0;
     while i + 16 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
-        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let v0 = load_f32x8(inp, i);
+        let v1 = load_f32x8(inp, i + 8);
         let r0 = cosf_vec8(v0);
         let r1 = cosf_vec8(v1);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
-        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        store_f32x8(out, i, r0);
+        store_f32x8(out, i + 8, r1);
         i += 16;
     }
     let mut i8: usize = i;
     while i8 + 8 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let v0 = load_f32x8(inp, i8);
         let r0 = cosf_vec8(v0);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        store_f32x8(out, i8, r0);
         i8 += 8;
     }
     let mut it: usize = i8;
@@ -406,19 +407,19 @@ pub fn expf_u10_opt(inp: &[f32], out: &mut [f32])
     let n = inp.len();
     let mut i: usize = 0;
     while i + 16 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
-        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let v0 = load_f32x8(inp, i);
+        let v1 = load_f32x8(inp, i + 8);
         let r0 = expf_vec8(v0);
         let r1 = expf_vec8(v1);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
-        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        store_f32x8(out, i, r0);
+        store_f32x8(out, i + 8, r1);
         i += 16;
     }
     let mut i8: usize = i;
     while i8 + 8 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let v0 = load_f32x8(inp, i8);
         let r0 = expf_vec8(v0);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        store_f32x8(out, i8, r0);
         i8 += 8;
     }
     let mut it: usize = i8;
@@ -435,19 +436,19 @@ pub fn logf_u35_opt(inp: &[f32], out: &mut [f32])
     let n = inp.len();
     let mut i: usize = 0;
     while i + 16 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
-        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let v0 = load_f32x8(inp, i);
+        let v1 = load_f32x8(inp, i + 8);
         let r0 = logf_vec8(v0);
         let r1 = logf_vec8(v1);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
-        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        store_f32x8(out, i, r0);
+        store_f32x8(out, i + 8, r1);
         i += 16;
     }
     let mut i8: usize = i;
     while i8 + 8 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let v0 = load_f32x8(inp, i8);
         let r0 = logf_vec8(v0);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        store_f32x8(out, i8, r0);
         i8 += 8;
     }
     let mut it: usize = i8;
@@ -464,19 +465,19 @@ pub fn atanf_u35_opt(inp: &[f32], out: &mut [f32])
     let n = inp.len();
     let mut i: usize = 0;
     while i + 16 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
-        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let v0 = load_f32x8(inp, i);
+        let v1 = load_f32x8(inp, i + 8);
         let r0 = atanf_vec8(v0);
         let r1 = atanf_vec8(v1);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
-        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        store_f32x8(out, i, r0);
+        store_f32x8(out, i + 8, r1);
         i += 16;
     }
     let mut i8: usize = i;
     while i8 + 8 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let v0 = load_f32x8(inp, i8);
         let r0 = atanf_vec8(v0);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        store_f32x8(out, i8, r0);
         i8 += 8;
     }
     let mut it: usize = i8;
@@ -493,19 +494,19 @@ pub fn cbrtf_u35_opt(inp: &[f32], out: &mut [f32])
     let n = inp.len();
     let mut i: usize = 0;
     while i + 16 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i).1) };
-        let v1 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i + 8).1) };
+        let v0 = load_f32x8(inp, i);
+        let v1 = load_f32x8(inp, i + 8);
         let r0 = cbrtf_vec8(v0);
         let r1 = cbrtf_vec8(v1);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
-        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        store_f32x8(out, i, r0);
+        store_f32x8(out, i + 8, r1);
         i += 16;
     }
     let mut i8: usize = i;
     while i8 + 8 <= n {
-        let v0 = unsafe { f32x8::from_slice_unchecked(inp.split_at(i8).1) };
+        let v0 = load_f32x8(inp, i8);
         let r0 = cbrtf_vec8(v0);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        store_f32x8(out, i8, r0);
         i8 += 8;
     }
     let mut it: usize = i8;
@@ -522,22 +523,22 @@ pub fn hypotf_u35_opt(xs: &[f32], ys: &[f32], out: &mut [f32])
     let n = xs.len();
     let mut i: usize = 0;
     while i + 16 <= n {
-        let x0 = unsafe { f32x8::from_slice_unchecked(xs.split_at(i).1) };
-        let y0 = unsafe { f32x8::from_slice_unchecked(ys.split_at(i).1) };
-        let x1 = unsafe { f32x8::from_slice_unchecked(xs.split_at(i + 8).1) };
-        let y1 = unsafe { f32x8::from_slice_unchecked(ys.split_at(i + 8).1) };
+        let x0 = load_f32x8(xs, i);
+        let y0 = load_f32x8(ys, i);
+        let x1 = load_f32x8(xs, i + 8);
+        let y1 = load_f32x8(ys, i + 8);
         let r0 = hypotf_vec8(x0, y0);
         let r1 = hypotf_vec8(x1, y1);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i).1) };
-        unsafe { r1.copy_to_slice_unchecked(out.split_at_mut(i + 8).1) };
+        store_f32x8(out, i, r0);
+        store_f32x8(out, i + 8, r1);
         i += 16;
     }
     let mut i8: usize = i;
     while i8 + 8 <= n {
-        let x0 = unsafe { f32x8::from_slice_unchecked(xs.split_at(i8).1) };
-        let y0 = unsafe { f32x8::from_slice_unchecked(ys.split_at(i8).1) };
+        let x0 = load_f32x8(xs, i8);
+        let y0 = load_f32x8(ys, i8);
         let r0 = hypotf_vec8(x0, y0);
-        unsafe { r0.copy_to_slice_unchecked(out.split_at_mut(i8).1) };
+        store_f32x8(out, i8, r0);
         i8 += 8;
     }
     let mut it: usize = i8;

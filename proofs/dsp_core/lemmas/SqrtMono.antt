@@ -228,3 +228,13 @@ pub min_sqrt_val_eq_sqrt_min_val : (x : Float) (xs : List Float)
 min_sqrt_val_eq_sqrt_min_val x xs vx vxs =
     let (fsx, _, _) = sqrt_val_mono binary64 x x vx.0 vx.0 vx.1 (≤_of_≡ ℚ_algebra _ _ refl) vx.2 vx.2 in
     min_sqrt_aux x (F.sqrt binary64 x) xs vx fsx refl vxs
+
+-- IEEE-754 binary64 weighted L2 norm monotonicity wrt weighted sum of squares.
+-- Promoted from SUNDIALS (`BSD-3-Clause`).
+pub wl2_norm_mono_le : (sa sb : Float)
+    → IsFinite sa → IsFinite sb
+    → 𝟘 ≤ val sa → val sa ≤ val sb
+    → InRange binary64 (root_to_round (val sa))
+    → InRange binary64 (root_to_round (val sb))
+    → T (F.le (F.sqrt binary64 sa) (F.sqrt binary64 sb))
+wl2_norm_mono_le sa sb fa fb nna le_ab ra rb = sqrt64_mono_le sa sb fa fb nna le_ab ra rb

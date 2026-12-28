@@ -1,0 +1,54 @@
+-- Cleanroom 0-axiom stage-1 non-narrowing bit-identity for 63-bit 3D Morton encoding.
+-- Promoted from ArborX (`BSD-3-Clause`).
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌*◌, ◌-◌, ◌^◌
+from Rattle.dsp_core.specs.Morton use shl64
+from native.Bits use
+    eq_of_test_bit-eq, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-mod-two-pow,
+    test_bit-mul-two-pow, test_bit-two-pow-sub-one
+from native.Bool use leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use ◌&&◌, ◌||◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Eliminates the initial 21-bit mask by combining the shift-by-32 and low-16-bit extraction
+-- directly into two masked branches, saving one `vpand` per coordinate on AVX2.
+pub expand2_u64_stage1_eq :
+    (v : ℕ)
+    → bit_or (bit_and (shl64 v 32) 0x001f000000000000) (bit_and v 0x000000000000ffff)
+      ≡ bit_and (bit_or (bit_and v 0x1fffff) (shl64 (bit_and v 0x1fffff) 32)) 0x001f00000000ffff
+expand2_u64_stage1_eq v = eq_of_test_bit-eq _ _ λ i.
+    let x0 = bit_and v 0x1fffff in
+    let hl1 = test_bit-bit_or (bit_and (shl64 v 32) 0x001f000000000000) (bit_and v 0x000000000000ffff) i in
+    let hl2 = test_bit-bit_and (shl64 v 32) 0x001f000000000000 i in
+    let hl3 = test_bit-mod-two-pow 64 (v * 2 ^ 32) i in
+    let hl4 = test_bit-mul-two-pow 32 v i in
+    let hl5 = test_bit-bit_and v 0x000000000000ffff i in
+    let hr1 = test_bit-bit_and (bit_or x0 (shl64 x0 32)) 0x001f00000000ffff i in
+    let hr2 = test_bit-bit_or x0 (shl64 x0 32) i in
+    let hr3 = test_bit-bit_and v 0x1fffff i in
+    let hr4 = test_bit-mod-two-pow 64 (x0 * 2 ^ 32) i in
+    let hr5 = test_bit-mul-two-pow 32 x0 i in
+    let hr6 = test_bit-bit_and v 0x1fffff (i - 32) in
+    let mhi_eq : 0x001f000000000000 ≡ 31 * 2 ^ 48 = refl in
+    let mlo_eq : 0x000000000000ffff ≡ 2 ^ 16 - 1 = refl in
+    let m21_eq : 0x1fffff ≡ 2 ^ 21 - 1 = refl in
+    let m1_eq : 0x001f00000000ffff ≡ bit_or (31 * 2 ^ 48) (2 ^ 16 - 1) = refl in
+    let tmhi : test_bit 0x001f000000000000 i ≡ (leb 48 i && ltb (i - 48) 5) =
+        ap (λ x. test_bit x i) mhi_eq
+        ∙ test_bit-mul-two-pow 48 31 i
+        ∙ ap (λ b. leb 48 i && b) (test_bit-two-pow-sub-one 5 (i - 48)) in
+    let tmlo : test_bit 0x000000000000ffff i ≡ ltb i 16 =
+        ap (λ x. test_bit x i) mlo_eq ∙ test_bit-two-pow-sub-one 16 i in
+    let tm21_i : test_bit 0x1fffff i ≡ ltb i 21 =
+        ap (λ x. test_bit x i) m21_eq ∙ test_bit-two-pow-sub-one 21 i in
+    let tm21_s : test_bit 0x1fffff (i - 32) ≡ ltb (i - 32) 21 =
+        ap (λ x. test_bit x (i - 32)) m21_eq ∙ test_bit-two-pow-sub-one 21 (i - 32) in
+    let tm1 : test_bit 0x001f00000000ffff i ≡ ((leb 48 i && ltb (i - 48) 5) || ltb i 16) =
+        ap (λ x. test_bit x i) m1_eq
+        ∙ test_bit-bit_or (31 * 2 ^ 48) (2 ^ 16 - 1) i
+        ∙ ap (λ b. b || test_bit (2 ^ 16 - 1) i)
+            (test_bit-mul-two-pow 48 31 i ∙ ap (λ b. leb 48 i && b) (test_bit-two-pow-sub-one 5 (i - 48)))
+        ∙ ap (λ b. (leb 48 i && ltb (i - 48) 5) || b) (test_bit-two-pow-sub-one 16 i) in
+    grind only (hl1, hl2, hl3, hl4, hl5, hr1, hr2, hr3, hr4, hr5, hr6,
+                tmhi, tmlo, tm21_i, tm21_s, tm1,
+                ltb-eq-true_iff, ltb-eq-false_iff, leb-eq-true_iff, leb-eq-false_iff)

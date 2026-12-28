@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: BSD-3-Clause
 -- Specifications for `parthenon_kernels` (Regime B bit-exact PLM Van Leer, 3D RestrictAverage, 1D HLL mass flux).
 
-pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, half64, half64 as plm_half64, lane_f64, one64, two64, zero64
 from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
 from RattleIeee.Bits use of_bits
 from RattleIeee.Compare use le, lt
@@ -11,14 +11,11 @@ from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as �
 from std.Bool use cond
 from std.Logic use inl, inr
 
-abbrev pub half64 : Float
-half64 = of_bits binary64 0x3fe0000000000000
-
-abbrev pub two64 : Float
-two64 = of_bits binary64 0x4000000000000000
+abbrev pub res_eighth64 : Float
+res_eighth64 = of_bits binary64 0x3fc0000000000000
 
 abbrev pub eighth64 : Float
-eighth64 = of_bits binary64 0x3fc0000000000000
+eighth64 = res_eighth64
 
 abbrev pub plm_van_leer_spec : Float → Float → Float → Float × Float
 plm_van_leer_spec qm qc qp =
@@ -26,7 +23,7 @@ plm_van_leer_spec qm qc qp =
     let dqr = sub binary64 qp qc in
     let dq2 = mul binary64 dql dqr in
     let dqm = cond (lt zero64 dq2) (div binary64 (mul binary64 two64 dq2) (add binary64 dql dqr)) zero64 in
-    let h = mul binary64 half64 dqm in
+    let h = mul binary64 plm_half64 dqm in
     (add binary64 qc h, sub binary64 qc h)
 
 abbrev pub restrict_avg_3d_spec :
@@ -34,7 +31,7 @@ abbrev pub restrict_avg_3d_spec :
 restrict_avg_3d_spec f000 f010 f001 f011 f100 f110 f101 f111 =
     let s0 = add binary64 (add binary64 f000 f010) (add binary64 f001 f011) in
     let s1 = add binary64 (add binary64 f100 f110) (add binary64 f101 f111) in
-    mul binary64 (add binary64 s0 s1) eighth64
+    mul binary64 (add binary64 s0 s1) res_eighth64
 
 abbrev pub hll_flux_mass_spec :
     Float → Float → Float → Float → Float → Float → Float → Float
@@ -58,36 +55,45 @@ hll_flux_mass_spec rho_l u_l p_l rho_r u_r p_r gamma =
 -- Exact rational (ℚ) mathematical models for physics & numerical theorems
 -- ============================================================================
 
+abbrev pub plm_two_q : ℚ
+plm_two_q = 𝟙 +ℚ 𝟙
+
+abbrev pub plm_half_q : ℚ
+plm_half_q = 1 // 2
+
+abbrev pub res_eighth_q : ℚ
+res_eighth_q = 1 // 8
+
 abbrev pub two_q : ℚ
-two_q = 𝟙 +ℚ 𝟙
+two_q = plm_two_q
 
 abbrev pub half_q : ℚ
-half_q = 1 // 2
+half_q = plm_half_q
 
 abbrev pub eighth_q : ℚ
-eighth_q = 1 // 8
+eighth_q = res_eighth_q
 
 abbrev pub plm_van_leer_q_dqm : ℚ → ℚ → ℚ
 plm_van_leer_q_dqm dql dqr =
     elim (<_dec 𝟘 (dql *ℚ dqr)) [
-      | inl _ ↦ (two_q *ℚ (dql *ℚ dqr)) /ℚ (dql +ℚ dqr)
+      | inl _ ↦ (plm_two_q *ℚ (dql *ℚ dqr)) /ℚ (dql +ℚ dqr)
       | inr _ ↦ 𝟘
     ]
 
 abbrev pub plm_van_leer_q_ql : ℚ → ℚ → ℚ → ℚ
 plm_van_leer_q_ql qm qc qp =
-    qc +ℚ half_q *ℚ plm_van_leer_q_dqm (qc -ℚ qm) (qp -ℚ qc)
+    qc +ℚ plm_half_q *ℚ plm_van_leer_q_dqm (qc -ℚ qm) (qp -ℚ qc)
 
 abbrev pub plm_van_leer_q_qr : ℚ → ℚ → ℚ → ℚ
 plm_van_leer_q_qr qm qc qp =
-    qc -ℚ half_q *ℚ plm_van_leer_q_dqm (qc -ℚ qm) (qp -ℚ qc)
+    qc -ℚ plm_half_q *ℚ plm_van_leer_q_dqm (qc -ℚ qm) (qp -ℚ qc)
 
 abbrev pub restrict_avg_3d_q :
     ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
 restrict_avg_3d_q f000 f010 f001 f011 f100 f110 f101 f111 =
     let s0 = (f000 +ℚ f010) +ℚ (f001 +ℚ f011) in
     let s1 = (f100 +ℚ f110) +ℚ (f101 +ℚ f111) in
-    (s0 +ℚ s1) *ℚ eighth_q
+    (s0 +ℚ s1) *ℚ res_eighth_q
 
 abbrev pub hll_flux_interior_q :
     ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ

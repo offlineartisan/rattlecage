@@ -7,9 +7,9 @@
 //! - `aosoa_pack8_batch_{base,opt}`: SoA -> AoSoA (`VecLen = 8`) block packing
 //! - `verlet_dist2_mask_batch_{base,opt}`: SIMD `f64x4` Verlet distance-squared cutoff mask
 
+use core::simd::StdFloat;
 use core::simd::prelude::*;
-use core::slice::{chunk_at_mut, copy_chunk_at};
-use dsp_core::{add64, clamp_axis_u32, load_f64x4, mul64, sub64};
+use dsp_core::{add64, clamp_axis_u32, load_f64x4, mul64, store_f64x4, store_u32x8, sub64};
 
 ghost { from native.List use get_or };
 
@@ -57,13 +57,78 @@ pub fn cell_hash_3d_batch_base(
 }
 
 #[inline(always)]
-fn store_u32x4(s: &mut [u32], off: usize, v: [u32; 4])
-    requires { off + 4 ≤ length s.old }
-    ensures len { length s.new ≡ length s.old }
-    ensures inside { (l : ℕ) → l < 4 → get_or s.new (off + l) 0 ≡ get_or v l 0 }
-    ensures before { (k : ℕ) → k < off → get_or s.new k 0 ≡ get_or s.old k 0 }
+fn clamp_axis_f64x4_arr(
+    v: f64x4,
+    v_origin: f64x4,
+    v_inv_dx: f64x4,
+    v_zero: f64x4,
+    v_max: f64x4,
+    v_magic: f64x4,
+    origin: f64,
+    inv_dx: f64,
+    n_axis: u32,
+) -> [u32; 4]
+    requires {
+        (0 < n_axis)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_origin l ≡ origin)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_inv_dx l ≡ inv_dx)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_zero l ≡ specs.zero64)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_max l ≡ specs.of_int_u32 (n_axis - 1))
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_magic l ≡ specs.magic52_64)
+    }
+    ensures {
+        (l : ℕ) → l < 4 →
+            get_or result l 0 ≡ specs.axis_bin (specs.lane_f64 v l) origin inv_dx n_axis
+    }
 {
-    *chunk_at_mut::<u32, 4>(s, off) = v;
+    let scaled = (v - v_origin) * v_inv_dx;
+    let fl = scaled.floor();
+    let a = v_zero.simd_le(fl).select(fl, v_zero);
+    let b = a.simd_le(v_max).select(a, v_max);
+    let sum = b + v_magic;
+    let arr = sum.to_array();
+    [
+        (arr[0].to_bits() & 0xffff_ffff_u64) as u32,
+        (arr[1].to_bits() & 0xffff_ffff_u64) as u32,
+        (arr[2].to_bits() & 0xffff_ffff_u64) as u32,
+        (arr[3].to_bits() & 0xffff_ffff_u64) as u32,
+    ]
+}
+
+#[inline(always)]
+fn clamp_axis_f64x8(
+    s: &[f64],
+    off: usize,
+    v_origin: f64x4,
+    v_inv_dx: f64x4,
+    v_zero: f64x4,
+    v_max: f64x4,
+    v_magic: f64x4,
+    origin: f64,
+    inv_dx: f64,
+    n_axis: u32,
+) -> u32x8
+    requires {
+        (off + 8 ≤ length s.now)
+        × (0 < n_axis)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_origin l ≡ origin)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_inv_dx l ≡ inv_dx)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_zero l ≡ specs.zero64)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_max l ≡ specs.of_int_u32 (n_axis - 1))
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_magic l ≡ specs.magic52_64)
+    }
+    ensures {
+        (l : ℕ) → l < 8 →
+            get_or result l 0 ≡ specs.axis_bin (specs.lane_f64 s.now (off + l)) origin inv_dx n_axis
+    }
+{
+    let lo = clamp_axis_f64x4_arr(
+        load_f64x4(s, off), v_origin, v_inv_dx, v_zero, v_max, v_magic, origin, inv_dx, n_axis,
+    );
+    let hi = clamp_axis_f64x4_arr(
+        load_f64x4(s, off + 4), v_origin, v_inv_dx, v_zero, v_max, v_magic, origin, inv_dx, n_axis,
+    );
+    u32x8::from_array([lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]])
 }
 
 #[inline(never)]
@@ -88,14 +153,25 @@ pub fn cell_hash_3d_batch_opt(
     }
 {
     let n = x.len();
+    let v_ox = f64x4::splat(ox);
+    let v_oy = f64x4::splat(oy);
+    let v_oz = f64x4::splat(oz);
+    let v_inv_dx = f64x4::splat(inv_dx);
+    let v_zero = f64x4::splat(0.0_f64);
+    let v_magic = f64x4::splat(4503599627370496.0_f64);
+    let v_max_x = f64x4::splat((nx - 1) as f64);
+    let v_max_y = f64x4::splat((ny - 1) as f64);
+    let v_max_z = f64x4::splat((nz - 1) as f64);
+    let v_ny = u32x8::splat(ny);
+    let v_nz = u32x8::splat(nz);
     let mut i: usize = 0;
-    'ch_opt_main: while i + 4 <= n {
-        let c0 = cell_hash_3d_scalar(x[i], y[i], z[i], ox, oy, oz, inv_dx, nx, ny, nz);
-        let c1 = cell_hash_3d_scalar(x[i + 1], y[i + 1], z[i + 1], ox, oy, oz, inv_dx, nx, ny, nz);
-        let c2 = cell_hash_3d_scalar(x[i + 2], y[i + 2], z[i + 2], ox, oy, oz, inv_dx, nx, ny, nz);
-        let c3 = cell_hash_3d_scalar(x[i + 3], y[i + 3], z[i + 3], ox, oy, oz, inv_dx, nx, ny, nz);
-        store_u32x4(cell_out, i, [c0, c1, c2, c3]);
-        i += 4;
+    'ch_opt_main: while i + 8 <= n {
+        let cx = clamp_axis_f64x8(x, i, v_ox, v_inv_dx, v_zero, v_max_x, v_magic, ox, inv_dx, nx);
+        let cy = clamp_axis_f64x8(y, i, v_oy, v_inv_dx, v_zero, v_max_y, v_magic, oy, inv_dx, ny);
+        let cxy = cx * v_ny + cy;
+        let cz = clamp_axis_f64x8(z, i, v_oz, v_inv_dx, v_zero, v_max_z, v_magic, oz, inv_dx, nz);
+        store_u32x8(cell_out, i, cxy * v_nz + cz);
+        i += 8;
     }
     'ch_opt_tail: while i < n {
         cell_out[i] = cell_hash_3d_scalar(x[i], y[i], z[i], ox, oy, oz, inv_dx, nx, ny, nz);
@@ -108,13 +184,39 @@ pub fn cell_hash_3d_batch_opt(
 // ============================================================================
 
 #[inline(always)]
-fn copy_chunk8_f64(src: &[f64], src_off: usize, dst: &mut [f64], dst_off: usize)
-    requires { (src_off + 8 ≤ length src.now) × (dst_off + 8 ≤ length dst.old) }
-    ensures len { length dst.new ≡ length dst.old }
-    ensures inside { (l : ℕ) → l < 8 → specs.lane_f64 dst.new (dst_off + l) ≡ specs.lane_f64 src.now (src_off + l) }
-    ensures before { (k : ℕ) → k < dst_off → specs.lane_f64 dst.new k ≡ specs.lane_f64 dst.old k }
+fn pack_block8_f64(
+    x: &[f64], y: &[f64], z: &[f64],
+    src_off: usize,
+    aosoa_out: &mut [f64],
+    dst_off: usize,
+)
+    requires {
+        (src_off + 8 ≤ length x.now)
+        × (src_off + 8 ≤ length y.now)
+        × (src_off + 8 ≤ length z.now)
+        × (dst_off + 24 ≤ length aosoa_out.old)
+    }
+    ensures len { length aosoa_out.new ≡ length aosoa_out.old }
+    ensures inside {
+        (l : ℕ) → l < 8 →
+            (specs.lane_f64 aosoa_out.new (dst_off + l) ≡ specs.lane_f64 x.now (src_off + l))
+            × (specs.lane_f64 aosoa_out.new (dst_off + 8 + l) ≡ specs.lane_f64 y.now (src_off + l))
+            × (specs.lane_f64 aosoa_out.new (dst_off + 16 + l) ≡ specs.lane_f64 z.now (src_off + l))
+    }
+    ensures before { (k : ℕ) → k < dst_off → specs.lane_f64 aosoa_out.new k ≡ specs.lane_f64 aosoa_out.old k }
 {
-    *chunk_at_mut::<f64, 8>(dst, dst_off) = copy_chunk_at::<f64, 8>(src, src_off);
+    let x0 = load_f64x4(x, src_off);
+    let x1 = load_f64x4(x, src_off + 4);
+    let y0 = load_f64x4(y, src_off);
+    let y1 = load_f64x4(y, src_off + 4);
+    let z0 = load_f64x4(z, src_off);
+    let z1 = load_f64x4(z, src_off + 4);
+    store_f64x4(aosoa_out, dst_off, x0);
+    store_f64x4(aosoa_out, dst_off + 4, x1);
+    store_f64x4(aosoa_out, dst_off + 8, y0);
+    store_f64x4(aosoa_out, dst_off + 12, y1);
+    store_f64x4(aosoa_out, dst_off + 16, z0);
+    store_f64x4(aosoa_out, dst_off + 20, z1);
 }
 
 pub fn aosoa_pack8_batch_base(x: &[f64], y: &[f64], z: &[f64], aosoa_out: &mut [f64])
@@ -162,12 +264,15 @@ pub fn aosoa_pack8_batch_opt(x: &[f64], y: &[f64], z: &[f64], aosoa_out: &mut [f
 {
     let blocks = x.len() / 8;
     let mut b: usize = 0;
-    'pack_opt: while b < blocks {
+    'pack_opt: while b + 2 <= blocks {
         let src = b * 8;
         let dst = b * 24;
-        copy_chunk8_f64(x, src, aosoa_out, dst);
-        copy_chunk8_f64(y, src, aosoa_out, dst + 8);
-        copy_chunk8_f64(z, src, aosoa_out, dst + 16);
+        pack_block8_f64(x, y, z, src, aosoa_out, dst);
+        pack_block8_f64(x, y, z, src + 8, aosoa_out, dst + 24);
+        b += 2;
+    }
+    'pack_opt_tail: while b < blocks {
+        pack_block8_f64(x, y, z, b * 8, aosoa_out, b * 24);
         b += 1;
     }
 }
@@ -226,11 +331,19 @@ pub fn verlet_dist2_mask_batch_base(
 fn verlet_mask_f64x4(
     xi: f64x4, yi: f64x4, zi: f64x4,
     xj: f64x4, yj: f64x4, zj: f64x4,
+    v_rcut2: f64x4,
+    v_ones: u64x4,
+    v_zero: u64x4,
     rcut2: f64,
-) -> [u32; 4]
+) -> [u64; 4]
+    requires {
+        ((l : ℕ) → l < 4 → specs.lane_f64 v_rcut2 l ≡ rcut2)
+        × ((l : ℕ) → l < 4 → get_or v_ones l 0 ≡ 0xffff_ffff_ffff_ffff)
+        × ((l : ℕ) → l < 4 → get_or v_zero l 0 ≡ 0)
+    }
     ensures {
         (l : ℕ) → l < 4 →
-            get_or result l 0 ≡ specs.verlet_mask_spec
+            get_or result l 0 ≡ specs.verlet_mask_u64_spec
                 (specs.lane_f64 xi l) (specs.lane_f64 yi l) (specs.lane_f64 zi l)
                 (specs.lane_f64 xj l) (specs.lane_f64 yj l) (specs.lane_f64 zj l)
                 rcut2
@@ -240,13 +353,7 @@ fn verlet_mask_f64x4(
     let dy = yj - yi;
     let dz = zj - zi;
     let d2 = (dx * dx + dy * dy) + dz * dz;
-    let a = d2.to_array();
-    [
-        if a[0] < rcut2 { 1u32 } else { 0u32 },
-        if a[1] < rcut2 { 1u32 } else { 0u32 },
-        if a[2] < rcut2 { 1u32 } else { 0u32 },
-        if a[3] < rcut2 { 1u32 } else { 0u32 },
-    ]
+    d2.simd_lt(v_rcut2).select(v_ones, v_zero).to_array()
 }
 
 #[inline(never)]
@@ -274,15 +381,34 @@ pub fn verlet_dist2_mask_batch_opt(
     }
 {
     let n = xi.len();
+    let v_rcut2 = f64x4::splat(rcut2);
+    let v_ones = u64x4::splat(0xffff_ffff_ffff_ffff_u64);
+    let v_zero = u64x4::splat(0u64);
+    let v_one32 = u32x8::splat(1u32);
     let mut i: usize = 0;
-    'vm_opt_main: while i + 4 <= n {
-        let m = verlet_mask_f64x4(
+    'vm_opt_main: while i + 8 <= n {
+        let m0 = verlet_mask_f64x4(
             load_f64x4(xi, i), load_f64x4(yi, i), load_f64x4(zi, i),
             load_f64x4(xj, i), load_f64x4(yj, i), load_f64x4(zj, i),
-            rcut2,
+            v_rcut2, v_ones, v_zero, rcut2,
         );
-        store_u32x4(mask_out, i, m);
-        i += 4;
+        let m1 = verlet_mask_f64x4(
+            load_f64x4(xi, i + 4), load_f64x4(yi, i + 4), load_f64x4(zi, i + 4),
+            load_f64x4(xj, i + 4), load_f64x4(yj, i + 4), load_f64x4(zj, i + 4),
+            v_rcut2, v_ones, v_zero, rcut2,
+        );
+        let raw = u32x8::from_array([
+            (m0[0] & 0xffff_ffff_u64) as u32,
+            (m0[1] & 0xffff_ffff_u64) as u32,
+            (m0[2] & 0xffff_ffff_u64) as u32,
+            (m0[3] & 0xffff_ffff_u64) as u32,
+            (m1[0] & 0xffff_ffff_u64) as u32,
+            (m1[1] & 0xffff_ffff_u64) as u32,
+            (m1[2] & 0xffff_ffff_u64) as u32,
+            (m1[3] & 0xffff_ffff_u64) as u32,
+        ]);
+        store_u32x8(mask_out, i, raw & v_one32);
+        i += 8;
     }
     'vm_opt_tail: while i < n {
         mask_out[i] = verlet_dist2_mask_scalar(xi[i], yi[i], zi[i], xj[i], yj[i], zj[i], rcut2);

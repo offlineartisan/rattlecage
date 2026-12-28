@@ -1,4 +1,7 @@
--- Re-export SLEEF binary32 FMA lane specifications from `sleef_base`.
+-- Re-export SLEEF binary32 FMA lane specifications from `sleef_base` and
+-- Regime C ℝ forward-error lemmas from `lemmas/ErrorBounds.antt`.
+
+pub mod Lemmas
 
 pub from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32
 pub from Rattle.sleef_base.specs use

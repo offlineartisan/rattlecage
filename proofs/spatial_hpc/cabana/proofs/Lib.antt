@@ -2,117 +2,345 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_and, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements
-from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64
+from Rattle.core.specs.Numbers.Simd use bools, u32
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
 from Rattle.dsp_core.specs.Lemmas.Canon use
-    add-canon-l, add-canon-r, canon, canon-idem, lt_canon_l, mul-canon-l, mul-canon-r, sub-canon-l,
-    sub-canon-r
-from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+    add-canon-l, add-canon-r, canon, canon-idem, canon_cond, le_canon_l, le_canon_r, lt_canon_l,
+    to_whole-canon
+pub from Rattle.dsp_core.specs.Lemmas.CellHash use
+    add_clamped_u32_magic52_finite, clamped_u32_finite_bound
+from Rattle.dsp_core.specs.Lemmas.CellHash use magic52_64
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, finite_of_canon, huge, real, tiny
 from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
     atom, follows as rfollows, linear, ◌&◌ as ◌&r◌, ◌≤±◌
 from Rattle.dsp_core.specs.Lemmas.Estimate use
     add as eadd, check, given, mul as emul, sub as esub
+from Rattle.dsp_core.specs.Lemmas.GridIndex use idx2d_lt
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use
+    get_elem_to_get_or, u_and_lane, u_select_lane
 from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-self, ulp
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use u_bin_lane, u_splat_lane
 from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
-    elem_lane_f64, simd_add64_cc, simd_mul64_cc, simd_op64
+    elem_lane_f64, simd_add64_cc, simd_add64_cr, simd_floor64, simd_le64, simd_lt64, simd_mul64_cc,
+    simd_mul64_cr, simd_op64, simd_select64
 use Rattle.cabana_kernels.crate.needs
-from Rattle.cabana_kernels.specs use cell_hash_spec, cell_idx_3d_nat, verlet_dist2_q, verlet_mask_spec
+from Rattle.cabana_kernels.specs use
+    axis_bin, cell_hash_spec, cell_idx_3d_nat, of_int_u32, verlet_dist2_q, verlet_mask_spec,
+    verlet_mask_u64_spec
 from RattleFloats.Solve.Rat use alike, atom as qatom, follows, lin, ring, square, ◌&◌
-from RattleIeee.Arithmetic use add, mul, sub
-from RattleIeee.Compare use lt as flt
-from RattleIeee.Float use Float, binary64, canonical_nan, canonicalize
-from native.List use elements, get_or, length
+from RattleIeee.Arithmetic use add, mul, sub, to_whole, toward_negative
+from RattleIeee.Compare use le, lt as flt
+from RattleIeee.Float use Float, binary64, canonicalize
+from native.List use elements, get_or, length, length-zip_with
 from native.Nat use div-add-mod', mod-lt, mul-le-mul_right
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_field
 from reals.Field.CompleteField use whole, ◌*◌ as ◌*r◌, ◌+◌ as ◌+r◌, ◌-◌ as ◌-r◌, ◌≤◌ as ◌≤r◌
-from reals.Rational.Rat use ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌≤◌ as ◌≤ℚ◌
-from std.Bool use cond
+from reals.Rational.Rat use ℚ, 𝟘, ◌-◌ as ◌-ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
-pub ruleset default_tactic = (with_elements, auto, canon, elements)
+pub ruleset default_tactic = (with_elements, auto, canon, elements, canon_cond)
+
+-- ============================================================================
+-- 1. Magic-2^52 clamped Cartesian axis binning (general u32 via dsp_core.CellHash)
+-- ============================================================================
+
+pub clamp_axis_f64x4_arr-returns {𝓁} : needs.clamp_axis_f64x4_arr-returns-goal {𝓁}
+clamp_axis_f64x4_arr-returns known l lt =
+    let horig = known.requires.1 l lt in
+    let hinv = known.requires.2 l lt in
+    let hzero = known.requires.3 l lt in
+    let hmax = known.requires.4 l lt in
+    let hmagic = known.requires.5 l lt in
+    let diff_s = sub binary64 (lane_f64 known.args.v l) known.args.origin in
+    let scaled_s = mul binary64 diff_s known.args.inv_dx in
+    let fl_s = to_whole toward_negative binary64 scaled_s in
+    let max_s = of_int_u32 (known.args.n_axis - 1) in
+    let a_s = cond (le zero64 fl_s) fl_s zero64 in
+    let b_s = cond (le a_s max_s) a_s max_s in
+    let sum_s = add binary64 b_s magic52_64 in
+    let hdiff : clane_f64 known.sub.result l ≡ diff_s =
+        simd_op64 (sub binary64) known.args.v known.args.v_origin known.sub.result l known.sub.ensures.value omega omega
+        ∙ ap (sub binary64 (lane_f64 known.args.v l)) horig in
+    let hscaled : clane_f64 known.mul-scaled.result l ≡ scaled_s =
+        simd_mul64_cr known.sub.result known.args.v_inv_dx known.mul-scaled.result l known.mul-scaled.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a (lane_f64 known.args.v_inv_dx l)) hdiff
+        ∙ ap (mul binary64 diff_s) hinv in
+    let hfl : clane_f64 known.floor-fl.result l ≡ fl_s =
+        simd_floor64 known.mul-scaled.result known.floor-fl.result l known.floor-fl.ensures.value omega
+        ∙ sym (to_whole-canon toward_negative binary64 (lane_f64 known.mul-scaled.result l))
+        ∙ ap (to_whole toward_negative binary64) hscaled in
+    let hm1 : get_or (bools known.simd_le.result) l false ≡ le zero64 fl_s =
+        simd_le64 known.args.v_zero known.floor-fl.result known.simd_le.result l known.simd_le.ensures.value omega omega
+        ∙ sym (le_canon_r (lane_f64 known.args.v_zero l) (lane_f64 known.floor-fl.result l))
+        ∙ ap (λ z. le z (clane_f64 known.floor-fl.result l)) hzero
+        ∙ ap (le zero64) hfl in
+    let hl1 = ap length known.simd_le.ensures.value ∙ length-zip_with le known.args.v_zero known.floor-fl.result in
+    let ha_c : clane_f64 known.select-a.result l ≡ canonicalize a_s =
+        ap canonicalize (simd_select64 known.simd_le.result known.floor-fl.result known.args.v_zero known.select-a.result l known.select-a.ensures.value (omega hl1) omega omega)
+        ∙ canon_cond (get_or (bools known.simd_le.result) l false) (lane_f64 known.floor-fl.result l) (lane_f64 known.args.v_zero l)
+        ∙ grind_qf only (hm1, hfl, hzero, canon_cond (le zero64 fl_s) fl_s zero64) in
+    let hm2 : get_or (bools known.simd_le-2.result) l false ≡ le a_s max_s =
+        simd_le64 known.select-a.result known.args.v_max known.simd_le-2.result l known.simd_le-2.ensures.value omega omega
+        ∙ sym (le_canon_l (lane_f64 known.select-a.result l) (lane_f64 known.args.v_max l))
+        ∙ ap (λ a. le a (lane_f64 known.args.v_max l)) ha_c
+        ∙ le_canon_l a_s (lane_f64 known.args.v_max l)
+        ∙ ap (le a_s) hmax in
+    let hl2 = ap length known.simd_le-2.ensures.value ∙ length-zip_with le known.select-a.result known.args.v_max in
+    let hb_c : clane_f64 known.select-b.result l ≡ canonicalize b_s =
+        ap canonicalize (simd_select64 known.simd_le-2.result known.select-a.result known.args.v_max known.select-b.result l known.select-b.ensures.value (omega hl2) omega omega)
+        ∙ canon_cond (get_or (bools known.simd_le-2.result) l false) (lane_f64 known.select-a.result l) (lane_f64 known.args.v_max l)
+        ∙ grind_qf only (hm2, ha_c, hmax, canon_cond (le a_s max_s) a_s max_s) in
+    let hsum_c : clane_f64 known.add-sum.result l ≡ sum_s =
+        simd_add64_cr known.select-b.result known.args.v_magic known.add-sum.result l known.add-sum.ensures.value omega omega
+        ∙ ap (λ b. add binary64 b (lane_f64 known.args.v_magic l)) hb_c
+        ∙ add-canon-l binary64 b_s (lane_f64 known.args.v_magic l)
+        ∙ ap (add binary64 b_s) hmagic in
+    let fsum_s = add_clamped_u32_magic52_finite fl_s known.args.n_axis known.requires.0 known.ranges.n_axis in
+    let hsum_raw : lane_f64 known.add-sum.result l ≡ sum_s =
+        sym (finite_of_canon (lane_f64 known.add-sum.result l) (subst⁻¹ IsFinite hsum_c fsum_s)) ∙ hsum_c in
+    let c01 : (l ≡ 0) ⊎ ((l ≡ 1) ⊎ ((l ≡ 2) ⊎ (l ≡ 3))) = omega in
+    elim c01 [
+      | inl e0 ↦
+          let hv = elem_lane_f64 known.to_array-arr.result 0 l known.element-arr.value e0 known.element-arr.is
+              ∙ ap (λ xs. lane_f64 xs l) known.to_array-arr.ensures.value ∙ hsum_raw in
+          grind only (e0, hv, known.to_bits.ensures.value)
+      | inr r1 ↦ elim r1 [
+          | inl e1 ↦
+              let hv = elem_lane_f64 known.to_array-arr.result 1 l known.element-arr-2.value e1 known.element-arr-2.is
+                  ∙ ap (λ xs. lane_f64 xs l) known.to_array-arr.ensures.value ∙ hsum_raw in
+              grind only (e1, hv, known.to_bits-2.ensures.value)
+          | inr r2 ↦ elim r2 [
+              | inl e2 ↦
+                  let hv = elem_lane_f64 known.to_array-arr.result 2 l known.element-arr-3.value e2 known.element-arr-3.is
+                      ∙ ap (λ xs. lane_f64 xs l) known.to_array-arr.ensures.value ∙ hsum_raw in
+                  grind only (e2, hv, known.to_bits-3.ensures.value)
+              | inr e3 ↦
+                  let hv = elem_lane_f64 known.to_array-arr.result 3 l known.element-arr-4.value e3 known.element-arr-4.is
+                      ∙ ap (λ xs. lane_f64 xs l) known.to_array-arr.ensures.value ∙ hsum_raw in
+                  grind only (e3, hv, known.to_bits-4.ensures.value)
+          ]
+      ]
+    ]
+
+pub clamp_axis_f64x8-returns {𝓁} : needs.clamp_axis_f64x8-returns-goal {𝓁}
+clamp_axis_f64x8-returns known l hl =
+    let hv8 : get_or known.from_array.result l 0 ≡ get_or [
+        known.element-lo.value, known.element-lo-2.value, known.element-lo-3.value, known.element-lo-4.value,
+        known.element-hi.value, known.element-hi-2.value, known.element-hi-3.value, known.element-hi-4.value
+    ] l 0 = ap (λ xs. get_or xs l 0) known.from_array.ensures.value in
+    let h00 = get_elem_to_get_or known.clamp_axis_f64x4_arr-lo.result 0 known.element-lo.value known.element-lo.is in
+    let h01 = get_elem_to_get_or known.clamp_axis_f64x4_arr-lo.result 1 known.element-lo-2.value known.element-lo-2.is in
+    let h02 = get_elem_to_get_or known.clamp_axis_f64x4_arr-lo.result 2 known.element-lo-3.value known.element-lo-3.is in
+    let h03 = get_elem_to_get_or known.clamp_axis_f64x4_arr-lo.result 3 known.element-lo-4.value known.element-lo-4.is in
+    let h10 = get_elem_to_get_or known.clamp_axis_f64x4_arr-hi.result 0 known.element-hi.value known.element-hi.is in
+    let h11 = get_elem_to_get_or known.clamp_axis_f64x4_arr-hi.result 1 known.element-hi-2.value known.element-hi-2.is in
+    let h12 = get_elem_to_get_or known.clamp_axis_f64x4_arr-hi.result 2 known.element-hi-3.value known.element-hi-3.is in
+    let h13 = get_elem_to_get_or known.clamp_axis_f64x4_arr-hi.result 3 known.element-hi-4.value known.element-hi-4.is in
+    let half : (l < 4) ⊎ (4 ≤ l) = omega in
+    elim half [
+      | inl lo ↦
+          let hspec = known.clamp_axis_f64x4_arr-lo.ensures.value l lo
+              ∙ ap (λ v. axis_bin v known.args.origin known.args.inv_dx known.args.n_axis) (known.load_f64x4.ensures.value l lo) in
+          let c01 : (l ≡ 0) ⊎ ((l ≡ 1) ⊎ ((l ≡ 2) ⊎ (l ≡ 3))) = omega in
+          elim c01 [
+            | inl e0 ↦ hv8 ∙ grind only (e0, h00) ∙ hspec
+            | inr r1 ↦ elim r1 [
+                | inl e1 ↦ hv8 ∙ grind only (e1, h01) ∙ hspec
+                | inr r2 ↦ elim r2 [
+                    | inl e2 ↦ hv8 ∙ grind only (e2, h02) ∙ hspec
+                    | inr e3 ↦ hv8 ∙ grind only (e3, h03) ∙ hspec
+                ]
+            ]
+          ]
+      | inr hi ↦
+          let l2 = l - 4 in
+          let hl2 : l2 < 4 = omega in
+          let hidx : (known.args.off + 4) + l2 ≡ known.args.off + l = omega only hi in
+          let hspec = known.clamp_axis_f64x4_arr-hi.ensures.value l2 hl2
+              ∙ ap (λ v. axis_bin v known.args.origin known.args.inv_dx known.args.n_axis)
+                   (known.load_f64x4-2.ensures.value l2 hl2 ∙ ap (lane_f64 known.args.s.now) hidx) in
+          let c45 : (l ≡ 4) ⊎ ((l ≡ 5) ⊎ ((l ≡ 6) ⊎ (l ≡ 7))) = omega in
+          elim c45 [
+            | inl e4 ↦
+                let eq : 0 ≡ l2 = omega only e4 in
+                hv8 ∙ grind only (e4, h10) ∙ ap (λ idx. get_or known.clamp_axis_f64x4_arr-hi.result idx 0) eq ∙ hspec
+            | inr r5 ↦ elim r5 [
+                | inl e5 ↦
+                    let eq : 1 ≡ l2 = omega only e5 in
+                    hv8 ∙ grind only (e5, h11) ∙ ap (λ idx. get_or known.clamp_axis_f64x4_arr-hi.result idx 0) eq ∙ hspec
+                | inr r6 ↦ elim r6 [
+                    | inl e6 ↦
+                        let eq : 2 ≡ l2 = omega only e6 in
+                        hv8 ∙ grind only (e6, h12) ∙ ap (λ idx. get_or known.clamp_axis_f64x4_arr-hi.result idx 0) eq ∙ hspec
+                    | inr e7 ↦
+                        let eq : 3 ≡ l2 = omega only e7 in
+                        hv8 ∙ grind only (e7, h13) ∙ ap (λ idx. get_or known.clamp_axis_f64x4_arr-hi.result idx 0) eq ∙ hspec
+                ]
+            ]
+          ]
+    ]
 
 pub cell_hash_3d_batch_opt-ch_opt_main-preserved {𝓁} : needs.cell_hash_3d_batch_opt-ch_opt_main-preserved-goal {𝓁}
 cell_hash_3d_batch_opt-ch_opt_main-preserved known =
     let i = known.ch_opt_main.i in
     let prev = known.ch_opt_main.invariant.2 in
-    (omega, omega, λ k hlt.
+    (omega, known.store_u32x8.ensures.len ∙ known.ch_opt_main.invariant.1, λ k hlt.
         let c : (k < i) ⊎ (i ≤ k) = omega in
         elim c [
-          | inl lt_i ↦ known.store_u32x4.ensures.before k lt_i ∙ prev k lt_i
+          | inl lt_i ↦ known.store_u32x8.ensures.before k lt_i ∙ prev k lt_i
           | inr ge_i ↦
               let l = k - i in
-              let hl : l < 4 = omega in
+              let hl : l < 8 = omega in
               let hk : i + l ≡ k = omega only ge_i in
-              let hst = ap (λ idx. get_or known.borrow-store_u32x4.new idx 0) (sym hk) ∙ known.store_u32x4.ensures.inside l hl in
-              let c01 : (l ≡ 0) ⊎ ((l ≡ 1) ⊎ ((l ≡ 2) ⊎ (l ≡ 3))) = omega in
-              elim c01 [
-                | inl e0 ↦
-                    let ex = elem_lane_f64 known.args.x.now i k known.element-x.value omega known.element-x.is in
-                    let ey = elem_lane_f64 known.args.y.now i k known.element-y.value omega known.element-y.is in
-                    let ez = elem_lane_f64 known.args.z.now i k known.element-z.value omega known.element-z.is in
-                    grind_qf only (hst, e0, known.cell_hash_3d_scalar-c0.ensures.value, ex, ey, ez)
-                | inr r1 ↦ elim r1 [
-                    | inl e1 ↦
-                        let ex = elem_lane_f64 known.args.x.now (i + 1) k known.element-x-2.value omega known.element-x-2.is in
-                        let ey = elem_lane_f64 known.args.y.now (i + 1) k known.element-y-2.value omega known.element-y-2.is in
-                        let ez = elem_lane_f64 known.args.z.now (i + 1) k known.element-z-2.value omega known.element-z-2.is in
-                        grind_qf only (hst, e1, known.cell_hash_3d_scalar-c1.ensures.value, ex, ey, ez)
-                    | inr r2 ↦ elim r2 [
-                        | inl e2 ↦
-                            let ex = elem_lane_f64 known.args.x.now (i + 2) k known.element-x-3.value omega known.element-x-3.is in
-                            let ey = elem_lane_f64 known.args.y.now (i + 2) k known.element-y-3.value omega known.element-y-3.is in
-                            let ez = elem_lane_f64 known.args.z.now (i + 2) k known.element-z-3.value omega known.element-z-3.is in
-                            grind_qf only (hst, e2, known.cell_hash_3d_scalar-c2.ensures.value, ex, ey, ez)
-                        | inr e3 ↦
-                            let ex = elem_lane_f64 known.args.x.now (i + 3) k known.element-x-4.value omega known.element-x-4.is in
-                            let ey = elem_lane_f64 known.args.y.now (i + 3) k known.element-y-4.value omega known.element-y-4.is in
-                            let ez = elem_lane_f64 known.args.z.now (i + 3) k known.element-z-4.value omega known.element-z-4.is in
-                            grind_qf only (hst, e3, known.cell_hash_3d_scalar-c3.ensures.value, ex, ey, ez)
-                    ]
-                ]
-              ]
+              let hst = ap (λ idx. get_or known.borrow-store_u32x8.new idx 0) (sym hk)
+                  ∙ known.store_u32x8.ensures.inside l hl in
+              let hny = u_splat_lane 8 known.args.ny l known.splat-v_ny.result known.splat-v_ny.ensures.value hl in
+              let hnz = u_splat_lane 8 known.args.nz l known.splat-v_nz.result known.splat-v_nz.ensures.value hl in
+              let hcx = known.clamp_axis_f64x8-cx.ensures.value l hl
+                  ∙ ap (λ v. axis_bin v known.args.ox known.args.inv_dx known.args.nx) (ap (lane_f64 known.args.x.now) hk) in
+              let hcy = known.clamp_axis_f64x8-cy.ensures.value l hl
+                  ∙ ap (λ v. axis_bin v known.args.oy known.args.inv_dx known.args.ny) (ap (lane_f64 known.args.y.now) hk) in
+              let hcz = known.clamp_axis_f64x8-cz.ensures.value l hl
+                  ∙ ap (λ v. axis_bin v known.args.oz known.args.inv_dx known.args.nz) (ap (lane_f64 known.args.z.now) hk) in
+              let hmul1 = u_bin_lane u32.mul known.clamp_axis_f64x8-cx.result known.splat-v_ny.result known.mul.result l known.mul.ensures.value omega omega in
+              let hadd1 = u_bin_lane u32.add known.mul.result known.clamp_axis_f64x8-cy.result known.add-cxy.result l known.add-cxy.ensures.value omega omega in
+              let hmul2 = u_bin_lane u32.mul known.add-cxy.result known.splat-v_nz.result known.mul-2.result l known.mul-2.ensures.value omega omega in
+              let hadd2 = u_bin_lane u32.add known.mul-2.result known.clamp_axis_f64x8-cz.result known.add.result l known.add.ensures.value omega omega in
+              grind_qf only (hst, hadd2, hmul2, hadd1, hmul1, hny, hnz, hcx, hcy, hcz)
         ])
+
+-- ============================================================================
+-- 2. AoSoA VecLen=8 block packing (2-block unrolled AVX2)
+-- ============================================================================
+
+pub pack_block8_f64-returns-clause-inside {𝓁} : needs.pack_block8_f64-returns-clause-inside-goal {𝓁}
+pack_block8_f64-returns-clause-inside known l hl =
+    let dst = known.args.dst_off in
+    let src = known.args.src_off in
+    let half : (l < 4) ⊎ (4 ≤ l) = omega in
+    elim half [
+      | inl lo ↦
+          let hx = ap (λ s. lane_f64 s (dst + l)) known.end-aosoa_out
+              ∙ known.store_f64x4-6.ensures.before (dst + l) omega
+              ∙ known.store_f64x4-5.ensures.before (dst + l) omega
+              ∙ known.store_f64x4-4.ensures.before (dst + l) omega
+              ∙ known.store_f64x4-3.ensures.before (dst + l) omega
+              ∙ known.store_f64x4-2.ensures.before (dst + l) omega
+              ∙ known.store_f64x4.ensures.inside l lo
+              ∙ known.load_f64x4-x0.ensures.value l lo in
+          let hy = ap (λ s. lane_f64 s (dst + 8 + l)) known.end-aosoa_out
+              ∙ known.store_f64x4-6.ensures.before (dst + 8 + l) omega
+              ∙ known.store_f64x4-5.ensures.before (dst + 8 + l) omega
+              ∙ known.store_f64x4-4.ensures.before (dst + 8 + l) omega
+              ∙ known.store_f64x4-3.ensures.inside l lo
+              ∙ known.load_f64x4-y0.ensures.value l lo in
+          let hz = ap (λ s. lane_f64 s (dst + 16 + l)) known.end-aosoa_out
+              ∙ known.store_f64x4-6.ensures.before (dst + 16 + l) omega
+              ∙ known.store_f64x4-5.ensures.inside l lo
+              ∙ known.load_f64x4-z0.ensures.value l lo in
+          (hx, hy, hz)
+      | inr hi ↦
+          let l2 = l - 4 in
+          let hl2 : l2 < 4 = omega in
+          let hx = ap (λ s. lane_f64 s (dst + l)) known.end-aosoa_out
+              ∙ known.store_f64x4-6.ensures.before (dst + l) omega
+              ∙ known.store_f64x4-5.ensures.before (dst + l) omega
+              ∙ known.store_f64x4-4.ensures.before (dst + l) omega
+              ∙ known.store_f64x4-3.ensures.before (dst + l) omega
+              ∙ ap (lane_f64 known.borrow-store_f64x4-2.new) (omega only hi)
+              ∙ known.store_f64x4-2.ensures.inside l2 hl2
+              ∙ known.load_f64x4-x1.ensures.value l2 hl2
+              ∙ ap (lane_f64 known.args.x.now) (omega only hi) in
+          let hy = ap (λ s. lane_f64 s (dst + 8 + l)) known.end-aosoa_out
+              ∙ known.store_f64x4-6.ensures.before (dst + 8 + l) omega
+              ∙ known.store_f64x4-5.ensures.before (dst + 8 + l) omega
+              ∙ ap (lane_f64 known.borrow-store_f64x4-4.new) (omega only hi)
+              ∙ known.store_f64x4-4.ensures.inside l2 hl2
+              ∙ known.load_f64x4-y1.ensures.value l2 hl2
+              ∙ ap (lane_f64 known.args.y.now) (omega only hi) in
+          let hz = ap (λ s. lane_f64 s (dst + 16 + l)) known.end-aosoa_out
+              ∙ ap (lane_f64 known.borrow-store_f64x4-6.new) (omega only hi)
+              ∙ known.store_f64x4-6.ensures.inside l2 hl2
+              ∙ known.load_f64x4-z1.ensures.value l2 hl2
+              ∙ ap (lane_f64 known.args.z.now) (omega only hi) in
+          (hx, hy, hz)
+    ]
 
 pub aosoa_pack8_batch_opt-pack_opt-preserved {𝓁} : needs.aosoa_pack8_batch_opt-pack_opt-preserved-goal {𝓁}
 aosoa_pack8_batch_opt-pack_opt-preserved known =
     let b = known.pack_opt.b in
     let prev = known.pack_opt.invariant.2 in
     (omega, omega, λ bb ll hbb hll.
+        let c : (bb < b) ⊎ ((bb ≡ b) ⊎ (bb ≡ b + 1)) = omega in
+        elim c [
+          | inl lt_b ↦
+              let p = prev bb ll lt_b hll in
+              let hx = known.pack_block8_f64-2.ensures.before (bb * 24 + ll) omega
+                  ∙ known.pack_block8_f64.ensures.before (bb * 24 + ll) omega ∙ p.0 in
+              let hy = known.pack_block8_f64-2.ensures.before (bb * 24 + 8 + ll) omega
+                  ∙ known.pack_block8_f64.ensures.before (bb * 24 + 8 + ll) omega ∙ p.1 in
+              let hz = known.pack_block8_f64-2.ensures.before (bb * 24 + 16 + ll) omega
+                  ∙ known.pack_block8_f64.ensures.before (bb * 24 + 16 + ll) omega ∙ p.2 in
+              (hx, hy, hz)
+          | inr r1 ↦ elim r1 [
+              | inl eq_b ↦
+                  let p = known.pack_block8_f64.ensures.inside ll hll in
+                  let hx = known.pack_block8_f64-2.ensures.before (bb * 24 + ll) omega
+                      ∙ ap (lane_f64 known.borrow-pack_block8_f64.new) (omega only (eq_b, known.dst.is))
+                      ∙ p.0 ∙ ap (lane_f64 known.args.x.now) (omega only (eq_b, known.src.is)) in
+                  let hy = known.pack_block8_f64-2.ensures.before (bb * 24 + 8 + ll) omega
+                      ∙ ap (lane_f64 known.borrow-pack_block8_f64.new) (omega only (eq_b, known.dst.is))
+                      ∙ p.1 ∙ ap (lane_f64 known.args.y.now) (omega only (eq_b, known.src.is)) in
+                  let hz = known.pack_block8_f64-2.ensures.before (bb * 24 + 16 + ll) omega
+                      ∙ ap (lane_f64 known.borrow-pack_block8_f64.new) (omega only (eq_b, known.dst.is))
+                      ∙ p.2 ∙ ap (lane_f64 known.args.z.now) (omega only (eq_b, known.src.is)) in
+                  (hx, hy, hz)
+              | inr eq_b1 ↦
+                  let p = known.pack_block8_f64-2.ensures.inside ll hll in
+                  let hx = ap (lane_f64 known.borrow-pack_block8_f64-2.new) (omega only (eq_b1, known.dst.is))
+                      ∙ p.0 ∙ ap (lane_f64 known.args.x.now) (omega only (eq_b1, known.src.is)) in
+                  let hy = ap (lane_f64 known.borrow-pack_block8_f64-2.new) (omega only (eq_b1, known.dst.is))
+                      ∙ p.1 ∙ ap (lane_f64 known.args.y.now) (omega only (eq_b1, known.src.is)) in
+                  let hz = ap (lane_f64 known.borrow-pack_block8_f64-2.new) (omega only (eq_b1, known.dst.is))
+                      ∙ p.2 ∙ ap (lane_f64 known.args.z.now) (omega only (eq_b1, known.src.is)) in
+                  (hx, hy, hz)
+          ]
+        ])
+
+pub aosoa_pack8_batch_opt-pack_opt_tail-preserved {𝓁} : needs.aosoa_pack8_batch_opt-pack_opt_tail-preserved-goal {𝓁}
+aosoa_pack8_batch_opt-pack_opt_tail-preserved known =
+    let b = known.pack_opt_tail.b in
+    let prev = known.pack_opt_tail.invariant.2 in
+    (omega, omega, λ bb ll hbb hll.
         let c : (bb < b) ⊎ (bb ≡ b) = omega in
         elim c [
           | inl lt_b ↦
               let p = prev bb ll lt_b hll in
-              let hx = known.copy_chunk8_f64-3.ensures.before (bb * 24 + ll) omega
-                  ∙ known.copy_chunk8_f64-2.ensures.before (bb * 24 + ll) omega
-                  ∙ known.copy_chunk8_f64.ensures.before (bb * 24 + ll) omega ∙ p.0 in
-              let hy = known.copy_chunk8_f64-3.ensures.before (bb * 24 + 8 + ll) omega
-                  ∙ known.copy_chunk8_f64-2.ensures.before (bb * 24 + 8 + ll) omega
-                  ∙ known.copy_chunk8_f64.ensures.before (bb * 24 + 8 + ll) omega ∙ p.1 in
-              let hz = known.copy_chunk8_f64-3.ensures.before (bb * 24 + 16 + ll) omega
-                  ∙ known.copy_chunk8_f64-2.ensures.before (bb * 24 + 16 + ll) omega
-                  ∙ known.copy_chunk8_f64.ensures.before (bb * 24 + 16 + ll) omega ∙ p.2 in
-              (hx, hy, hz)
+              ( known.pack_block8_f64-3.ensures.before (bb * 24 + ll) omega ∙ p.0
+              , known.pack_block8_f64-3.ensures.before (bb * 24 + 8 + ll) omega ∙ p.1
+              , known.pack_block8_f64-3.ensures.before (bb * 24 + 16 + ll) omega ∙ p.2
+              )
           | inr eq_b ↦
-              let hx = ap (λ x. lane_f64 known.borrow-copy_chunk8_f64-3.new (x * 24 + ll)) eq_b
-                  ∙ known.copy_chunk8_f64-3.ensures.before (b * 24 + ll) omega
-                  ∙ known.copy_chunk8_f64-2.ensures.before (b * 24 + ll) omega
-                  ∙ ap (lane_f64 known.borrow-copy_chunk8_f64.new) (omega only known.dst.is)
-                  ∙ known.copy_chunk8_f64.ensures.inside ll hll
-                  ∙ ap (lane_f64 known.args.x.now) omega in
-              let hy = ap (λ x. lane_f64 known.borrow-copy_chunk8_f64-3.new (x * 24 + 8 + ll)) eq_b
-                  ∙ known.copy_chunk8_f64-3.ensures.before (b * 24 + 8 + ll) omega
-                  ∙ ap (lane_f64 known.borrow-copy_chunk8_f64-2.new) (omega only known.dst.is)
-                  ∙ known.copy_chunk8_f64-2.ensures.inside ll hll
-                  ∙ ap (lane_f64 known.args.y.now) omega in
-              let hz = ap (λ x. lane_f64 known.borrow-copy_chunk8_f64-3.new (x * 24 + 16 + ll)) eq_b
-                  ∙ ap (lane_f64 known.borrow-copy_chunk8_f64-3.new) (omega only known.dst.is)
-                  ∙ known.copy_chunk8_f64-3.ensures.inside ll hll
-                  ∙ ap (lane_f64 known.args.z.now) omega in
-              (hx, hy, hz)
+              let p = known.pack_block8_f64-3.ensures.inside ll hll in
+              ( ap (lane_f64 known.borrow-pack_block8_f64-3.new) (omega only eq_b) ∙ p.0 ∙ ap (lane_f64 known.args.x.now) (omega only eq_b)
+              , ap (lane_f64 known.borrow-pack_block8_f64-3.new) (omega only eq_b) ∙ p.1 ∙ ap (lane_f64 known.args.y.now) (omega only eq_b)
+              , ap (lane_f64 known.borrow-pack_block8_f64-3.new) (omega only eq_b) ∙ p.2 ∙ ap (lane_f64 known.args.z.now) (omega only eq_b)
+              )
         ])
+
+-- ============================================================================
+-- 3. Verlet distance-squared mask (8-wide AVX2 `u32x8` pack + `vpand`)
+-- ============================================================================
+
+mask_u64_to_u32 : (c : Bool) → bit_and (bit_and (cond c 0xffffffffffffffff 0) 4294967295) 1 ≡ cond c 1 0
+mask_u64_to_u32 true = refl
+mask_u64_to_u32 false = refl
 
 pub verlet_mask_f64x4-returns {𝓁} : needs.verlet_mask_f64x4-returns-goal {𝓁}
 verlet_mask_f64x4-returns known l lt =
@@ -157,63 +385,122 @@ verlet_mask_f64x4-returns known l lt =
         sym (lt_canon_l (lane_f64 known.add-d2.result l) known.args.rcut2)
         ∙ ap (λ v. flt v known.args.rcut2) hd2
         ∙ lt_canon_l d2 known.args.rcut2 in
-    let c01 : (l ≡ 0) ⊎ ((l ≡ 1) ⊎ ((l ≡ 2) ⊎ (l ≡ 3))) = omega in
-    elim c01 [
-      | inl e0 ↦
-          let ea = elem_lane_f64 known.to_array-a.result 0 l known.element-a.value e0 known.element-a.is in
-          let ea' : known.element-a.value ≡ lane_f64 known.add-d2.result l = ea ∙ ap (λ xs. lane_f64 xs l) known.to_array-a.ensures.value in
-          elim known.if-a-rcut2.branch [
-            | inl bt ↦ grind_qf only (e0, bt.if-a-rcut2.is, bt.value-is, ea', hlt)
-            | inr bf ↦ grind_qf only (e0, bf.if-a-rcut2.is, bf.value-is, ea', hlt)
-          ]
-      | inr r1 ↦ elim r1 [
-          | inl e1 ↦
-              let ea = elem_lane_f64 known.to_array-a.result 1 l known.element-a-2.value e1 known.element-a-2.is in
-              let ea' : known.element-a-2.value ≡ lane_f64 known.add-d2.result l = ea ∙ ap (λ xs. lane_f64 xs l) known.to_array-a.ensures.value in
-              elim known.if-a-rcut2-2.branch [
-                | inl bt ↦ grind_qf only (e1, bt.if-a-rcut2-2.is, bt.value-is, ea', hlt)
-                | inr bf ↦ grind_qf only (e1, bf.if-a-rcut2-2.is, bf.value-is, ea', hlt)
-              ]
-          | inr r2 ↦ elim r2 [
-              | inl e2 ↦
-                  let ea = elem_lane_f64 known.to_array-a.result 2 l known.element-a-3.value e2 known.element-a-3.is in
-                  let ea' : known.element-a-3.value ≡ lane_f64 known.add-d2.result l = ea ∙ ap (λ xs. lane_f64 xs l) known.to_array-a.ensures.value in
-                  elim known.if-a-rcut2-3.branch [
-                    | inl bt ↦ grind_qf only (e2, bt.if-a-rcut2-3.is, bt.value-is, ea', hlt)
-                    | inr bf ↦ grind_qf only (e2, bf.if-a-rcut2-3.is, bf.value-is, ea', hlt)
-                  ]
-              | inr e3 ↦
-                  let ea = elem_lane_f64 known.to_array-a.result 3 l known.element-a-4.value e3 known.element-a-4.is in
-                  let ea' : known.element-a-4.value ≡ lane_f64 known.add-d2.result l = ea ∙ ap (λ xs. lane_f64 xs l) known.to_array-a.ensures.value in
-                  elim known.if-a-rcut2-4.branch [
-                    | inl bt ↦ grind_qf only (e3, bt.if-a-rcut2-4.is, bt.value-is, ea', hlt)
-                    | inr bf ↦ grind_qf only (e3, bf.if-a-rcut2-4.is, bf.value-is, ea', hlt)
-                  ]
-          ]
-      ]
-    ]
+    let hm : get_or (bools known.simd_lt.result) l false ≡ flt d2 known.args.rcut2 =
+        simd_lt64 known.add-d2.result known.args.v_rcut2 known.simd_lt.result l known.simd_lt.ensures.value omega omega
+        ∙ ap (flt (lane_f64 known.add-d2.result l)) (known.requires.0 l lt)
+        ∙ hlt in
+    let hlm = ap length known.simd_lt.ensures.value ∙ length-zip_with flt known.add-d2.result known.args.v_rcut2 in
+    let hsel = u_select_lane known.simd_lt.result known.args.v_ones known.args.v_zero known.select.result l known.select.ensures.value (omega hlm) omega omega in
+    ap (λ xs. get_or xs l 0) known.to_array.ensures.value
+    ∙ hsel
+    ∙ grind_qf only (hm, known.requires.1 l lt, known.requires.2 l lt)
 
 pub verlet_dist2_mask_batch_opt-vm_opt_main-preserved {𝓁} : needs.verlet_dist2_mask_batch_opt-vm_opt_main-preserved-goal {𝓁}
 verlet_dist2_mask_batch_opt-vm_opt_main-preserved known =
     let i = known.vm_opt_main.i in
     let prev = known.vm_opt_main.invariant.2 in
-    (omega, omega, λ k hlt.
+    (omega, known.store_u32x8.ensures.len ∙ known.vm_opt_main.invariant.1, λ k hlt.
         let c : (k < i) ⊎ (i ≤ k) = omega in
         elim c [
-          | inl lt_i ↦ known.store_u32x4.ensures.before k lt_i ∙ prev k lt_i
+          | inl lt_i ↦ known.store_u32x8.ensures.before k lt_i ∙ prev k lt_i
           | inr ge_i ↦
               let l = k - i in
-              let hl : l < 4 = omega in
+              let hl : l < 8 = omega in
               let hk : i + l ≡ k = omega only ge_i in
-              let hst = ap (λ idx. get_or known.borrow-store_u32x4.new idx 0) (sym hk) ∙ known.store_u32x4.ensures.inside l hl in
-              let hm = known.verlet_mask_f64x4-m.ensures.value l hl in
-              let lxi = known.load_f64x4.ensures.value l hl ∙ ap (lane_f64 known.args.xi.now) hk in
-              let lyi = known.load_f64x4-2.ensures.value l hl ∙ ap (lane_f64 known.args.yi.now) hk in
-              let lzi = known.load_f64x4-3.ensures.value l hl ∙ ap (lane_f64 known.args.zi.now) hk in
-              let lxj = known.load_f64x4-4.ensures.value l hl ∙ ap (lane_f64 known.args.xj.now) hk in
-              let lyj = known.load_f64x4-5.ensures.value l hl ∙ ap (lane_f64 known.args.yj.now) hk in
-              let lzj = known.load_f64x4-6.ensures.value l hl ∙ ap (lane_f64 known.args.zj.now) hk in
-              grind_qf only (hst, hm, lxi, lyi, lzi, lxj, lyj, lzj)
+              let hst = ap (λ idx. get_or known.borrow-store_u32x8.new idx 0) (sym hk)
+                  ∙ known.store_u32x8.ensures.inside l hl in
+              let hone = u_splat_lane 8 1 l known.splat-v_one32.result known.splat-v_one32.ensures.value hl in
+              let hand = u_and_lane known.from_array-raw.result known.splat-v_one32.result known.bitand.result l
+                  (get_or known.from_array-raw.result l 0) 1 known.bitand.ensures.value omega omega refl hone in
+              let hraw : get_or known.from_array-raw.result l 0 ≡ get_or [
+                  bit_and known.element-m0.value 4294967295,
+                  bit_and known.element-m0-2.value 4294967295,
+                  bit_and known.element-m0-3.value 4294967295,
+                  bit_and known.element-m0-4.value 4294967295,
+                  bit_and known.element-m1.value 4294967295,
+                  bit_and known.element-m1-2.value 4294967295,
+                  bit_and known.element-m1-3.value 4294967295,
+                  bit_and known.element-m1-4.value 4294967295
+              ] l 0 = ap (λ xs. get_or xs l 0) known.from_array-raw.ensures.value in
+              let h00 = get_elem_to_get_or known.verlet_mask_f64x4-m0.result 0 known.element-m0.value known.element-m0.is in
+              let h01 = get_elem_to_get_or known.verlet_mask_f64x4-m0.result 1 known.element-m0-2.value known.element-m0-2.is in
+              let h02 = get_elem_to_get_or known.verlet_mask_f64x4-m0.result 2 known.element-m0-3.value known.element-m0-3.is in
+              let h03 = get_elem_to_get_or known.verlet_mask_f64x4-m0.result 3 known.element-m0-4.value known.element-m0-4.is in
+              let h10 = get_elem_to_get_or known.verlet_mask_f64x4-m1.result 0 known.element-m1.value known.element-m1.is in
+              let h11 = get_elem_to_get_or known.verlet_mask_f64x4-m1.result 1 known.element-m1-2.value known.element-m1-2.is in
+              let h12 = get_elem_to_get_or known.verlet_mask_f64x4-m1.result 2 known.element-m1-3.value known.element-m1-3.is in
+              let h13 = get_elem_to_get_or known.verlet_mask_f64x4-m1.result 3 known.element-m1-4.value known.element-m1-4.is in
+              let dx_k = sub binary64 (lane_f64 known.args.xj.now k) (lane_f64 known.args.xi.now k) in
+              let dy_k = sub binary64 (lane_f64 known.args.yj.now k) (lane_f64 known.args.yi.now k) in
+              let dz_k = sub binary64 (lane_f64 known.args.zj.now k) (lane_f64 known.args.zi.now k) in
+              let d2_k = add binary64 (add binary64 (mul binary64 dx_k dx_k) (mul binary64 dy_k dy_k)) (mul binary64 dz_k dz_k) in
+              let hconv = mask_u64_to_u32 (flt d2_k known.args.rcut2) in
+              let half : (l < 4) ⊎ (4 ≤ l) = omega in
+              elim half [
+                | inl lo ↦
+                    let lxi = known.load_f64x4.ensures.value l lo ∙ ap (lane_f64 known.args.xi.now) hk in
+                    let lyi = known.load_f64x4-2.ensures.value l lo ∙ ap (lane_f64 known.args.yi.now) hk in
+                    let lzi = known.load_f64x4-3.ensures.value l lo ∙ ap (lane_f64 known.args.zi.now) hk in
+                    let lxj = known.load_f64x4-4.ensures.value l lo ∙ ap (lane_f64 known.args.xj.now) hk in
+                    let lyj = known.load_f64x4-5.ensures.value l lo ∙ ap (lane_f64 known.args.yj.now) hk in
+                    let lzj = known.load_f64x4-6.ensures.value l lo ∙ ap (lane_f64 known.args.zj.now) hk in
+                    let hm : get_or known.verlet_mask_f64x4-m0.result l 0 ≡
+                        verlet_mask_u64_spec
+                            (lane_f64 known.args.xi.now k) (lane_f64 known.args.yi.now k) (lane_f64 known.args.zi.now k)
+                            (lane_f64 known.args.xj.now k) (lane_f64 known.args.yj.now k) (lane_f64 known.args.zj.now k)
+                            known.args.rcut2 =
+                        grind_qf only (known.verlet_mask_f64x4-m0.ensures.value l lo, lxi, lyi, lzi, lxj, lyj, lzj) in
+                    let c01 : (l ≡ 0) ⊎ ((l ≡ 1) ⊎ ((l ≡ 2) ⊎ (l ≡ 3))) = omega in
+                    elim c01 [
+                      | inl e0 ↦ hst ∙ hand ∙ ap (λ v. bit_and v 1) (hraw ∙ grind only (e0, h00, hm)) ∙ hconv
+                      | inr r1 ↦ elim r1 [
+                          | inl e1 ↦ hst ∙ hand ∙ ap (λ v. bit_and v 1) (hraw ∙ grind only (e1, h01, hm)) ∙ hconv
+                          | inr r2 ↦ elim r2 [
+                              | inl e2 ↦ hst ∙ hand ∙ ap (λ v. bit_and v 1) (hraw ∙ grind only (e2, h02, hm)) ∙ hconv
+                              | inr e3 ↦ hst ∙ hand ∙ ap (λ v. bit_and v 1) (hraw ∙ grind only (e3, h03, hm)) ∙ hconv
+                          ]
+                      ]
+                    ]
+                | inr hi ↦
+                    let l2 = l - 4 in
+                    let hl2 : l2 < 4 = omega in
+                    let hk2 : (i + 4) + l2 ≡ k = omega only (ge_i, hi) in
+                    let lxi = known.load_f64x4-7.ensures.value l2 hl2 ∙ ap (lane_f64 known.args.xi.now) hk2 in
+                    let lyi = known.load_f64x4-8.ensures.value l2 hl2 ∙ ap (lane_f64 known.args.yi.now) hk2 in
+                    let lzi = known.load_f64x4-9.ensures.value l2 hl2 ∙ ap (lane_f64 known.args.zi.now) hk2 in
+                    let lxj = known.load_f64x4-10.ensures.value l2 hl2 ∙ ap (lane_f64 known.args.xj.now) hk2 in
+                    let lyj = known.load_f64x4-11.ensures.value l2 hl2 ∙ ap (lane_f64 known.args.yj.now) hk2 in
+                    let lzj = known.load_f64x4-12.ensures.value l2 hl2 ∙ ap (lane_f64 known.args.zj.now) hk2 in
+                    let hm : get_or known.verlet_mask_f64x4-m1.result l2 0 ≡
+                        verlet_mask_u64_spec
+                            (lane_f64 known.args.xi.now k) (lane_f64 known.args.yi.now k) (lane_f64 known.args.zi.now k)
+                            (lane_f64 known.args.xj.now k) (lane_f64 known.args.yj.now k) (lane_f64 known.args.zj.now k)
+                            known.args.rcut2 =
+                        grind_qf only (known.verlet_mask_f64x4-m1.ensures.value l2 hl2, lxi, lyi, lzi, lxj, lyj, lzj) in
+                    let c45 : (l ≡ 4) ⊎ ((l ≡ 5) ⊎ ((l ≡ 6) ⊎ (l ≡ 7))) = omega in
+                    elim c45 [
+                      | inl e4 ↦
+                          let eq : 0 ≡ l2 = omega only e4 in
+                          let hm' = ap (λ idx. get_or known.verlet_mask_f64x4-m1.result idx 0) eq ∙ hm in
+                          hst ∙ hand ∙ ap (λ v. bit_and v 1) (hraw ∙ grind only (e4, h10, hm')) ∙ hconv
+                      | inr r5 ↦ elim r5 [
+                          | inl e5 ↦
+                              let eq : 1 ≡ l2 = omega only e5 in
+                              let hm' = ap (λ idx. get_or known.verlet_mask_f64x4-m1.result idx 0) eq ∙ hm in
+                              hst ∙ hand ∙ ap (λ v. bit_and v 1) (hraw ∙ grind only (e5, h11, hm')) ∙ hconv
+                          | inr r6 ↦ elim r6 [
+                              | inl e6 ↦
+                                  let eq : 2 ≡ l2 = omega only e6 in
+                                  let hm' = ap (λ idx. get_or known.verlet_mask_f64x4-m1.result idx 0) eq ∙ hm in
+                                  hst ∙ hand ∙ ap (λ v. bit_and v 1) (hraw ∙ grind only (e6, h12, hm')) ∙ hconv
+                              | inr e7 ↦
+                                  let eq : 3 ≡ l2 = omega only e7 in
+                                  let hm' = ap (λ idx. get_or known.verlet_mask_f64x4-m1.result idx 0) eq ∙ hm in
+                                  hst ∙ hand ∙ ap (λ v. bit_and v 1) (hraw ∙ grind only (e7, h13, hm')) ∙ hconv
+                          ]
+                      ]
+                    ]
+              ]
         ])
 
 -- ============================================================================
@@ -242,10 +529,7 @@ pub cell_idx_3d_lt :
     → cx < nx → cy < ny → cz < nz
     → cell_idx_3d_nat cx cy cz ny nz < (nx * ny) * nz
 cell_idx_3d_lt cx cy cz nx ny nz hx hy hz =
-    let h1 : suc cx * ny ≤ nx * ny = mul-le-mul_right ny omega in
-    let h2 : cx * ny + cy < nx * ny = omega only (h1, hy) in
-    let h3 : suc (cx * ny + cy) * nz ≤ (nx * ny) * nz = mul-le-mul_right nz omega in
-    omega only (h3, hz)
+    idx2d_lt cz (cx * ny + cy) nz (nx * ny) hz (idx2d_lt cy cx ny nx hy hx)
 
 -- Unique division/remainder recovery for a * b + r with r < b
 nat_div_mod_unique :

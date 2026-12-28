@@ -2,11 +2,19 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use bit_or, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.dsp_core.crate.given use bitrev_u32-given, dot_seq64-given, rev4_u32-given, self_dot64-given
+from Rattle.dsp_core.crate.given use
+    absmax_f32_batch_base-given, absmax_f32_batch_opt-given, absmax_f64_batch_base-given,
+    absmax_f64_batch_opt-given, bitrev_u32-given, dot_seq64-given, rev4_u32-given,
+    self_dot64-given
 from Rattle.dsp_core.specs.Dot use dot_seq64 as prefix_dot
 from Rattle.dsp_core.specs.Fft use rev4
+from Rattle.dsp_core.specs.FloatMinMax use
+    absmax_fold32, absmax_fold64, float_nonneg_eq, hmax4_f64, hmax8_f32, is_nonneg_float
+from Rattle.dsp_core.specs.Geom use aabb_max_spec
+from Rattle.dsp_core.specs.Lanes use lane_f32, lane_f64
 from RattleIeee.Float use canonicalize
 from Rattle.dsp_core.specs.R2cFft use bitrev
+from native.List use length
 from std.Path use ◌≡◌
 
 abbrev pub bitrev_u32 {𝓁} : bitrev_u32-given {𝓁, _}
@@ -38,4 +46,58 @@ rev4_u32 = record {
     × (now.cur < 4 ^ now.rem)
     × (now.acc * 4 ^ now.rem + rev4 now.rem now.cur ≡ rev4 now.m now.x);
   rev4_loop-measure = λ now. now.rem;
+}
+
+abbrev pub absmax_f32_batch_base {𝓁} : absmax_f32_batch_base-given {𝓁, _}
+absmax_f32_batch_base = record {
+  loop-i = λ now.
+      (now.i ≤ length now.xs.now)
+      × (now.acc ≡ absmax_fold32 now.xs.now now.i);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub absmax_f32_batch_opt {𝓁} : absmax_f32_batch_opt-given {𝓁, _}
+absmax_f32_batch_opt = record {
+  vec16 = λ now.
+      (now.i ≤ length now.xs.now)
+      × float_nonneg_eq (aabb_max_spec (hmax8_f32 now.v0) (hmax8_f32 now.v1)) (absmax_fold32 now.xs.now now.i)
+      × ((l : ℕ) → l < 8 → is_nonneg_float (lane_f32 now.v0 l))
+      × ((l : ℕ) → l < 8 → is_nonneg_float (lane_f32 now.v1 l));
+  vec16-measure = λ now. length now.xs - now.i;
+  vec8 = λ now.
+      (now.i8 ≤ length now.xs.now)
+      × float_nonneg_eq (hmax8_f32 now.vacc) (absmax_fold32 now.xs.now now.i8)
+      × ((l : ℕ) → l < 8 → is_nonneg_float (lane_f32 now.vacc l));
+  vec8-measure = λ now. length now.xs - now.i8;
+  tail = λ now.
+      (now.it ≤ length now.xs.now)
+      × float_nonneg_eq now.acc (absmax_fold32 now.xs.now now.it);
+  tail-measure = λ now. length now.xs - now.it;
+}
+
+abbrev pub absmax_f64_batch_base {𝓁} : absmax_f64_batch_base-given {𝓁, _}
+absmax_f64_batch_base = record {
+  loop-i = λ now.
+      (now.i ≤ length now.xs.now)
+      × (now.acc ≡ absmax_fold64 now.xs.now now.i);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub absmax_f64_batch_opt {𝓁} : absmax_f64_batch_opt-given {𝓁, _}
+absmax_f64_batch_opt = record {
+  vec8 = λ now.
+      (now.i ≤ length now.xs.now)
+      × float_nonneg_eq (aabb_max_spec (hmax4_f64 now.v0) (hmax4_f64 now.v1)) (absmax_fold64 now.xs.now now.i)
+      × ((l : ℕ) → l < 4 → is_nonneg_float (lane_f64 now.v0 l))
+      × ((l : ℕ) → l < 4 → is_nonneg_float (lane_f64 now.v1 l));
+  vec8-measure = λ now. length now.xs - now.i;
+  vec4 = λ now.
+      (now.i4 ≤ length now.xs.now)
+      × float_nonneg_eq (hmax4_f64 now.vacc) (absmax_fold64 now.xs.now now.i4)
+      × ((l : ℕ) → l < 4 → is_nonneg_float (lane_f64 now.vacc l));
+  vec4-measure = λ now. length now.xs - now.i4;
+  tail = λ now.
+      (now.it ≤ length now.xs.now)
+      × float_nonneg_eq now.acc (absmax_fold64 now.xs.now now.it);
+  tail-measure = λ now. length now.xs - now.it;
 }

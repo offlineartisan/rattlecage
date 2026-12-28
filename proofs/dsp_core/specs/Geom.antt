@@ -69,3 +69,7 @@ cross_q_y ax _ az bx _ bz = az *ℚ bx -ℚ ax *ℚ bz
 
 abbrev pub cross_q_z : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
 cross_q_z ax ay _ bx by _ = ax *ℚ by -ℚ ay *ℚ bx
+
+-- Exact ℚ squared distance from 3 axial gaps (`ArborX`, `BSD-3-Clause`).
+abbrev pub box_box_dist_sq_q : ℚ → ℚ → ℚ → ℚ
+box_box_dist_sq_q gx gy gz = (gx *ℚ gx +ℚ gy *ℚ gy) +ℚ gz *ℚ gz

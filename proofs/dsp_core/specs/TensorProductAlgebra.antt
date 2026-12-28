@@ -1,0 +1,93 @@
+-- Cleanroom 4x4 centrosymmetric & anti-centrosymmetric tensor-product even-odd
+-- factorization specifications (exact ℚ and IEEE-754 binary64).
+-- Promoted from MFEM (`BSD-3-Clause`) and deal.II (`Apache-2.0 WITH LLVM-exception`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌
+from Rattle.dsp_core.specs.Lanes use zero64
+from Rattle.dsp_core.specs.R2cFft use q_half
+from RattleIeee.Arithmetic use add, mul, mul_add, sub
+from RattleIeee.Float use Float, binary64, canonicalize
+from reals.Rational.Rat use neg as negℚ, ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Path use ◌≡◌
+
+-- ============================================================================
+-- Exact rational (ℚ) 4x4 centrosymmetric & anti-centrosymmetric specifications
+-- ============================================================================
+
+abbrev pub IsCentrosymmetric4 : (ℕ → ℕ → ℚ) → Type 0
+IsCentrosymmetric4 B =
+    (q : ℕ) → (d : ℕ) → q < 4 → d < 4 → B (3 - q) (3 - d) ≡ B q d
+
+abbrev pub IsAntiCentrosymmetric4 : (ℕ → ℕ → ℚ) → Type 0
+IsAntiCentrosymmetric4 G =
+    (q : ℕ) → (d : ℕ) → q < 4 → d < 4 → G (3 - q) (3 - d) ≡ negℚ (G q d)
+
+abbrev pub matvec4_q : (ℕ → ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+matvec4_q M x q =
+    M q 0 *ℚ x 0 +ℚ M q 1 *ℚ x 1 +ℚ M q 2 *ℚ x 2 +ℚ M q 3 *ℚ x 3
+
+abbrev pub eo4_se_q : (ℕ → ℕ → ℚ) → ℕ → ℕ → ℚ
+eo4_se_q M r c = q_half *ℚ (M r c +ℚ M r (3 - c))
+
+abbrev pub eo4_so_q : (ℕ → ℕ → ℚ) → ℕ → ℕ → ℚ
+eo4_so_q M r c = q_half *ℚ (M r c -ℚ M r (3 - c))
+
+abbrev pub eo4_ye_q : (ℕ → ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+eo4_ye_q M x r =
+    eo4_se_q M r 0 *ℚ (x 0 +ℚ x 3) +ℚ eo4_se_q M r 1 *ℚ (x 1 +ℚ x 2)
+
+abbrev pub eo4_yo_q : (ℕ → ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+eo4_yo_q M x r =
+    eo4_so_q M r 0 *ℚ (x 0 -ℚ x 3) +ℚ eo4_so_q M r 1 *ℚ (x 1 -ℚ x 2)
+
+unfoldable pub eo4_sym_q : (ℕ → ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+eo4_sym_q M x zero = eo4_ye_q M x 0 +ℚ eo4_yo_q M x 0
+eo4_sym_q M x (suc zero) = eo4_ye_q M x 1 +ℚ eo4_yo_q M x 1
+eo4_sym_q M x (suc (suc zero)) = eo4_ye_q M x 1 -ℚ eo4_yo_q M x 1
+eo4_sym_q M x (suc (suc (suc zero))) = eo4_ye_q M x 0 -ℚ eo4_yo_q M x 0
+eo4_sym_q _ _ _ = 𝟘
+
+unfoldable pub eo4_anti_q : (ℕ → ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+eo4_anti_q M x zero = eo4_ye_q M x 0 +ℚ eo4_yo_q M x 0
+eo4_anti_q M x (suc zero) = eo4_ye_q M x 1 +ℚ eo4_yo_q M x 1
+eo4_anti_q M x (suc (suc zero)) = eo4_yo_q M x 1 -ℚ eo4_ye_q M x 1
+eo4_anti_q M x (suc (suc (suc zero))) = eo4_yo_q M x 0 -ℚ eo4_ye_q M x 0
+eo4_anti_q _ _ _ = 𝟘
+
+-- ============================================================================
+-- IEEE-754 binary64 4x4 even-odd half-contraction specifications
+-- ============================================================================
+
+abbrev pub eo4_ye : Float → Float → Float → Float → Float → Float → Float
+eo4_ye se0 se1 x0 x1 x2 x3 =
+    mul_add binary64 se1 (add binary64 x1 x2) (mul binary64 se0 (add binary64 x0 x3))
+
+abbrev pub eo4_yo : Float → Float → Float → Float → Float → Float → Float
+eo4_yo so0 so1 x0 x1 x2 x3 =
+    mul_add binary64 so1 (sub binary64 x1 x2) (mul binary64 so0 (sub binary64 x0 x3))
+
+unfoldable pub eo4_sym_spec :
+    Float → Float → Float → Float → Float → Float → Float → Float →
+    Float → Float → Float → Float → ℕ → Float
+eo4_sym_spec e00 e01 _ _ o00 o01 _ _ x0 x1 x2 x3 zero =
+    add binary64 (eo4_ye e00 e01 x0 x1 x2 x3) (eo4_yo o00 o01 x0 x1 x2 x3)
+eo4_sym_spec _ _ e10 e11 _ _ o10 o11 x0 x1 x2 x3 (suc zero) =
+    add binary64 (eo4_ye e10 e11 x0 x1 x2 x3) (eo4_yo o10 o11 x0 x1 x2 x3)
+eo4_sym_spec _ _ e10 e11 _ _ o10 o11 x0 x1 x2 x3 (suc (suc zero)) =
+    sub binary64 (eo4_ye e10 e11 x0 x1 x2 x3) (eo4_yo o10 o11 x0 x1 x2 x3)
+eo4_sym_spec e00 e01 _ _ o00 o01 _ _ x0 x1 x2 x3 (suc (suc (suc zero))) =
+    sub binary64 (eo4_ye e00 e01 x0 x1 x2 x3) (eo4_yo o00 o01 x0 x1 x2 x3)
+eo4_sym_spec _ _ _ _ _ _ _ _ _ _ _ _ _ = canonicalize zero64
+
+unfoldable pub eo4_anti_spec :
+    Float → Float → Float → Float → Float → Float → Float → Float →
+    Float → Float → Float → Float → ℕ → Float
+eo4_anti_spec e00 e01 _ _ o00 o01 _ _ x0 x1 x2 x3 zero =
+    add binary64 (eo4_ye e00 e01 x0 x1 x2 x3) (eo4_yo o00 o01 x0 x1 x2 x3)
+eo4_anti_spec _ _ e10 e11 _ _ o10 o11 x0 x1 x2 x3 (suc zero) =
+    add binary64 (eo4_ye e10 e11 x0 x1 x2 x3) (eo4_yo o10 o11 x0 x1 x2 x3)
+eo4_anti_spec _ _ e10 e11 _ _ o10 o11 x0 x1 x2 x3 (suc (suc zero)) =
+    sub binary64 (eo4_yo o10 o11 x0 x1 x2 x3) (eo4_ye e10 e11 x0 x1 x2 x3)
+eo4_anti_spec e00 e01 _ _ o00 o01 _ _ x0 x1 x2 x3 (suc (suc (suc zero))) =
+    sub binary64 (eo4_yo o00 o01 x0 x1 x2 x3) (eo4_ye e00 e01 x0 x1 x2 x3)
+eo4_anti_spec _ _ _ _ _ _ _ _ _ _ _ _ _ = canonicalize zero64

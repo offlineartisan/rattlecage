@@ -204,3 +204,25 @@ fmin_step_false d best acc d_spec hbest hd hlt =
     let hsel : fmin acc d_spec ≡ acc =
         ap (λ b. cond b d_spec acc) hcmp in
     hbest ∙ ap canonicalize (sym hsel)
+
+-- ============================================================================
+-- Deferred-sqrt point-to-box ordering & minimum equivalence (binary32)
+-- Promoted from ArborX (`BSD-3-Clause`).
+-- ============================================================================
+
+pub point_box_dist_sq_mono_le :
+    (a b : Float) → IsFinite a → IsFinite b → 𝟘 ≤ val a → val a ≤ val b
+    → InRange binary32 (root_to_round (val a)) → InRange binary32 (root_to_round (val b))
+    → T (F.le (F.sqrt binary32 a) (F.sqrt binary32 b))
+point_box_dist_sq_mono_le = sqrt32_mono_le
+
+pub point_box_dist_sq_lt_implies_lt :
+    (a b : Float) → IsFinite a → IsFinite b → 𝟘 ≤ val a → 𝟘 ≤ val b
+    → InRange binary32 (root_to_round (val a)) → InRange binary32 (root_to_round (val b))
+    → T (F.lt (F.sqrt binary32 a) (F.sqrt binary32 b)) → T (F.lt a b)
+point_box_dist_sq_lt_implies_lt = sqrt32_lt_implies_lt
+
+pub point_box_dist_sq_deferred_min :
+    (x : Float) (xs : List Float) → ValidSq32 x → AllValidSq32 xs
+    → val (F.sqrt binary32 (min_list x xs)) ≡ val (min_sqrt32_list (F.sqrt binary32 x) xs)
+point_box_dist_sq_deferred_min = min_sqrt32_val_eq_sqrt32_min_val

@@ -14,10 +14,12 @@ use core::simd::prelude::*;
 use core::slice::{chunk_at_mut, copy_chunk_at};
 
 ghost { from RattleIeee.Arithmetic use add, div, mul, mul_add, sqrt, sub };
+ghost { from RattleIeee.Compare use lt as float_lt };
 ghost { from RattleIeee.Convert use rounded };
-ghost { from RattleIeee.Float use binary32, binary64, canonicalize, neg };
+ghost { from RattleIeee.Float use binary32, binary64, canonicalize, neg, with_sign };
 ghost { from native.Bool use eqb };
 ghost { from native.List use get_or };
+ghost { from std.Bool use false };
 
 // ============================================================================
 // Scalar binary32
@@ -2513,6 +2515,21 @@ pub fn expand_bits2_u64x4(v: u64x4) -> u64x4
     (x4 | (x4 << u64x4::splat(2))) & u64x4::splat(0x1249_2492_4924_9249_u64)
 }
 
+/// Faster 4-lane SIMD 21-bit to 63-bit Morton bit-expansion (`u64x4`), eliminating
+/// the initial 21-bit mask via `Morton.expand2_u64_stage1_eq`.
+/// Promoted from ArborX (`BSD-3-Clause`).
+#[inline(always)]
+pub fn expand_bits2_u64x4_fast(v: u64x4) -> u64x4
+    ensures { (l : ℕ) → l < 4 → get_or result l 0 ≡ specs.expand2_u64 (get_or v l 0) }
+{
+    let x1 = ((v << u64x4::splat(32)) & u64x4::splat(0x001f_0000_0000_0000_u64))
+        | (v & u64x4::splat(0x0000_0000_0000_ffff_u64));
+    let x2 = (x1 | (x1 << u64x4::splat(16))) & u64x4::splat(0x001f_0000_ff00_00ff_u64);
+    let x3 = (x2 | (x2 << u64x4::splat(8))) & u64x4::splat(0x100f_00f0_0f00_f00f_u64);
+    let x4 = (x3 | (x3 << u64x4::splat(4))) & u64x4::splat(0x10c3_0c30_c30c_30c3_u64);
+    (x4 | (x4 << u64x4::splat(2))) & u64x4::splat(0x1249_2492_4924_9249_u64)
+}
+
 // ============================================================================
 // Cell Hashing: IEEE-754 magic-2^52 floor->u32 bit-extraction (from Cabana)
 // ============================================================================
@@ -3627,4 +3644,235 @@ fn test_spz_promoted_primitives()
     assert_eq!(g[1], 5.0);
     assert_eq!(g[3], 13.0);
     assert_eq!(g[7], 29.0);
+}
+
+// ============================================================================
+// Executable IEEE-754 AbsMax Reductions & 16-Wide Block-Skipping iamax Helpers
+// Promoted from Kokkos (`Apache-2.0 WITH LLVM-exception`), SUNDIALS (`BSD-3-Clause`),
+// and Kokkos Kernels (`Apache-2.0 WITH LLVM-exception`).
+// ============================================================================
+
+/// Scalar IEEE-754 `a < b ? b : a` max (binary32).
+#[inline(always)]
+pub fn amax32(a: f32, b: f32) -> f32
+    ensures { result ≡ specs.aabb_max_spec a b }
+{
+    if a < b { b } else { a }
+}
+
+/// Scalar IEEE-754 `a < b ? b : a` max (binary64).
+#[inline(always)]
+pub fn amax64(a: f64, b: f64) -> f64
+    ensures { result ≡ specs.aabb_max_spec a b }
+{
+    if a < b { b } else { a }
+}
+
+/// 8-lane AVX2 `a < b ? b : a` max (`f32x8`).
+#[inline(always)]
+pub fn amax_f32x8(a: f32x8, b: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.lane_f32 result l ≡ specs.aabb_max_spec (specs.lane_f32 a l) (specs.lane_f32 b l)
+    }
+{
+    a.simd_lt(b).select(b, a)
+}
+
+/// 4-lane AVX2 `a < b ? b : a` max (`f64x4`).
+#[inline(always)]
+pub fn amax_f64x4(a: f64x4, b: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.lane_f64 result l ≡ specs.aabb_max_spec (specs.lane_f64 a l) (specs.lane_f64 b l)
+    }
+{
+    a.simd_lt(b).select(b, a)
+}
+
+/// 8-lane AVX2 `absmax_step(acc, x) = max(acc, |x|)` (`f32x8`).
+#[inline(always)]
+pub fn absmax_step_f32x8(acc: f32x8, x: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.lane_f32 result l ≡ specs.absmax_step (specs.lane_f32 acc l) (specs.lane_f32 x l)
+    }
+{
+    amax_f32x8(acc, x.abs())
+}
+
+/// 4-lane AVX2 `absmax_step(acc, x) = max(acc, |x|)` (`f64x4`).
+#[inline(always)]
+pub fn absmax_step_f64x4(acc: f64x4, x: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.lane_f64 result l ≡ specs.absmax_step (specs.lane_f64 acc l) (specs.lane_f64 x l)
+    }
+{
+    amax_f64x4(acc, x.abs())
+}
+
+/// Balanced horizontal max across 8 binary32 lanes (`hmax8_f32`).
+#[inline(always)]
+pub fn hmax8_f32(v: f32x8) -> f32
+    ensures { result ≡ specs.hmax8_f32 v }
+{
+    let a = v.to_array();
+    let m01 = amax32(a[0], a[1]);
+    let m23 = amax32(a[2], a[3]);
+    let m45 = amax32(a[4], a[5]);
+    let m67 = amax32(a[6], a[7]);
+    amax32(amax32(m01, m23), amax32(m45, m67))
+}
+
+/// Balanced horizontal max across 4 binary64 lanes (`hmax4_f64`).
+#[inline(always)]
+pub fn hmax4_f64(v: f64x4) -> f64
+    ensures { result ≡ specs.hmax4_f64 v }
+{
+    let a = v.to_array();
+    amax64(amax64(a[0], a[1]), amax64(a[2], a[3]))
+}
+
+/// Sequential binary32 absmax reduction starting at `+0.0`.
+#[inline(never)]
+pub fn absmax_f32_batch_base(xs: &[f32]) -> f32
+    ensures { result ≡ specs.absmax_fold32 xs.now (length xs.now) }
+{
+    let n = xs.len();
+    let mut acc: f32 = 0.0_f32;
+    let mut i: usize = 0;
+    while i < n {
+        acc = amax32(acc, xs[i].abs());
+        i += 1;
+    }
+    acc
+}
+
+/// 2x unrolled AVX2 `f32x8` (16-wide) absmax reduction, proved IEEE-754 equivalent to
+/// `absmax_f32_batch_base` across all IEEE-754 floats via `FloatMinMax` monoid laws.
+#[inline(never)]
+pub fn absmax_f32_batch_opt(xs: &[f32]) -> f32
+    ensures { specs.float_nonneg_eq result (specs.absmax_fold32 xs.now (length xs.now)) }
+{
+    let n = xs.len();
+    let mut v0 = f32x8::splat(0.0_f32);
+    let mut v1 = f32x8::splat(0.0_f32);
+    let mut i: usize = 0;
+    'vec16: while i + 16 <= n {
+        v0 = absmax_step_f32x8(v0, load_f32x8(xs, i));
+        v1 = absmax_step_f32x8(v1, load_f32x8(xs, i + 8));
+        i += 16;
+    }
+    let mut vacc = amax_f32x8(v0, v1);
+    let mut i8: usize = i;
+    'vec8: while i8 + 8 <= n {
+        vacc = absmax_step_f32x8(vacc, load_f32x8(xs, i8));
+        i8 += 8;
+    }
+    let mut acc = hmax8_f32(vacc);
+    let mut it: usize = i8;
+    'tail: while it < n {
+        acc = amax32(acc, xs[it].abs());
+        it += 1;
+    }
+    acc
+}
+
+/// Sequential binary64 absmax reduction starting at `+0.0`.
+#[inline(never)]
+pub fn absmax_f64_batch_base(xs: &[f64]) -> f64
+    ensures { result ≡ specs.absmax_fold64 xs.now (length xs.now) }
+{
+    let n = xs.len();
+    let mut acc: f64 = 0.0_f64;
+    let mut i: usize = 0;
+    while i < n {
+        acc = amax64(acc, xs[i].abs());
+        i += 1;
+    }
+    acc
+}
+
+/// 2x unrolled AVX2 `f64x4` (8-wide) absmax reduction, proved IEEE-754 equivalent to
+/// `absmax_f64_batch_base` across all IEEE-754 floats via `FloatMinMax` monoid laws.
+#[inline(never)]
+pub fn absmax_f64_batch_opt(xs: &[f64]) -> f64
+    ensures { specs.float_nonneg_eq result (specs.absmax_fold64 xs.now (length xs.now)) }
+{
+    let n = xs.len();
+    let mut v0 = f64x4::splat(0.0_f64);
+    let mut v1 = f64x4::splat(0.0_f64);
+    let mut i: usize = 0;
+    'vec8: while i + 8 <= n {
+        v0 = absmax_step_f64x4(v0, load_f64x4(xs, i));
+        v1 = absmax_step_f64x4(v1, load_f64x4(xs, i + 4));
+        i += 8;
+    }
+    let mut vacc = amax_f64x4(v0, v1);
+    let mut i4: usize = i;
+    'vec4: while i4 + 4 <= n {
+        vacc = absmax_step_f64x4(vacc, load_f64x4(xs, i4));
+        i4 += 4;
+    }
+    let mut acc = hmax4_f64(vacc);
+    let mut it: usize = i4;
+    'tail: while it < n {
+        acc = amax64(acc, xs[it].abs());
+        it += 1;
+    }
+    acc
+}
+
+/// 16-wide AVX2 block-skipping probe for bit-exact `iamax`: checks whether any lane in
+/// `x[off..off+16]` has `v_best[0] < |x[off + d]|`. Returning `false` certifies that
+/// every element in the 16-element block can be skipped without changing `iamax_scan`.
+/// Promoted from Kokkos Kernels (`Apache-2.0 WITH LLVM-exception`).
+#[inline(always)]
+pub fn iamax_block16_any_hit_f64(v_best: f64x4, x: &[f64], off: usize) -> bool
+    requires {
+        (off + 16 ≤ length x.now)
+        × ((l : ℕ) → l < 4 → specs.lane_f64 v_best l ≡ specs.lane_f64 v_best 0)
+    }
+    ensures {
+        result ≡ false →
+            (d : ℕ) → d < 16 →
+                float_lt (specs.lane_f64 v_best 0) (with_sign false (specs.lane_f64 x.now (off + d))) ≡ false
+    }
+{
+    let m0 = v_best.simd_lt(load_f64x4(x, off).abs());
+    let m1 = v_best.simd_lt(load_f64x4(x, off + 4).abs());
+    let m2 = v_best.simd_lt(load_f64x4(x, off + 8).abs());
+    let m3 = v_best.simd_lt(load_f64x4(x, off + 12).abs());
+    ((m0 | m1) | (m2 | m3)).any()
+}
+
+#[test]
+fn test_zokkos_permissive_promoted_primitives()
+    panics_only_if { ⊤ }
+{
+    // Faster stage-1 u64x4 Morton bit-expansion parity with original expand_bits2_u64x4
+    let mv = u64x4::from_array([0u64, 1, 0x1fffff, 0xdead_beef_cafe_babe]);
+    assert_eq!(expand_bits2_u64x4_fast(mv).to_array(), expand_bits2_u64x4(mv).to_array());
+
+    // Executable AVX2 absmax reductions (f32 and f64)
+    let xs32: [f32; 19] = [
+        -1.0, 2.5, -7.25, 3.0, 0.0, -0.0, 4.5, -2.0,
+        1.0, -9.5, 8.0, 0.25, -3.5, 6.0, -1.25, 5.0,
+        -4.0, 9.5, -0.5,
+    ];
+    assert_eq!(absmax_f32_batch_base(&xs32), 9.5_f32);
+    assert_eq!(absmax_f32_batch_opt(&xs32), 9.5_f32);
+
+    let xs64: [f64; 18] = [
+        -1.0, 2.5, -12.75, 3.0, 0.0, -0.0, 4.5, -2.0,
+        1.0, -9.5, 8.0, 4.0, -3.0, 2.0, -1.0, 0.5,
+        -12.75, 11.0,
+    ];
+    assert_eq!(absmax_f64_batch_base(&xs64), 12.75_f64);
+    assert_eq!(absmax_f64_batch_opt(&xs64), 12.75_f64);
+
+    // 16-wide block-skipping iamax probe
+    assert!(!iamax_block16_any_hit_f64(f64x4::splat(12.75_f64), &xs64, 1));
+    assert!(iamax_block16_any_hit_f64(f64x4::splat(10.0_f64), &xs64, 1));
 }

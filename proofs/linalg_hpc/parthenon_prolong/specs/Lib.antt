@@ -1,0 +1,165 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+-- Specifications for `prolong_kernels`:
+--   1. `prolong_minmod_3d`: Parthenon default `ProlongateSharedMinMod` (`src/prolong_restrict/pr_ops.hpp`)
+--   2. `prolong_quad_3d`: Tomida & Stone (2022) 3D separable `ProlongateQuadratic` (`src/prolong_restrict/pr_ops.hpp`)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
+from Rattle.parthenon_kernels.specs use restrict_avg_3d_q
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use lt
+pub from RattleIeee.Float use Float, binary64, canonicalize, with_sign
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌//◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatLaws use ≤_dec
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr
+
+-- Exact dyadic binary64 constants (Parthenon prolongation-scoped, 0 dup_scan collisions).
+abbrev pub pro_qtr64 : Float
+pro_qtr64 = of_bits binary64 0x3fd0000000000000
+
+abbrev pub pro_neg_qtr64 : Float
+pro_neg_qtr64 = of_bits binary64 0xbfd0000000000000
+
+abbrev pub pro_wa64 : Float
+pro_wa64 = of_bits binary64 0x3fc4000000000000
+
+abbrev pub pro_wb64 : Float
+pro_wb64 = of_bits binary64 0x3fee000000000000
+
+abbrev pub pro_wc64 : Float
+pro_wc64 = of_bits binary64 0xbfb8000000000000
+
+-- ============================================================================
+-- 1. ProlongateSharedMinMod (UniformCartesian, Regime B 0-ULP scalar == f64x4)
+-- ============================================================================
+
+abbrev pub prolong_minmod_slope_spec : Float → Float → Float → Float
+prolong_minmod_slope_spec fc fm fp =
+    let dm = sub binary64 fc fm in
+    let dp = sub binary64 fp fc in
+    let am = with_sign false dm in
+    let ap = with_sign false dp in
+    let mag = cond (lt ap am) ap am in
+    let sc = cond (lt dm zero64)
+                  (cond (lt dp zero64) pro_neg_qtr64 zero64)
+                  (cond (lt dp zero64) zero64 pro_qtr64) in
+    mul binary64 sc mag
+
+abbrev pub prolong_minmod_c000_spec : Float → Float → Float → Float → Float
+prolong_minmod_c000_spec fc s1 s2 s3 = sub binary64 fc (add binary64 (add binary64 s1 s2) s3)
+
+abbrev pub prolong_minmod_c001_spec : Float → Float → Float → Float → Float
+prolong_minmod_c001_spec fc s1 s2 s3 = add binary64 fc (sub binary64 (sub binary64 s1 s2) s3)
+
+abbrev pub prolong_minmod_c010_spec : Float → Float → Float → Float → Float
+prolong_minmod_c010_spec fc s1 s2 s3 = sub binary64 fc (add binary64 (sub binary64 s1 s2) s3)
+
+abbrev pub prolong_minmod_c011_spec : Float → Float → Float → Float → Float
+prolong_minmod_c011_spec fc s1 s2 s3 = add binary64 fc (sub binary64 (add binary64 s1 s2) s3)
+
+abbrev pub prolong_minmod_c100_spec : Float → Float → Float → Float → Float
+prolong_minmod_c100_spec fc s1 s2 s3 = sub binary64 fc (sub binary64 (add binary64 s1 s2) s3)
+
+abbrev pub prolong_minmod_c101_spec : Float → Float → Float → Float → Float
+prolong_minmod_c101_spec fc s1 s2 s3 = add binary64 fc (add binary64 (sub binary64 s1 s2) s3)
+
+abbrev pub prolong_minmod_c110_spec : Float → Float → Float → Float → Float
+prolong_minmod_c110_spec fc s1 s2 s3 = sub binary64 fc (sub binary64 (sub binary64 s1 s2) s3)
+
+abbrev pub prolong_minmod_c111_spec : Float → Float → Float → Float → Float
+prolong_minmod_c111_spec fc s1 s2 s3 = add binary64 fc (add binary64 (add binary64 s1 s2) s3)
+
+-- ============================================================================
+-- 2. ProlongateQuadratic 3D Separable (Tomida & Stone 2022, Regime B 0-ULP)
+-- ============================================================================
+
+abbrev pub pro_grid3d_idx : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+pro_grid3d_idx nj ni k j i = (k * nj + j) * ni + i
+
+abbrev pub prolong_quad1d_lo_spec : Float → Float → Float → Float
+prolong_quad1d_lo_spec qm qc qp =
+    add binary64 (add binary64 (mul binary64 pro_wa64 qm) (mul binary64 pro_wb64 qc))
+                 (mul binary64 pro_wc64 qp)
+
+abbrev pub prolong_quad1d_hi_spec : Float → Float → Float → Float
+prolong_quad1d_hi_spec qm qc qp =
+    add binary64 (add binary64 (mul binary64 pro_wc64 qm) (mul binary64 pro_wb64 qc))
+                 (mul binary64 pro_wa64 qp)
+
+abbrev pub prolong_quad1d_child_spec : ℕ → Float → Float → Float → Float
+prolong_quad1d_child_spec zero qm qc qp = prolong_quad1d_lo_spec qm qc qp
+prolong_quad1d_child_spec (suc _) qm qc qp = prolong_quad1d_hi_spec qm qc qp
+
+abbrev pub prolong_quad_i_spec : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+prolong_quad_i_spec c nj ni k j i oi =
+    prolong_quad1d_child_spec oi
+        (lane_f64 c (pro_grid3d_idx nj ni k j (i - 1)))
+        (lane_f64 c (pro_grid3d_idx nj ni k j i))
+        (lane_f64 c (pro_grid3d_idx nj ni k j (i + 1)))
+
+abbrev pub prolong_quad_ij_spec : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+prolong_quad_ij_spec c nj ni k j i oj oi =
+    prolong_quad1d_child_spec oj
+        (prolong_quad_i_spec c nj ni k (j - 1) i oi)
+        (prolong_quad_i_spec c nj ni k j i oi)
+        (prolong_quad_i_spec c nj ni k (j + 1) i oi)
+
+abbrev pub prolong_quad_3d_child_spec : List Float → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float
+prolong_quad_3d_child_spec c nj ni k j i ok oj oi =
+    prolong_quad1d_child_spec ok
+        (prolong_quad_ij_spec c nj ni (k - 1) j i oj oi)
+        (prolong_quad_ij_spec c nj ni k j i oj oi)
+        (prolong_quad_ij_spec c nj ni (k + 1) j i oj oi)
+
+-- ============================================================================
+-- 3. Exact Rational (ℚ) Mathematical Models for Prolongation Theorems
+-- ============================================================================
+
+abbrev pub pro_qtr_q : ℚ
+pro_qtr_q = 1 // 4
+
+abbrev pub pro_wa_q : ℚ
+pro_wa_q = 5 // 32
+
+abbrev pub pro_wb_q : ℚ
+pro_wb_q = 30 // 32
+
+abbrev pub pro_wc_q : ℚ
+pro_wc_q = 𝟘 -ℚ (3 // 32)
+
+abbrev pub prolong_minmod_pos_q : ℚ → ℚ → ℚ
+prolong_minmod_pos_q dm dp =
+    elim (≤_dec dm dp) [
+      | inl _ ↦ pro_qtr_q *ℚ dm
+      | inr _ ↦ pro_qtr_q *ℚ dp
+    ]
+
+abbrev pub prolong_quad1d_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+prolong_quad1d_q w0 w1 w2 qm qc qp = (w0 *ℚ qm +ℚ w1 *ℚ qc) +ℚ w2 *ℚ qp
+
+abbrev pub prolong_quad1d_lo_q : ℚ → ℚ → ℚ → ℚ
+prolong_quad1d_lo_q = prolong_quad1d_q pro_wa_q pro_wb_q pro_wc_q
+
+abbrev pub prolong_quad1d_hi_q : ℚ → ℚ → ℚ → ℚ
+prolong_quad1d_hi_q = prolong_quad1d_q pro_wc_q pro_wb_q pro_wa_q
+
+-- 3D separable tensor contraction vs naive 27-point tensor sum over ℚ
+abbrev pub prolong_quad_3d_sep_q :
+    (ℕ → ℕ → ℕ → ℚ) → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+prolong_quad_3d_sep_q c wk0 wk1 wk2 wj0 wj1 wj2 wi0 wi1 wi2 =
+    let fi : ℕ → ℕ → ℚ = λ k j. (wi0 *ℚ c k j 0 +ℚ wi1 *ℚ c k j 1) +ℚ wi2 *ℚ c k j 2 in
+    let fj : ℕ → ℚ = λ k. (wj0 *ℚ fi k 0 +ℚ wj1 *ℚ fi k 1) +ℚ wj2 *ℚ fi k 2 in
+    (wk0 *ℚ fj 0 +ℚ wk1 *ℚ fj 1) +ℚ wk2 *ℚ fj 2
+
+abbrev pub prolong_quad_3d_naive_q :
+    (ℕ → ℕ → ℕ → ℚ) → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+prolong_quad_3d_naive_q c wk0 wk1 wk2 wj0 wj1 wj2 wi0 wi1 wi2 =
+    let term : ℕ → ℚ → ℕ → ℚ → ℚ = λ k wk j wj.
+        ((wk *ℚ wj *ℚ wi0) *ℚ c k j 0
+         +ℚ (wk *ℚ wj *ℚ wi1) *ℚ c k j 1)
+        +ℚ (wk *ℚ wj *ℚ wi2) *ℚ c k j 2 in
+    let plane : ℕ → ℚ → ℚ = λ k wk. (term k wk 0 wj0 +ℚ term k wk 1 wj1) +ℚ term k wk 2 wj2 in
+    (plane 0 wk0 +ℚ plane 1 wk1) +ℚ plane 2 wk2

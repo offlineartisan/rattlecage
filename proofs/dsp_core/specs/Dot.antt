@@ -119,3 +119,44 @@ abbrev pub dot8_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
 dot8_q x y n =
     let b = n / 8 in
     dot_tail_q x y (dot8_hsum_q x y b) (b * 8) (n % 8)
+
+-- Eight independent 4-lane vectors per block (32-wide), then whole 4-lane vectors and a scalar tail.
+-- Promoted from MFEM (`BSD-3-Clause`).
+abbrev pub dot32_lane_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℕ → ℕ → ℚ
+dot32_lane_q _ _ _ _ zero = 𝟘
+dot32_lane_q x y g l (suc b) =
+    dot32_lane_q x y g l b +ℚ x (b * 32 + g * 4 + l) *ℚ y (b * 32 + g * 4 + l)
+
+abbrev pub dot32_merged_lane_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℕ → ℚ
+dot32_merged_lane_q x y b l =
+    ((dot32_lane_q x y 0 l b +ℚ dot32_lane_q x y 1 l b)
+     +ℚ (dot32_lane_q x y 2 l b +ℚ dot32_lane_q x y 3 l b))
+    +ℚ ((dot32_lane_q x y 4 l b +ℚ dot32_lane_q x y 5 l b)
+        +ℚ (dot32_lane_q x y 6 l b +ℚ dot32_lane_q x y 7 l b))
+
+abbrev pub dot4_rem32_lane_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℕ → ℕ → ℚ
+dot4_rem32_lane_q x y b l zero = dot32_merged_lane_q x y b l
+dot4_rem32_lane_q x y b l (suc r) =
+    dot4_rem32_lane_q x y b l r +ℚ x (b * 32 + r * 4 + l) *ℚ y (b * 32 + r * 4 + l)
+
+abbrev pub dot32_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+dot32_q x y n =
+    let b = n / 32 in
+    let r = (n % 32) / 4 in
+    let lane = dot4_rem32_lane_q x y b in
+    let hsum = (lane 0 r +ℚ lane 1 r) +ℚ (lane 2 r +ℚ lane 3 r) in
+    dot_tail_q x y hsum (b * 32 + r * 4) ((n % 32) % 4)
+
+-- Fused scaled-add elementwise specification over ℚ (`deal.II`, `Apache-2.0 WITH LLVM-exception`).
+abbrev pub sadd_elem_q : (ℕ → ℚ) → ℚ → ℚ → (ℕ → ℚ) → ℕ → ℚ
+sadd_elem_q dst a b src k = a *ℚ dst k +ℚ b *ℚ src k
+
+-- Weighted sum-of-squares specifications over ℚ (`SUNDIALS`, `BSD-3-Clause`).
+abbrev pub wrms_sq_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+wrms_sq_q x w n = dot_seq_q (λ k. x k *ℚ w k) (λ k. x k *ℚ w k) n
+
+abbrev pub wrms_sq_lane4_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℕ → ℚ
+wrms_sq_lane4_q x w lane b = dot_lane4_q (λ k. x k *ℚ w k) (λ k. x k *ℚ w k) lane b
+
+abbrev pub wrms_sq_opt_q : (ℕ → ℚ) → (ℕ → ℚ) → ℕ → ℚ
+wrms_sq_opt_q x w n = dot16_q (λ k. x k *ℚ w k) (λ k. x k *ℚ w k) n
