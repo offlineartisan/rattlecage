@@ -1,0 +1,309 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom proofs for textbook 3D Ray-AABB slab exit geometry over ℚ and
+-- Regime C ℝ forward-error bound for the binary64 slab displacement denominator.
+-- Cleanroom derivation from Kay & Kajiya (1986), Williams et al. (2005), and
+-- Higham's IEEE-754 standard rounding model.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.dsp_core.specs.Lanes use one64
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
+    atom as ratom, follows as rfollows, linear, ◌&◌ as ◌&r◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use check, given, sub as esub
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-of-canon, Near-self, ulp
+from Rattle.dsp_core.specs.RaySlab use
+    FACE_INTERIOR, FACE_XHI, FACE_XLO, FACE_YHI, FACE_YLO, FACE_ZHI, FACE_ZLO,
+    ray_slab_denom_f64, ray_slab_exit_f64, ray_slab_exit_q, slab_axis_face_f64, slab_axis_face_q,
+    slab_axis_t_f64, slab_axis_t_q, slab_step_f64, slab_step_q
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Compare use lt as flt
+from RattleIeee.Float use Float, binary64, canonicalize
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use In, whole, ◌*◌ as ◌*r◌, ◌-◌ as ◌-r◌
+from reals.Rational.Dec use T
+from reals.Rational.Rat use
+    inv, leb as lebQ, ltb as ltbQ, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌/◌ as ◌/ℚ◌,
+    ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatLaws use leb→≤, mul-inv, ℚ_algebra, ≤→leb
+from reals.Solver.Order use mul_cancel
+from std.Bool use Bool, cond, false, not, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Helper lemmas for rational order / boolean comparisons & division bounds
+-- ============================================================================
+
+lebQ_true_of_le : (a b : ℚ) → a ≤ℚ b → lebQ a b ≡ true
+lebQ_true_of_le a b h = go (lebQ a b) (≤→leb a b h)
+  where
+    go : (c : Bool) → T c → c ≡ true
+    go true _ = refl
+    go false f = absurd f
+
+ltbQ_false_of_le : (a b : ℚ) → b ≤ℚ a → ltbQ a b ≡ false
+ltbQ_false_of_le a b h = ap not (lebQ_true_of_le b a h)
+
+le_refl_q : (a : ℚ) → a ≤ℚ a
+le_refl_q a = lin tt (reify atom) unfold follows in tt
+
+lt_of_lebQ_false : (a b : ℚ) → lebQ b a ≡ false → a <ℚ b
+lt_of_lebQ_false a b hf hle = absurd (cc only (sym hf ∙ lebQ_true_of_le b a hle))
+
+div_mul_cancel_q : (num den : ℚ) → ¬ (den ≡ 𝟘) → (num /ℚ den) *ℚ den ≡ num
+div_mul_cancel_q num den nz =
+    let h1 : (num *ℚ inv den) *ℚ den ≡ num *ℚ (den *ℚ inv den) =
+        ring (reify atom) unfold alike in tt in
+    let h2 : num *ℚ (den *ℚ inv den) ≡ num *ℚ 𝟙 = ap (num *ℚ◌) (mul-inv den nz) in
+    let h3 : num *ℚ 𝟙 ≡ num = ring (reify atom) unfold alike in tt in
+    h1 ∙ h2 ∙ h3
+
+div_mul_neg_cancel_q : (num den : ℚ) → ¬ (den ≡ 𝟘) → (num /ℚ den) *ℚ (𝟘 -ℚ den) ≡ 𝟘 -ℚ num
+div_mul_neg_cancel_q num den nz =
+    let hc = div_mul_cancel_q num den nz in
+    lin hc (reify atom) unfold follows in tt
+
+div_unit_bounds_pos_q :
+    (num den : ℚ) → 𝟘 <ℚ den → 𝟘 ≤ℚ num → num ≤ℚ den
+    → (𝟘 ≤ℚ num /ℚ den) × (num /ℚ den ≤ℚ 𝟙)
+div_unit_bounds_pos_q num den dpos h0 hle =
+    let nz : ¬ (den ≡ 𝟘) = λ ez. dpos (lin ez (reify atom) unfold follows in tt) in
+    let hc : (num /ℚ den) *ℚ den ≡ num = div_mul_cancel_q num den nz in
+    let low_mul : 𝟘 *ℚ den ≤ℚ (num /ℚ den) *ℚ den =
+        lin (hc & h0) (reify atom) unfold follows in tt in
+    let hi_mul : (num /ℚ den) *ℚ den ≤ℚ 𝟙 *ℚ den =
+        lin (hc & hle) (reify atom) unfold follows in tt in
+    ( mul_cancel ℚ_algebra 𝟘 (num /ℚ den) den dpos low_mul
+    , mul_cancel ℚ_algebra (num /ℚ den) 𝟙 den dpos hi_mul
+    )
+
+div_unit_bounds_neg_q :
+    (num den : ℚ) → den <ℚ 𝟘 → num ≤ℚ 𝟘 → den ≤ℚ num
+    → (𝟘 ≤ℚ num /ℚ den) × (num /ℚ den ≤ℚ 𝟙)
+div_unit_bounds_neg_q num den dneg h0 hle =
+    let nz : ¬ (den ≡ 𝟘) = λ ez. dneg (lin ez (reify atom) unfold follows in tt) in
+    let pden_pos : 𝟘 <ℚ (𝟘 -ℚ den) = lin dneg (reify atom) unfold follows in tt in
+    let hc : (num /ℚ den) *ℚ (𝟘 -ℚ den) ≡ 𝟘 -ℚ num = div_mul_neg_cancel_q num den nz in
+    let low_mul : 𝟘 *ℚ (𝟘 -ℚ den) ≤ℚ (num /ℚ den) *ℚ (𝟘 -ℚ den) =
+        lin (hc & h0) (reify atom) unfold follows in tt in
+    let hi_mul : (num /ℚ den) *ℚ (𝟘 -ℚ den) ≤ℚ 𝟙 *ℚ (𝟘 -ℚ den) =
+        lin (hc & hle) (reify atom) unfold follows in tt in
+    ( mul_cancel ℚ_algebra 𝟘 (num /ℚ den) (𝟘 -ℚ den) pden_pos low_mul
+    , mul_cancel ℚ_algebra (num /ℚ den) 𝟙 (𝟘 -ℚ den) pden_pos hi_mul
+    )
+
+-- ============================================================================
+-- 2. 1D slab properties: interior, parametric hit, face bound, fraction in [0, 1]
+-- ============================================================================
+
+pub slab_axis_interior_q :
+    (p0 p1 lo hi : ℚ) (f_lo f_hi : ℕ) → lo ≤ℚ p1 → p1 ≤ℚ hi
+    → (slab_axis_t_q p0 p1 lo hi ≡ 𝟙) × (slab_axis_face_q p1 lo hi f_lo f_hi ≡ FACE_INTERIOR)
+slab_axis_interior_q p0 p1 lo hi f_lo f_hi hlo hhi =
+    let h1 : ltbQ p1 lo ≡ false = ltbQ_false_of_le p1 lo hlo in
+    let h2 : ltbQ hi p1 ≡ false = ltbQ_false_of_le hi p1 hhi in
+    ( rw (h1, h2) refl
+    , rw (h1, h2) refl
+    )
+
+pub slab_axis_hit_lo_q :
+    (p0 p1 lo hi : ℚ) → p1 <ℚ lo → lo ≤ℚ p0
+    → p0 +ℚ slab_axis_t_q p0 p1 lo hi *ℚ (p1 -ℚ p0) ≡ lo
+slab_axis_hit_lo_q p0 p1 lo hi hlt hlo =
+    let hltb : ltbQ p1 lo ≡ true = go (lebQ lo p1) refl in
+    let nz : ¬ (p1 -ℚ p0 ≡ 𝟘) = λ ez. hlt (lin (ez & hlo) (reify atom) unfold follows in tt) in
+    let hc : ((lo -ℚ p0) /ℚ (p1 -ℚ p0)) *ℚ (p1 -ℚ p0) ≡ lo -ℚ p0 =
+        div_mul_cancel_q (lo -ℚ p0) (p1 -ℚ p0) nz in
+    rw hltb (lin hc (reify atom) unfold follows in tt)
+  where
+    go : (c : Bool) → lebQ lo p1 ≡ c → not c ≡ true
+    go true ht = absurd (hlt (leb→≤ lo p1 (subst T (sym ht) tt)))
+    go false _ = refl
+
+pub slab_axis_hit_hi_q :
+    (p0 p1 lo hi : ℚ) → lo ≤ℚ p0 → p0 ≤ℚ hi → hi <ℚ p1
+    → p0 +ℚ slab_axis_t_q p0 p1 lo hi *ℚ (p1 -ℚ p0) ≡ hi
+slab_axis_hit_hi_q p0 p1 lo hi hlo hhi hgt =
+    let h1 : ltbQ p1 lo ≡ false = ltbQ_false_of_le p1 lo (lin (hlo & hhi & hgt) (reify atom) unfold follows in tt) in
+    let h2 : ltbQ hi p1 ≡ true = go (lebQ p1 hi) refl in
+    let nz : ¬ (p1 -ℚ p0 ≡ 𝟘) = λ ez. hgt (lin (ez & hhi) (reify atom) unfold follows in tt) in
+    let hc : ((hi -ℚ p0) /ℚ (p1 -ℚ p0)) *ℚ (p1 -ℚ p0) ≡ hi -ℚ p0 =
+        div_mul_cancel_q (hi -ℚ p0) (p1 -ℚ p0) nz in
+    rw (h1, h2) (lin hc (reify atom) unfold follows in tt)
+  where
+    go : (c : Bool) → lebQ p1 hi ≡ c → not c ≡ true
+    go true ht = absurd (hgt (leb→≤ p1 hi (subst T (sym ht) tt)))
+    go false _ = refl
+
+pub slab_axis_face_le6_q :
+    (p1 lo hi : ℚ) (f_lo f_hi : ℕ) → f_lo ≤ 6 → f_hi ≤ 6
+    → slab_axis_face_q p1 lo hi f_lo f_hi ≤ 6
+slab_axis_face_le6_q p1 lo hi f_lo f_hi hlo hhi =
+    go (ltbQ p1 lo) (ltbQ hi p1)
+  where
+    go : (b1 b2 : Bool) → cond b1 f_lo (cond b2 f_hi FACE_INTERIOR) ≤ 6
+    go true _ = hlo
+    go false true = hhi
+    go false false = omega
+
+pub slab_step_face_le6_q :
+    (best : ℚ × ℕ) (t_cand : ℚ) (f_cand : ℕ) → best.1 ≤ 6 → f_cand ≤ 6
+    → (slab_step_q best t_cand f_cand).1 ≤ 6
+slab_step_face_le6_q best t_cand f_cand hb hf = go (ltbQ t_cand best.0)
+  where
+    go : (b : Bool) → (cond b (t_cand, f_cand) best).1 ≤ 6
+    go true = hf
+    go false = hb
+
+pub slab_axis_t_bounds_q :
+    (p0 p1 lo hi : ℚ) → lo ≤ℚ p0 → p0 ≤ℚ hi
+    → (𝟘 ≤ℚ slab_axis_t_q p0 p1 lo hi) × (slab_axis_t_q p0 p1 lo hi ≤ℚ 𝟙)
+slab_axis_t_bounds_q p0 p1 lo hi hlo hhi = go_lo (lebQ lo p1) refl
+  where
+    go_hi : (c2 : Bool) → lebQ p1 hi ≡ c2
+        → (𝟘 ≤ℚ cond (not c2) ((hi -ℚ p0) /ℚ (p1 -ℚ p0)) 𝟙)
+          × (cond (not c2) ((hi -ℚ p0) /ℚ (p1 -ℚ p0)) 𝟙 ≤ℚ 𝟙)
+    go_hi true _ = (lin tt (reify atom) unfold follows in tt, le_refl_q 𝟙)
+    go_hi false hf2 =
+        let hgt : hi <ℚ p1 = lt_of_lebQ_false hi p1 hf2 in
+        let dpos : 𝟘 <ℚ (p1 -ℚ p0) = lin (hhi & hgt) (reify atom) unfold follows in tt in
+        let n0 : 𝟘 ≤ℚ (hi -ℚ p0) = lin hhi (reify atom) unfold follows in tt in
+        let nle : (hi -ℚ p0) ≤ℚ (p1 -ℚ p0) = lin hgt (reify atom) unfold follows in tt in
+        div_unit_bounds_pos_q (hi -ℚ p0) (p1 -ℚ p0) dpos n0 nle
+
+    go_lo : (c1 : Bool) → lebQ lo p1 ≡ c1
+        → (𝟘 ≤ℚ cond (not c1) ((lo -ℚ p0) /ℚ (p1 -ℚ p0)) (cond (ltbQ hi p1) ((hi -ℚ p0) /ℚ (p1 -ℚ p0)) 𝟙))
+          × (cond (not c1) ((lo -ℚ p0) /ℚ (p1 -ℚ p0)) (cond (ltbQ hi p1) ((hi -ℚ p0) /ℚ (p1 -ℚ p0)) 𝟙) ≤ℚ 𝟙)
+    go_lo true _ = go_hi (lebQ p1 hi) refl
+    go_lo false hf1 =
+        let hlt : p1 <ℚ lo = lt_of_lebQ_false p1 lo hf1 in
+        let dneg : (p1 -ℚ p0) <ℚ 𝟘 = lin (hlo & hlt) (reify atom) unfold follows in tt in
+        let n0 : (lo -ℚ p0) ≤ℚ 𝟘 = lin hlo (reify atom) unfold follows in tt in
+        let nle : (p1 -ℚ p0) ≤ℚ (lo -ℚ p0) = lin hlt (reify atom) unfold follows in tt in
+        div_unit_bounds_neg_q (lo -ℚ p0) (p1 -ℚ p0) dneg n0 nle
+
+pub slab_step_t_bounds_q :
+    (best : ℚ × ℕ) (t_cand : ℚ) (f_cand : ℕ)
+    → (𝟘 ≤ℚ best.0) × (best.0 ≤ℚ 𝟙)
+    → (𝟘 ≤ℚ t_cand) × (t_cand ≤ℚ 𝟙)
+    → (𝟘 ≤ℚ (slab_step_q best t_cand f_cand).0) × ((slab_step_q best t_cand f_cand).0 ≤ℚ 𝟙)
+slab_step_t_bounds_q best t_cand f_cand hb hc = go (ltbQ t_cand best.0)
+  where
+    go : (b : Bool)
+        → (𝟘 ≤ℚ (cond b (t_cand, f_cand) best).0) × ((cond b (t_cand, f_cand) best).0 ≤ℚ 𝟙)
+    go true = hc
+    go false = hb
+
+-- ============================================================================
+-- 3. Full 3D Ray-AABB slab exit theorems over ℚ
+-- ============================================================================
+
+-- When p1 lies inside [lx, hx] × [ly, hy] × [lz, hz], exit fraction is 1 and face is 6 (interior).
+pub ray_slab_interior_q :
+    (x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz : ℚ)
+    → lx ≤ℚ x1 → x1 ≤ℚ hx
+    → ly ≤ℚ y1 → y1 ≤ℚ hy
+    → lz ≤ℚ z1 → z1 ≤ℚ hz
+    → ray_slab_exit_q x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz ≡ (𝟙, FACE_INTERIOR)
+ray_slab_interior_q x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz hlx hhx hly hhy hlz hhz =
+    let hx = slab_axis_interior_q x0 x1 lx hx FACE_XLO FACE_XHI hlx hhx in
+    let hy = slab_axis_interior_q y0 y1 ly hy FACE_YLO FACE_YHI hly hhy in
+    let hz = slab_axis_interior_q z0 z1 lz hz FACE_ZLO FACE_ZHI hlz hhz in
+    let h11 : ltbQ 𝟙 𝟙 ≡ false = ltbQ_false_of_le 𝟙 𝟙 (le_refl_q 𝟙) in
+    simp (hx.0, hx.1, hy.0, hy.1, hz.0, hz.1, h11)
+
+-- Selected exit face index is always in 0..6 (unconditionally for all rational inputs).
+pub ray_slab_face_le6_q :
+    (x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz : ℚ)
+    → (ray_slab_exit_q x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz).1 ≤ 6
+ray_slab_face_le6_q x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz =
+    let s0 : ℚ × ℕ = (𝟙, FACE_INTERIOR) in
+    let s1 = slab_step_q s0 (slab_axis_t_q x0 x1 lx hx) (slab_axis_face_q x1 lx hx FACE_XLO FACE_XHI) in
+    let s2 = slab_step_q s1 (slab_axis_t_q y0 y1 ly hy) (slab_axis_face_q y1 ly hy FACE_YLO FACE_YHI) in
+    let h1 = slab_step_face_le6_q s0 _ _ omega (slab_axis_face_le6_q x1 lx hx FACE_XLO FACE_XHI omega omega) in
+    let h2 = slab_step_face_le6_q s1 _ _ h1 (slab_axis_face_le6_q y1 ly hy FACE_YLO FACE_YHI omega omega) in
+    slab_step_face_le6_q s2 _ _ h2 (slab_axis_face_le6_q z1 lz hz FACE_ZLO FACE_ZHI omega omega)
+
+-- When p0 is inside [lx, hx] × [ly, hy] × [lz, hz], the exit fraction lies in [0, 1].
+pub ray_slab_frac_bounds_q :
+    (x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz : ℚ)
+    → lx ≤ℚ x0 → x0 ≤ℚ hx
+    → ly ≤ℚ y0 → y0 ≤ℚ hy
+    → lz ≤ℚ z0 → z0 ≤ℚ hz
+    → (𝟘 ≤ℚ (ray_slab_exit_q x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz).0)
+      × ((ray_slab_exit_q x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz).0 ≤ℚ 𝟙)
+ray_slab_frac_bounds_q x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz hlx hhx hly hhy hlz hhz =
+    let s0 : ℚ × ℕ = (𝟙, FACE_INTERIOR) in
+    let h0 : (𝟘 ≤ℚ s0.0) × (s0.0 ≤ℚ 𝟙) = (lin tt (reify atom) unfold follows in tt, le_refl_q 𝟙) in
+    let s1 = slab_step_q s0 (slab_axis_t_q x0 x1 lx hx) (slab_axis_face_q x1 lx hx FACE_XLO FACE_XHI) in
+    let h1 = slab_step_t_bounds_q s0 _ _ h0 (slab_axis_t_bounds_q x0 x1 lx hx hlx hhx) in
+    let s2 = slab_step_q s1 (slab_axis_t_q y0 y1 ly hy) (slab_axis_face_q y1 ly hy FACE_YLO FACE_YHI) in
+    let h2 = slab_step_t_bounds_q s1 _ _ h1 (slab_axis_t_bounds_q y0 y1 ly hy hly hhy) in
+    slab_step_t_bounds_q s2 _ _ h2 (slab_axis_t_bounds_q z0 z1 lz hz hlz hhz)
+
+-- ============================================================================
+-- 4. Binary64 face bound & Regime C ℝ forward-error bound for slab displacement
+-- ============================================================================
+
+slab_axis_face_le6_f64 :
+    (p1 lo hi : Float) (f_lo f_hi : ℕ) → f_lo ≤ 6 → f_hi ≤ 6
+    → slab_axis_face_f64 p1 lo hi f_lo f_hi ≤ 6
+slab_axis_face_le6_f64 p1 lo hi f_lo f_hi hlo hhi =
+    go (flt p1 lo) (flt hi p1)
+  where
+    go : (b1 b2 : Bool) → cond b1 f_lo (cond b2 f_hi FACE_INTERIOR) ≤ 6
+    go true _ = hlo
+    go false true = hhi
+    go false false = omega
+
+slab_step_face_le6_f64 :
+    (best : Float × ℕ) (t_cand : Float) (f_cand : ℕ) → best.1 ≤ 6 → f_cand ≤ 6
+    → (slab_step_f64 best t_cand f_cand).1 ≤ 6
+slab_step_face_le6_f64 best t_cand f_cand hb hf = go (flt t_cand best.0)
+  where
+    go : (b : Bool) → (cond b (t_cand, f_cand) best).1 ≤ 6
+    go true = hf
+    go false = hb
+
+pub ray_slab_face_le6_f64 :
+    (x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz : Float)
+    → (ray_slab_exit_f64 x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz).1 ≤ 6
+ray_slab_face_le6_f64 x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz =
+    let s0 : Float × ℕ = (one64, FACE_INTERIOR) in
+    let tx = slab_axis_t_f64 x0 x1 lx hx in
+    let fx = slab_axis_face_f64 x1 lx hx FACE_XLO FACE_XHI in
+    let ty = slab_axis_t_f64 y0 y1 ly hy in
+    let fy = slab_axis_face_f64 y1 ly hy FACE_YLO FACE_YHI in
+    let tz = slab_axis_t_f64 z0 z1 lz hz in
+    let fz = slab_axis_face_f64 z1 lz hz FACE_ZLO FACE_ZHI in
+    let s1 = slab_step_f64 s0 tx fx in
+    let s2 = slab_step_f64 s1 ty fy in
+    let h1 = slab_step_face_le6_f64 s0 tx fx omega (slab_axis_face_le6_f64 x1 lx hx FACE_XLO FACE_XHI omega omega) in
+    let h2 = slab_step_face_le6_f64 s1 ty fy h1 (slab_axis_face_le6_f64 y1 ly hy FACE_YLO FACE_YHI omega omega) in
+    slab_step_face_le6_f64 s2 tz fz h2 (slab_axis_face_le6_f64 z1 lz hz FACE_ZLO FACE_ZHI omega omega)
+
+-- Regime C ℝ forward-error bound for the binary64 slab axis displacement `sub binary64 p1 p0`:
+-- given finite `|p0|, |p1| ≤ s` with `tiny ≤ 2*s ≤ huge`, `sub binary64 p1 p0` is finite
+-- and within `2 * ulp binary64 * s` of `real p1 - real p0`.
+pub ray_slab_denom_near :
+    (p0 p1 : Float) (s : ℝ)
+    → IsFinite p0 → IsFinite p1
+    → (real p0 ≤± s) × (real p1 ≤± s)
+    → In tiny huge (whole 2 *r s)
+    → Near (whole 2 *r s) (whole 2 *r ulp binary64 *r s)
+        (sub binary64 p1 p0) (real p1 -r real p0)
+ray_slab_denom_near p0 p1 s fp0 fp1 bounds range =
+    let est = esub binary64 (given (Near-self s p1 fp1 bounds.1)) (given (Near-self s p0 fp0 bounds.0)) in
+    unfold rfollows in check est (linear (bounds.0 &r bounds.1 &r range) (reify ratom))
+
+pub ray_slab_denom_canon_near :
+    (res p0 p1 : Float) (s : ℝ)
+    → canonicalize res ≡ ray_slab_denom_f64 p0 p1
+    → IsFinite p0 → IsFinite p1
+    → (real p0 ≤± s) × (real p1 ≤± s)
+    → In tiny huge (whole 2 *r s)
+    → Near (whole 2 *r s) (whole 2 *r ulp binary64 *r s)
+        res (real p1 -r real p0)
+ray_slab_denom_canon_near res p0 p1 s eq fp0 fp1 bounds range =
+    Near-of-canon eq (ray_slab_denom_near p0 p1 s fp0 fp1 bounds range)

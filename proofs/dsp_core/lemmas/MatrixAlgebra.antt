@@ -4,7 +4,15 @@
 -- Promoted from permissive GPU-stream proofs (`ultraviolet` MIT/Apache-2.0/Zlib,
 -- `geometry-central` MIT).
 
+from Prim.Native.Nat use suc, zero, ◌*◌
 from Rattle.dsp_core.specs.Dot use dot3_q
+from Rattle.dsp_core.specs.Lanes use one64
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, rat-neg, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
+    atom as ratom, follows as rfollows, linear, neg as rneg, of_≡, ℝ_algebra, ◌&◌ as ◌&r◌, ◌≤±◌,
+    ◌≺◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use check, div as ediv, given, mul as emul
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-neg, Near-of-canon, Near-self, ulp
 from Rattle.dsp_core.specs.MatrixAlgebra use
     adj_cof00_q, adj_cof01_q, adj_cof02_q, adj_cof03_q,
     adj_cof10_q, adj_cof11_q, adj_cof12_q, adj_cof13_q,
@@ -18,9 +26,27 @@ from Rattle.dsp_core.specs.MatrixAlgebra use
     det3_sym_q, det_laplace_2x2_q, det_mat4_q, det_split_q,
     quadric_cost_full_q, quadric_cost_sym_q,
     sym3_cof00_q, sym3_cof01_q, sym3_cof02_q, sym3_cof11_q, sym3_cof12_q, sym3_cof22_q
+from RattleFloats.Proofs.FloatOps use neg_val
+from RattleFloats.Proofs.Fractions use zero-//
+from RattleFloats.Proofs.Real use rat_mono
+from RattleFloats.Proofs.Shapes use neg-round
 from RattleFloats.Solve.Rat use alike, atom, ring
-from reals.Rational.Rat use neg as negℚ, ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
-from std.Path use ◌≡◌
+from RattleFloats.Value use val
+from RattleIeee.Arithmetic use div, mul
+from RattleIeee.Float use Float, binary64, canonicalize, down, fin, inf, nan, neg as fneg, up
+from native.Bool use eqb
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use
+    In, rat, whole, 𝟘 as 𝟘ℝ, 𝟙 as 𝟙ℝ, ◌*◌ as ◌*r◌, ◌+◌ as ◌+r◌, ◌≤◌ as ◌≤r◌
+from reals.Field.Size use mul-neg as rmul-neg, neg-mul as rneg-mul, ≤_of_≡
+from reals.Rational.Rat use
+    inv, neg as negℚ, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌//◌, ◌/◌ as ◌/ℚ◌
+from reals.Rational.RatLaws use //_nonneg, mul-inv
+from reals.Solver.Order use neg-neg as rneg-neg
+from std.Bool use false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ============================================================================
 -- 1. 4x4 split-half 2x2 block Laplace adjugate ≡ 18-cofactor adjugate over ℚ
@@ -231,3 +257,216 @@ pub sym_quad_stationary_q :
         +ℚ quadric_cost_sym_q a00 a01 a02 a11 a12 a22 𝟘 𝟘 𝟘 𝟘 (vx -ℚ xx) (vy -ℚ xy) (vz -ℚ xz)
 sym_quad_stationary_q a00 a01 a02 a11 a12 a22 c xx xy xz vx vy vz =
     ring (reify atom) unfold alike in tt
+
+-- ============================================================================
+-- 3. General 3x3 reciprocal-determinant inverse identities over ℚ and
+--    Regime C ℝ forward-error bound for reciprocal multiplication
+--    Cleanroom textbook derivation (Laplace / Sarrus 3x3 determinant & adjugate;
+--    Higham, "Accuracy and Stability of Numerical Algorithms", Ch. 2–3).
+-- ============================================================================
+
+-- Exact rational identity: multiplying by the reciprocal 1/d equals dividing by d.
+pub recip_mul_eq_div_q : (c d : ℚ) → ¬ (d ≡ 𝟘) → c *ℚ (𝟙 /ℚ d) ≡ c /ℚ d
+recip_mul_eq_div_q c d _ = ring (reify atom) unfold alike in tt
+
+-- General 3x3 matrix cofactors C_{r}{c} for row-major matrix (a00..a22),
+-- where adj(M)_{i,j} = C_{j,i}.
+abbrev pub mat3_cof00_q : ℚ → ℚ → ℚ → ℚ → ℚ
+mat3_cof00_q a11 a12 a21 a22 = a11 *ℚ a22 -ℚ a12 *ℚ a21
+
+abbrev pub mat3_cof01_q : ℚ → ℚ → ℚ → ℚ → ℚ
+mat3_cof01_q a10 a12 a20 a22 = a12 *ℚ a20 -ℚ a10 *ℚ a22
+
+abbrev pub mat3_cof02_q : ℚ → ℚ → ℚ → ℚ → ℚ
+mat3_cof02_q a10 a11 a20 a21 = a10 *ℚ a21 -ℚ a11 *ℚ a20
+
+abbrev pub mat3_cof10_q : ℚ → ℚ → ℚ → ℚ → ℚ
+mat3_cof10_q a01 a02 a21 a22 = a02 *ℚ a21 -ℚ a01 *ℚ a22
+
+abbrev pub mat3_cof11_q : ℚ → ℚ → ℚ → ℚ → ℚ
+mat3_cof11_q a00 a02 a20 a22 = a00 *ℚ a22 -ℚ a02 *ℚ a20
+
+abbrev pub mat3_cof12_q : ℚ → ℚ → ℚ → ℚ → ℚ
+mat3_cof12_q a00 a01 a20 a21 = a01 *ℚ a20 -ℚ a00 *ℚ a21
+
+abbrev pub mat3_cof20_q : ℚ → ℚ → ℚ → ℚ → ℚ
+mat3_cof20_q a01 a02 a11 a12 = a01 *ℚ a12 -ℚ a02 *ℚ a11
+
+abbrev pub mat3_cof21_q : ℚ → ℚ → ℚ → ℚ → ℚ
+mat3_cof21_q a00 a02 a10 a12 = a02 *ℚ a10 -ℚ a00 *ℚ a12
+
+abbrev pub mat3_cof22_q : ℚ → ℚ → ℚ → ℚ → ℚ
+mat3_cof22_q a00 a01 a10 a11 = a00 *ℚ a11 -ℚ a01 *ℚ a10
+
+-- Standard 12-multiply Rule of Sarrus 3x3 determinant.
+abbrev pub det3_sarrus_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+det3_sarrus_q a00 a01 a02 a10 a11 a12 a20 a21 a22 =
+    a00 *ℚ a11 *ℚ a22 +ℚ a01 *ℚ a12 *ℚ a20 +ℚ a02 *ℚ a10 *ℚ a21
+    -ℚ a02 *ℚ a11 *ℚ a20 -ℚ a01 *ℚ a10 *ℚ a22 -ℚ a00 *ℚ a12 *ℚ a21
+
+-- Factored 9-multiply Laplace row-0 3x3 determinant: a00*C00 + a01*C01 + a02*C02.
+abbrev pub det3_factored_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+det3_factored_q a00 a01 a02 a10 a11 a12 a20 a21 a22 =
+    dot3_q a00 a01 a02
+      (mat3_cof00_q a11 a12 a21 a22)
+      (mat3_cof01_q a10 a12 a20 a22)
+      (mat3_cof02_q a10 a11 a20 a21)
+
+-- Factored 9-multiply 3x3 determinant equals the 12-multiply Sarrus expansion over ℚ.
+pub det3_factored_eq_q :
+    (a00 a01 a02 a10 a11 a12 a20 a21 a22 : ℚ)
+    → det3_factored_q a00 a01 a02 a10 a11 a12 a20 a21 a22
+      ≡ det3_sarrus_q a00 a01 a02 a10 a11 a12 a20 a21 a22
+det3_factored_eq_q a00 a01 a02 a10 a11 a12 a20 a21 a22 =
+    ring (reify atom) unfold alike in tt
+
+-- General 3x3 reciprocal-determinant inverse identity:
+-- M * (adj(M) * (1 / det(M))) = I_3 for every invertible 3x3 matrix over ℚ.
+pub mat3_mul_recip_inv_eq_I_q :
+    (a00 a01 a02 a10 a11 a12 a20 a21 a22 : ℚ)
+    → ¬ (det3_factored_q a00 a01 a02 a10 a11 a12 a20 a21 a22 ≡ 𝟘)
+    → let d = det3_factored_q a00 a01 a02 a10 a11 a12 a20 a21 a22 in
+      let inv_d = 𝟙 /ℚ d in
+      let b00 = mat3_cof00_q a11 a12 a21 a22 *ℚ inv_d in
+      let b01 = mat3_cof10_q a01 a02 a21 a22 *ℚ inv_d in
+      let b02 = mat3_cof20_q a01 a02 a11 a12 *ℚ inv_d in
+      let b10 = mat3_cof01_q a10 a12 a20 a22 *ℚ inv_d in
+      let b11 = mat3_cof11_q a00 a02 a20 a22 *ℚ inv_d in
+      let b12 = mat3_cof21_q a00 a02 a10 a12 *ℚ inv_d in
+      let b20 = mat3_cof02_q a10 a11 a20 a21 *ℚ inv_d in
+      let b21 = mat3_cof12_q a00 a01 a20 a21 *ℚ inv_d in
+      let b22 = mat3_cof22_q a00 a01 a10 a11 *ℚ inv_d in
+      (dot3_q a00 a01 a02 b00 b10 b20 ≡ 𝟙)
+      × (dot3_q a00 a01 a02 b01 b11 b21 ≡ 𝟘)
+      × (dot3_q a00 a01 a02 b02 b12 b22 ≡ 𝟘)
+      × (dot3_q a10 a11 a12 b00 b10 b20 ≡ 𝟘)
+      × (dot3_q a10 a11 a12 b01 b11 b21 ≡ 𝟙)
+      × (dot3_q a10 a11 a12 b02 b12 b22 ≡ 𝟘)
+      × (dot3_q a20 a21 a22 b00 b10 b20 ≡ 𝟘)
+      × (dot3_q a20 a21 a22 b01 b11 b21 ≡ 𝟘)
+      × (dot3_q a20 a21 a22 b02 b12 b22 ≡ 𝟙)
+mat3_mul_recip_inv_eq_I_q a00 a01 a02 a10 a11 a12 a20 a21 a22 h_nz =
+    let d = det3_factored_q a00 a01 a02 a10 a11 a12 a20 a21 a22 in
+    let h_det : d *ℚ inv d ≡ 𝟙 = mul-inv d h_nz in
+    ( (ring (reify atom) unfold alike in tt) ∙ h_det
+    , ring (reify atom) unfold alike in tt
+    , ring (reify atom) unfold alike in tt
+    , ring (reify atom) unfold alike in tt
+    , (ring (reify atom) unfold alike in tt) ∙ h_det
+    , ring (reify atom) unfold alike in tt
+    , ring (reify atom) unfold alike in tt
+    , ring (reify atom) unfold alike in tt
+    , (ring (reify atom) unfold alike in tt) ∙ h_det
+    )
+
+-- Regime C ℝ forward-error bound for binary64 reciprocal multiplication
+-- `mul binary64 c (div binary64 one64 d)` against `real c * inv_d` (where `real d * inv_d = 1`):
+-- 2 roundings (reciprocal + multiply) yield forward error `≤ 2 * ulp binary64 * (sc * s_inv)`.
+
+one64_real : real one64 ≡ 𝟙ℝ
+unfolding ◌//◌ val
+one64_real =
+    let hv : val one64 ≡ (1 // 1) = grind in
+    ap rat hv
+
+div_one64_neg_of_neg :
+    (d : Float) → IsFinite d → real d ≺ 𝟘ℝ
+    → fneg (div binary64 one64 (fneg d)) ≡ div binary64 one64 d
+unfolding val
+div_one64_neg_of_neg (nan _ _ _) fin_d _ = absurd fin_d
+div_one64_neg_of_neg (inf _) fin_d _ = absurd fin_d
+div_one64_neg_of_neg (fin false m e) _ hlt =
+    absurd (hlt (rat_mono _ _ (//_nonneg _ _)))
+div_one64_neg_of_neg (fin true zero e) _ hlt =
+    let h0 : 0 * up e ≡ 0 = omega in
+    let hz : val (fin true zero e) ≡ 𝟘 =
+        ap (λ n. negℚ (n // down e)) h0
+        ∙ ap negℚ (zero-// (down e))
+        ∙ (ring (reify atom) unfold alike in tt) in
+    absurd (hlt (≤_of_≡ _ _ (sym (ap rat hz))))
+div_one64_neg_of_neg (fin true (suc n) e) _ _ =
+    let hne : eqb (suc n) 0 ≡ false = grind_qf in
+    rw hne (neg-round binary64 false (1 * 1 * down e) (suc n * up e * 1))
+
+mod _ where
+  unfolding rfollows
+
+  one64_near : Near 𝟙ℝ 𝟘ℝ one64 𝟙ℝ
+  one64_near =
+      let f1 : IsFinite one64 = grind in
+      let h = Near-self 𝟙ℝ one64 f1 (linear (of_≡ one64_real) (reify ratom)) in
+      subst (λ v. Near 𝟙ℝ 𝟘ℝ one64 v) one64_real h
+
+  pub recip_near_pos :
+      (d : Float) (sd s_inv inv_d : ℝ)
+      → IsFinite d → (real d ≤± sd) → (𝟘ℝ ≺ real d)
+      → (real d *r inv_d ≡ 𝟙ℝ) → (inv_d ≤± s_inv)
+      → In tiny huge s_inv
+      → Near s_inv (ulp binary64 *r s_inv) (div binary64 one64 d) inv_d
+  recip_near_pos d sd s_inv inv_d fd bd dpos hrec hbinv range =
+      let est = ediv binary64 (given one64_near) (given (Near-self sd d fd bd)) s_inv 𝟘ℝ inv_d in
+      check est (linear (bd &r dpos &r of_≡ hrec &r hbinv &r range) (reify ratom))
+
+  pub recip_near :
+      (d : Float) (sd s_inv inv_d : ℝ)
+      → IsFinite d → (real d ≤± sd)
+      → (𝟘ℝ ≺ real d) ⊎ (real d ≺ 𝟘ℝ)
+      → (real d *r inv_d ≡ 𝟙ℝ) → (inv_d ≤± s_inv)
+      → In tiny huge s_inv
+      → Near s_inv (ulp binary64 *r s_inv) (div binary64 one64 d) inv_d
+  recip_near d sd s_inv inv_d fd bd sign hrec hbinv range =
+      elim sign [
+        | inl dpos ↦ recip_near_pos d sd s_inv inv_d fd bd dpos hrec hbinv range
+        | inr dneg ↦
+            let (nd_fin, nd_val) = neg_val d fd in
+            let nd_eq : real (fneg d) ≡ rneg (real d) = ap rat nd_val ∙ rat-neg (val d) in
+            let nd_pos : 𝟘ℝ ≺ real (fneg d) =
+                linear (dneg &r of_≡ nd_eq) (reify ratom) in
+            let nd_bd : real (fneg d) ≤± sd =
+                linear (bd &r of_≡ nd_eq) (reify ratom) in
+            let nd_rec : real (fneg d) *r rneg inv_d ≡ 𝟙ℝ =
+                ap (λ x. x *r rneg inv_d) nd_eq
+                ∙ rneg-mul (real d) (rneg inv_d)
+                ∙ ap rneg (rmul-neg (real d) inv_d)
+                ∙ rneg-neg ℝ_algebra (real d *r inv_d)
+                ∙ hrec in
+            let h_neg =
+                recip_near_pos (fneg d) sd s_inv (rneg inv_d) nd_fin nd_bd nd_pos nd_rec
+                  (linear hbinv (reify ratom)) range in
+            let h_back = Near-neg binary64 h_neg in
+            let eq_fl : fneg (div binary64 one64 (fneg d)) ≡ div binary64 one64 d =
+                div_one64_neg_of_neg d fd dneg in
+            let eq_r : rneg (rneg inv_d) ≡ inv_d = rneg-neg ℝ_algebra inv_d in
+            subst (λ fl. Near s_inv (ulp binary64 *r s_inv) fl inv_d) eq_fl
+              (subst (λ v. Near s_inv (ulp binary64 *r s_inv) (fneg (div binary64 one64 (fneg d))) v) eq_r h_back)
+      ]
+
+  pub recip_mul_near :
+      (c d : Float) (sc sd s_inv inv_d : ℝ)
+      → IsFinite c → IsFinite d
+      → (real c ≤± sc) × (real d ≤± sd)
+      → (𝟘ℝ ≺ real d) ⊎ (real d ≺ 𝟘ℝ)
+      → (real d *r inv_d ≡ 𝟙ℝ) → (inv_d ≤± s_inv)
+      → In tiny huge s_inv
+      → (whole 2 *r tiny ≤r sc *r s_inv) × (sc *r s_inv ≤r huge)
+      → Near (sc *r s_inv) (whole 2 *r ulp binary64 *r (sc *r s_inv))
+          (mul binary64 c (div binary64 one64 d))
+          (real c *r inv_d)
+  recip_mul_near c d sc sd s_inv inv_d fc fd bounds sign hrec hbinv r_inv r_prod =
+      let h_inv = recip_near d sd s_inv inv_d fd bounds.1 sign hrec hbinv r_inv in
+      let est = emul binary64 (given (Near-self sc c fc bounds.0)) (given h_inv) in
+      check est (linear (bounds.0 &r h_inv.1 &r r_prod.0 &r r_prod.1) (reify ratom))
+
+  pub recip_mul_canon_near :
+      (res c d : Float) (sc sd s_inv inv_d : ℝ)
+      → canonicalize res ≡ mul binary64 c (div binary64 one64 d)
+      → IsFinite c → IsFinite d
+      → (real c ≤± sc) × (real d ≤± sd)
+      → (𝟘ℝ ≺ real d) ⊎ (real d ≺ 𝟘ℝ)
+      → (real d *r inv_d ≡ 𝟙ℝ) → (inv_d ≤± s_inv)
+      → In tiny huge s_inv
+      → (whole 2 *r tiny ≤r sc *r s_inv) × (sc *r s_inv ≤r huge)
+      → Near (sc *r s_inv) (whole 2 *r ulp binary64 *r (sc *r s_inv))
+          res (real c *r inv_d)
+  recip_mul_canon_near res c d sc sd s_inv inv_d eq fc fd bounds sign hrec hbinv r_inv r_prod =
+      Near-of-canon eq (recip_mul_near c d sc sd s_inv inv_d fc fd bounds sign hrec hbinv r_inv r_prod)

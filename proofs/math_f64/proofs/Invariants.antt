@@ -6,9 +6,11 @@ from Rattle.math_f64.crate.given use
     exp_f64_batch_floor-given, exp_f64_batch_scalar-given, exp_slow_at_f64-given,
     hypot_f64_batch_floor-given, hypot_f64_batch_scalar-given, hypot_slow_at_f64-given,
     log_f64_batch_floor-given, log_f64_batch_scalar-given, log_slow_at_f64-given,
+    sincos_f64_batch_floor-given, sincos_f64_batch_scalar-given,
     tanh_f64_batch_floor-given, tanh_f64_batch_scalar-given
 from Rattle.math_f64.specs use
-    clane_f64, exp64_spec, hypot64_spec, lane_f64, log64_spec, tanh64_spec
+    clane_f64, exp64_spec, hypot64_spec, lane_f64, log64_spec, sincos64_cos_spec,
+    sincos64_sin_spec, tanh64_spec
 from native.List use length
 from std.Path use ◌≡◌
 
@@ -138,5 +140,34 @@ log_f64_batch_floor = record {
       (now.i ≤ now.n)
       × (length now.out.old ≡ length now.args.out.old)
       × ((k : ℕ) → k < now.i → clane_f64 now.out.old k ≡ log64_spec (lane_f64 now.inp.now k));
+  tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub sincos_f64_batch_scalar {𝓁} : sincos_f64_batch_scalar-given {𝓁, _}
+sincos_f64_batch_scalar = record {
+  scal = λ now.
+      (now.i ≤ now.n)
+      × (length now.out_sin.old ≡ length now.args.out_sin.old)
+      × (length now.out_cos.old ≡ length now.args.out_cos.old)
+      × ((k : ℕ) → k < now.i → clane_f64 now.out_sin.old k ≡ sincos64_sin_spec (lane_f64 now.inp.now k))
+      × ((k : ℕ) → k < now.i → clane_f64 now.out_cos.old k ≡ sincos64_cos_spec (lane_f64 now.inp.now k));
+  scal-measure = λ now. now.n - now.i;
+}
+
+abbrev pub sincos_f64_batch_floor {𝓁} : sincos_f64_batch_floor-given {𝓁, _}
+sincos_f64_batch_floor = record {
+  vec16 = λ now.
+      (now.i ≤ now.n)
+      × (length now.out_sin.old ≡ length now.args.out_sin.old)
+      × (length now.out_cos.old ≡ length now.args.out_cos.old)
+      × ((k : ℕ) → k < now.i → clane_f64 now.out_sin.old k ≡ sincos64_sin_spec (lane_f64 now.inp.now k))
+      × ((k : ℕ) → k < now.i → clane_f64 now.out_cos.old k ≡ sincos64_cos_spec (lane_f64 now.inp.now k));
+  vec16-measure = λ now. now.n - now.i;
+  tail = λ now.
+      (now.i ≤ now.n)
+      × (length now.out_sin.old ≡ length now.args.out_sin.old)
+      × (length now.out_cos.old ≡ length now.args.out_cos.old)
+      × ((k : ℕ) → k < now.i → clane_f64 now.out_sin.old k ≡ sincos64_sin_spec (lane_f64 now.inp.now k))
+      × ((k : ℕ) → k < now.i → clane_f64 now.out_cos.old k ≡ sincos64_cos_spec (lane_f64 now.inp.now k));
   tail-measure = λ now. now.n - now.i;
 }

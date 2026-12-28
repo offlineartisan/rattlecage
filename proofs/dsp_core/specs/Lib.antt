@@ -37,6 +37,7 @@ pub mod SortSearch
 pub mod QuadrangleDp
 pub mod FloatMinMax
 pub mod TensorProductAlgebra
+pub mod RaySlab
 pub mod Lemmas
 
 pub from Rattle.dsp_core.specs.Lanes use
@@ -191,3 +192,7 @@ unfoldable pub from Rattle.dsp_core.specs.TensorProductAlgebra use
 pub from Rattle.dsp_core.specs.TensorProductAlgebra use
     IsAntiCentrosymmetric4, IsCentrosymmetric4, eo4_se_q, eo4_so_q, eo4_ye, eo4_ye_q, eo4_yo,
     eo4_yo_q, matvec4_q
+pub from Rattle.dsp_core.specs.RaySlab use
+    FACE_INTERIOR, FACE_XHI, FACE_XLO, FACE_YHI, FACE_YLO, FACE_ZHI, FACE_ZLO, ray_slab_denom_f64,
+    ray_slab_exit_f64, ray_slab_exit_q, slab_axis_face_f64, slab_axis_face_q, slab_axis_t_f64,
+    slab_axis_t_q, slab_step_f64, slab_step_q

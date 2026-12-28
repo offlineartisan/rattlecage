@@ -2,15 +2,24 @@
 -- nothing. These close the gap between a SIMD lane (canonicalized) and a scalar spec.
 -- `canon` is the rule set: add it to a crate's `default_tactic`.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
 from Rattle.core.specs.Numbers.F64.Plain use greatest, least
 from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed, float_as_unsigned
+from Rattle.dsp_core.specs.Lanes use zero64
+from RattleFloats.Proofs.Shapes use round_snaps
 from RattleIeee.Arithmetic use Rounding, add, div, mul, mul_add, sqrt, sub, to_whole
 from RattleIeee.Compare use eq, le, lt
 from RattleIeee.Convert use rounded
-from RattleIeee.Float use Float, Format, canonicalize, fin, inf, is_nan, nan, neg, with_sign
+from RattleIeee.Float use
+    Float, Format, binary64, canonicalize, down, fin, inf, is_nan, is_sign_negative, nan, neg, up,
+    with_sign
+from RattleIeee.Round use round
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Fits use down_pos, neg-fits
+from RattleTriples.Tests use T
 from std.Bool use Bool, cond, false, not, true
-from std.Path use refl, ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 pub add-canon-l : (fmt : Format) (x y : Float) → add fmt (canonicalize x) y ≡ add fmt x y
 add-canon-l fmt x y = grind
@@ -142,6 +151,66 @@ not_eq_self_is_nan (inf false) = refl
 not_eq_self_is_nan (inf true) = refl
 not_eq_self_is_nan (fin false _ _) = grind_qf
 not_eq_self_is_nan (fin true _ _) = grind_qf
+
+-- IEEE-754-2019 (§5.4.1 / §6.3) additive identity with +0.0 and negation-via-zero identities.
+-- Cleanroom derivation directly from IEEE-754-2019 arithmetic semantics (`RattleIeee`).
+
+pub zero_add_of_nonneg :
+    (f : Format) (x : Float) → T (fits f x) → is_nan x ≡ false → is_sign_negative x ≡ false
+    → add f (fin false 0 (pos 0)) x ≡ x
+zero_add_of_nonneg _ (nan _ _ _) _ h_nn _ = absurd (cc only h_nn)
+zero_add_of_nonneg _ (inf false) _ _ _ = refl
+zero_add_of_nonneg _ (inf true) _ _ h_neg = absurd (cc only h_neg)
+zero_add_of_nonneg _ (fin true _ _) _ _ h_neg = absurd (cc only h_neg)
+zero_add_of_nonneg f (fin false m e) held _ _ =
+    ap (λ n. round f false n (1 * down e)) omega
+    ∙ ap (round f false (m * up e)) omega
+    ∙ round_snaps f false m e (m * up e) (down e) held (down_pos e) (omega, omega)
+
+pub add_zero_of_nonneg :
+    (f : Format) (x : Float) → T (fits f x) → is_nan x ≡ false → is_sign_negative x ≡ false
+    → add f x (fin false 0 (pos 0)) ≡ x
+add_zero_of_nonneg _ (nan _ _ _) _ h_nn _ = absurd (cc only h_nn)
+add_zero_of_nonneg _ (inf false) _ _ _ = refl
+add_zero_of_nonneg _ (inf true) _ _ h_neg = absurd (cc only h_neg)
+add_zero_of_nonneg _ (fin true _ _) _ _ h_neg = absurd (cc only h_neg)
+add_zero_of_nonneg f (fin false m e) held _ _ =
+    ap (λ n. round f false n (down e * 1)) omega
+    ∙ ap (round f false (m * up e)) omega
+    ∙ round_snaps f false m e (m * up e) (down e) held (down_pos e) (omega, omega)
+
+pub zero_sub_eq_neg_of_lt_zero :
+    (f : Format) (x : Float) → T (fits f x) → lt x (fin false 0 (pos 0)) ≡ true
+    → sub f (fin false 0 (pos 0)) x ≡ neg x
+zero_sub_eq_neg_of_lt_zero _ (nan _ _ _) _ hlt = absurd (cc only hlt)
+zero_sub_eq_neg_of_lt_zero _ (inf false) _ hlt = absurd (cc only hlt)
+zero_sub_eq_neg_of_lt_zero _ (inf true) _ _ = refl
+zero_sub_eq_neg_of_lt_zero _ (fin false _ _) _ hlt = absurd (grind_qf only hlt)
+zero_sub_eq_neg_of_lt_zero f (fin true m e) held _ =
+    zero_add_of_nonneg f (fin false m e) (neg-fits f (fin true m e) held) refl refl
+
+pub neg_eq_zero_add_zero_sub_of_lt_zero_fmt :
+    (f : Format) (x : Float) → T (fits f x) → lt x (fin false 0 (pos 0)) ≡ true
+    → neg x ≡ add f (fin false 0 (pos 0)) (sub f (fin false 0 (pos 0)) x)
+neg_eq_zero_add_zero_sub_of_lt_zero_fmt _ (nan _ _ _) _ hlt = absurd (cc only hlt)
+neg_eq_zero_add_zero_sub_of_lt_zero_fmt _ (inf false) _ hlt = absurd (cc only hlt)
+neg_eq_zero_add_zero_sub_of_lt_zero_fmt _ (inf true) _ _ = refl
+neg_eq_zero_add_zero_sub_of_lt_zero_fmt _ (fin false _ _) _ hlt = absurd (grind_qf only hlt)
+neg_eq_zero_add_zero_sub_of_lt_zero_fmt f (fin true m e) held hlt =
+    let h_sub : sub f (fin false 0 (pos 0)) (fin true m e) ≡ fin false m e =
+        zero_sub_eq_neg_of_lt_zero f (fin true m e) held hlt in
+    let h_add : add f (fin false 0 (pos 0)) (fin false m e) ≡ fin false m e =
+        zero_add_of_nonneg f (fin false m e) (neg-fits f (fin true m e) held) refl refl in
+    sym (ap (add f (fin false 0 (pos 0))) h_sub ∙ h_add)
+
+pub zero_sub_eq_neg_of_lt_zero64 :
+    (x : Float) → T (fits binary64 x) → lt x zero64 ≡ true → sub binary64 zero64 x ≡ neg x
+zero_sub_eq_neg_of_lt_zero64 = zero_sub_eq_neg_of_lt_zero binary64
+
+pub neg_eq_zero_add_zero_sub_of_lt_zero :
+    (x : Float) → T (fits binary64 x) → lt x zero64 ≡ true
+    → neg x ≡ add binary64 zero64 (sub binary64 zero64 x)
+neg_eq_zero_add_zero_sub_of_lt_zero = neg_eq_zero_add_zero_sub_of_lt_zero_fmt binary64
 
 pub ruleset canon =
     ( add-canon-l, add-canon-r, sub-canon-l, sub-canon-r, mul-canon-l, mul-canon-r

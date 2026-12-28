@@ -1,0 +1,159 @@
+-- SPDX-License-Identifier: MIT
+-- Exact rational (ℚ) Estrin ≡ Horner equivalences and Regime C ℝ forward-error bounds
+-- for the cleanroom binary64 `sincos` 3-part Cody-Waite FMA range reduction and
+-- degree-7 FMA Estrin polynomial evaluator.
+-- Reuses `dsp_core`'s `Polynomial` (`poly7_estrin_q`, `poly7_horner_q`, `poly7_horner_r`),
+-- `ExpAlgebra` (`estrin7_eq_horner7_q`), and Regime C `Near`/`Estimate` toolkit.
+
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, limits, rat_inward, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
+    atom, follows, linear, ◌&◌, ◌≤±◌, ◌✕◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use
+    add_product as est_add_product, check, given, mul as est_mul
+from Rattle.dsp_core.specs.Lemmas.ExpAlgebra use estrin7_eq_horner7_q
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-of-canon, Near-self, ulp
+from Rattle.dsp_core.specs.Polynomial use poly7_estrin_q, poly7_horner_q, poly7_horner_r
+from Rattle.math_f64.specs use cw_reduce3_fma64, poly7_estrin_fma64
+from RattleFloats.Value use val
+from RattleIeee.Float use Float, binary64, canonicalize
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌≤◌
+from reals.Rational.Rat use ℚ, 𝟙 as 𝟙ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.Path use ap, subst, ◌≡◌
+
+-- ============================================================================
+-- 1. Exact rational (ℚ) Estrin ≡ Horner polynomial equivalences for `sincos`
+-- ============================================================================
+
+-- Direct reuse of `dsp_core`'s degree-7 Estrin ≡ Horner theorem over ℚ.
+pub sincos_poly7_estrin_eq_horner_q :
+    (u c0 c1 c2 c3 c4 c5 c6 c7 : ℚ)
+    → poly7_estrin_q u c0 c1 c2 c3 c4 c5 c6 c7 ≡ poly7_horner_q u c0 c1 c2 c3 c4 c5 c6 c7
+sincos_poly7_estrin_eq_horner_q = estrin7_eq_horner7_q
+
+-- Odd sine reconstruction `r + (r * r^2) * P_7(r^2)`: Estrin ≡ Horner over ℚ.
+pub sincos_sin_poly_estrin_eq_horner_q :
+    (r s0 s1 s2 s3 s4 s5 s6 s7 : ℚ)
+    → let r2 = r *ℚ r in
+      r +ℚ (r *ℚ r2) *ℚ poly7_estrin_q r2 s0 s1 s2 s3 s4 s5 s6 s7
+      ≡ r +ℚ (r *ℚ r2) *ℚ poly7_horner_q r2 s0 s1 s2 s3 s4 s5 s6 s7
+sincos_sin_poly_estrin_eq_horner_q r s0 s1 s2 s3 s4 s5 s6 s7 =
+    let r2 = r *ℚ r in
+    ap (λ p. r +ℚ (r *ℚ r2) *ℚ p) (estrin7_eq_horner7_q r2 s0 s1 s2 s3 s4 s5 s6 s7)
+
+-- Even cosine reconstruction `1 + r^2 * (neg_half + r^2 * Q_7(r^2))`: Estrin ≡ Horner over ℚ.
+pub sincos_cos_poly_estrin_eq_horner_q :
+    (r neg_half c0 c1 c2 c3 c4 c5 c6 c7 : ℚ)
+    → let r2 = r *ℚ r in
+      𝟙ℚ +ℚ r2 *ℚ (neg_half +ℚ r2 *ℚ poly7_estrin_q r2 c0 c1 c2 c3 c4 c5 c6 c7)
+      ≡ 𝟙ℚ +ℚ r2 *ℚ (neg_half +ℚ r2 *ℚ poly7_horner_q r2 c0 c1 c2 c3 c4 c5 c6 c7)
+sincos_cos_poly_estrin_eq_horner_q r neg_half c0 c1 c2 c3 c4 c5 c6 c7 =
+    let r2 = r *ℚ r in
+    ap (λ p. 𝟙ℚ +ℚ r2 *ℚ (neg_half +ℚ r2 *ℚ p)) (estrin7_eq_horner7_q r2 c0 c1 c2 c3 c4 c5 c6 c7)
+
+-- ============================================================================
+-- 2. Regime C ℝ forward-error bounds via `Near` / `Estimate`
+-- ============================================================================
+
+mod _ where
+  unfolding follows
+
+  -- Regime C ℝ forward-error bound for 3-part Cody-Waite FMA range reduction:
+  -- `cw_reduce3_fma64 x q c1 c2 c3 = fma(q, c3, fma(q, c2, fma(q, c1, x)))`.
+  -- Three chained FMA roundings at intermediate sizes u1, u2, u3 yield total forward error
+  -- `≤ ulp binary64 * (3*u1 + 2*(sq*s2) + sq*s3)` = `ulp binary64 * (u1 + u2 + u3)`.
+  pub cw_reduce3_fma64_near :
+      (x q c1 c2 c3 : Float) (sx sq s1 s2 s3 : ℝ)
+      → IsFinite x → IsFinite q → IsFinite c1 → IsFinite c2 → IsFinite c3
+      → (real x ≤± sx) × (real q ≤± sq) × (real c1 ≤± s1) × (real c2 ≤± s2) × (real c3 ≤± s3)
+      → let u1 = sq * s1 + sx in
+        let u2 = sq * s2 + u1 in
+        let u3 = sq * s3 + u2 in
+        (whole 2 * tiny ≤ u1) × (u3 ≤ huge)
+        → Near u3 (ulp binary64 * (u1 + u2 + u3))
+            (cw_reduce3_fma64 x q c1 c2 c3)
+            (((real x + real q * real c1) + real q * real c2) + real q * real c3)
+  cw_reduce3_fma64_near x q c1 c2 c3 sx sq s1 s2 s3 fx fq fc1 fc2 fc3 bounds range =
+      let ex = given (Near-self sx x fx bounds.0) in
+      let eq = given (Near-self sq q fq bounds.1) in
+      let ec1 = given (Near-self s1 c1 fc1 bounds.2) in
+      let ec2 = given (Near-self s2 c2 fc2 bounds.3) in
+      let ec3 = given (Near-self s3 c3 fc3 bounds.4) in
+      let t1 = est_add_product binary64 eq ec1 ex in
+      let t2 = est_add_product binary64 eq ec2 t1 in
+      let est = est_add_product binary64 eq ec3 t2 in
+      let hsq : 𝟘 ≤ sq = linear bounds.1 (reify atom) in
+      let hs1 : 𝟘 ≤ s1 = linear bounds.2 (reify atom) in
+      let hs2 : 𝟘 ≤ s2 = linear bounds.3 (reify atom) in
+      let hs3 : 𝟘 ≤ s3 = linear bounds.4 (reify atom) in
+      check est (linear (bounds.0 & bounds.1 & bounds.2 & bounds.3 & bounds.4 & range.0 & range.1
+        & hsq ✕ hs1 & hsq ✕ hs2 & hsq ✕ hs3) (reify atom))
+
+  pub cw_reduce3_fma64_canon_near :
+      (res x q c1 c2 c3 : Float) (sx sq s1 s2 s3 : ℝ)
+      → canonicalize res ≡ cw_reduce3_fma64 x q c1 c2 c3
+      → IsFinite x → IsFinite q → IsFinite c1 → IsFinite c2 → IsFinite c3
+      → (real x ≤± sx) × (real q ≤± sq) × (real c1 ≤± s1) × (real c2 ≤± s2) × (real c3 ≤± s3)
+      → let u1 = sq * s1 + sx in
+        let u2 = sq * s2 + u1 in
+        let u3 = sq * s3 + u2 in
+        (whole 2 * tiny ≤ u1) × (u3 ≤ huge)
+        → Near u3 (ulp binary64 * (u1 + u2 + u3))
+            res
+            (((real x + real q * real c1) + real q * real c2) + real q * real c3)
+  cw_reduce3_fma64_canon_near res x q c1 c2 c3 sx sq s1 s2 s3 eq fx fq fc1 fc2 fc3 bounds range =
+      Near-of-canon eq
+        (cw_reduce3_fma64_near x q c1 c2 c3 sx sq s1 s2 s3 fx fq fc1 fc2 fc3 bounds range)
+
+  -- Regime C ℝ forward-error bound for FMA degree-7 Estrin polynomial evaluation
+  -- `poly7_estrin_fma64 z c0..c7` against exact `poly7_horner_r (real z) (real c0)..(real c7)`:
+  -- FMA halves the per-level roundings relative to unfused `poly7_estrin64_near` (41 vs 53 ULPs).
+  pub poly7_estrin_fma64_near :
+      (z c0 c1 c2 c3 c4 c5 c6 c7 : Float) (sc : ℝ)
+      → IsFinite z → IsFinite c0 → IsFinite c1 → IsFinite c2 → IsFinite c3 → IsFinite c4 → IsFinite c5 → IsFinite c6 → IsFinite c7
+      → (real z ≤± 𝟙)
+      → (real c0 ≤± sc) × (real c1 ≤± sc) × (real c2 ≤± sc) × (real c3 ≤± sc)
+        × (real c4 ≤± sc) × (real c5 ≤± sc) × (real c6 ≤± sc) × (real c7 ≤± sc)
+      → (whole 2 * tiny ≤ sc) × (whole 10 * sc ≤ huge)
+      → Near (whole 8 * sc) (whole 41 * ulp binary64 * sc)
+          (poly7_estrin_fma64 z c0 c1 c2 c3 c4 c5 c6 c7)
+          (poly7_horner_r (real z) (real c0) (real c1) (real c2) (real c3) (real c4) (real c5) (real c6) (real c7))
+  poly7_estrin_fma64_near z c0 c1 c2 c3 c4 c5 c6 c7 sc fz f0 f1 f2 f3 f4 f5 f6 f7 bz bc range =
+      let ez = given (Near-self 𝟙 z fz bz) in
+      let e0 = given (Near-self sc c0 f0 bc.0) in
+      let e1 = given (Near-self sc c1 f1 bc.1) in
+      let e2 = given (Near-self sc c2 f2 bc.2) in
+      let e3 = given (Near-self sc c3 f3 bc.3) in
+      let e4 = given (Near-self sc c4 f4 bc.4) in
+      let e5 = given (Near-self sc c5 f5 bc.5) in
+      let e6 = given (Near-self sc c6 f6 bc.6) in
+      let e7 = given (Near-self sc c7 f7 bc.7) in
+      let ez2 = est_mul binary64 ez ez in
+      let ez4 = est_mul binary64 ez2 ez2 in
+      let ep0 = est_add_product binary64 ez e1 e0 in
+      let ep1 = est_add_product binary64 ez e3 e2 in
+      let ep2 = est_add_product binary64 ez e5 e4 in
+      let ep3 = est_add_product binary64 ez e7 e6 in
+      let eq0 = est_add_product binary64 ez2 ep1 ep0 in
+      let eq1 = est_add_product binary64 ez2 ep3 ep2 in
+      let est = est_add_product binary64 ez4 eq1 eq0 in
+      let h = check est (linear (bz & bc.0 & bc.1 & bc.2 & bc.3 & bc.4 & bc.5 & bc.6 & bc.7 & range) (reify atom)) in
+      let bridge =
+        simp rat_inward at (ap (rat {R = ℝ}) (estrin7_eq_horner7_q (val z) (val c0) (val c1) (val c2) (val c3) (val c4) (val c5) (val c6) (val c7))) in
+      subst (λ v. Near (whole 8 * sc) (whole 41 * ulp binary64 * sc) (poly7_estrin_fma64 z c0 c1 c2 c3 c4 c5 c6 c7) v) bridge h
+
+  pub poly7_estrin_fma64_canon_near :
+      (res z c0 c1 c2 c3 c4 c5 c6 c7 : Float) (sc : ℝ)
+      → canonicalize res ≡ poly7_estrin_fma64 z c0 c1 c2 c3 c4 c5 c6 c7
+      → IsFinite z → IsFinite c0 → IsFinite c1 → IsFinite c2 → IsFinite c3 → IsFinite c4 → IsFinite c5 → IsFinite c6 → IsFinite c7
+      → (real z ≤± 𝟙)
+      → (real c0 ≤± sc) × (real c1 ≤± sc) × (real c2 ≤± sc) × (real c3 ≤± sc)
+        × (real c4 ≤± sc) × (real c5 ≤± sc) × (real c6 ≤± sc) × (real c7 ≤± sc)
+      → (whole 2 * tiny ≤ sc) × (whole 10 * sc ≤ huge)
+      → Near (whole 8 * sc) (whole 41 * ulp binary64 * sc)
+          res
+          (poly7_horner_r (real z) (real c0) (real c1) (real c2) (real c3) (real c4) (real c5) (real c6) (real c7))
+  poly7_estrin_fma64_canon_near res z c0 c1 c2 c3 c4 c5 c6 c7 sc eq fz f0 f1 f2 f3 f4 f5 f6 f7 bz bc range =
+      Near-of-canon eq
+        (poly7_estrin_fma64_near z c0 c1 c2 c3 c4 c5 c6 c7 sc fz f0 f1 f2 f3 f4 f5 f6 f7 bz bc range)

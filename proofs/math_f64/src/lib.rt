@@ -8,6 +8,9 @@
 //! - `tanh_f64_batch_floor` (`<= 1 ULP`, 0 monotonicity / 0 range / 0 odd-symmetry violations)
 //! - `hypot_f64_batch_floor` (`<= 2 ULP`, 0 lower-bound / 0 commutativity / 0 monotonicity violations)
 //! - `log_f64_batch_floor` (`<= 1 ULP`, 0 monotonicity violations)
+//! - `sincos_f64_batch_floor` (cleanroom textbook Cody-Waite 3-part pi/2 reduction +
+//!   degree-7 Remez minimax Estrin FMA polynomials, `<= 1 ULP` over normal arguments,
+//!   exact IEEE-754 `sincos(+-0.0) = (+-0.0, 1.0)` and odd/even symmetry)
 //!
 //! Reuses `@rattle_dsp_proofs//dsp_core` binary64 primitives (`add64`, `sub64`, `mul64`, `div64`,
 //! `neg64`, `sqrt64_total`, `load_f64x4`, `store_f64x4`, `cw_reduce_fma64`, `cw_reduce_fma_f64x4`)
@@ -859,6 +862,313 @@ pub fn log_f64_batch_floor(inp: &[f64], out: &mut [f64])
 }
 
 // ============================================================================
+// 5. Cleanroom textbook simultaneous `sincos` (3-part Cody-Waite + deg-7 Estrin FMA)
+//    Independently derived via 80-digit pure-Python Remez exchange on [0, (pi/4)^2]:
+//      - 3-part Cody-Waite split of -pi/2 (all 3 parts negative for exact -0.0 sign):
+//          INV_PI_2 = fl(2/pi)                      = 0x3fe4_5f30_6dc9_c883
+//          C1       = fl(-pi/2)                     = 0xbff9_21fb_5444_2d18
+//          C2       = nextafter(fl(-pi/2-C1), 0.0)  = 0xbc91_a626_3314_5c06
+//          C3       = fl(-pi/2 - C1 - C2)           = 0xb94c_1cd1_2902_4e09
+//          residual |(-pi/2) - (C1+C2+C3)|          = 6.286e-49 (~2^-160.1)
+//      - Degree-7 minimax P_s(u) ~ (sin(sqrt(u)) - sqrt(u)) / u^(3/2), max err 5.224e-24
+//      - Degree-7 minimax Q_c(u) ~ (cos(sqrt(u)) - 1 + u/2) / u^2,     max err 2.614e-25
+// ============================================================================
+
+#[inline(always)]
+fn poly7_estrin_fma_f64(
+    z: f64,
+    c0: f64, c1: f64, c2: f64, c3: f64,
+    c4: f64, c5: f64, c6: f64, c7: f64,
+) -> f64
+    ensures { canonicalize result ≡ specs.poly7_estrin_fma64 z c0 c1 c2 c3 c4 c5 c6 c7 }
+{
+    let z2 = mul64(z, z);
+    let z4 = mul64(z2, z2);
+    let p0 = z.mul_add(c1, c0);
+    let p1 = z.mul_add(c3, c2);
+    let p2 = z.mul_add(c5, c4);
+    let p3 = z.mul_add(c7, c6);
+    let q0 = z2.mul_add(p1, p0);
+    let q1 = z2.mul_add(p3, p2);
+    z4.mul_add(q1, q0)
+}
+
+#[inline(always)]
+fn poly7_estrin_fma_f64x4(
+    z: f64x4,
+    c0: f64, c1: f64, c2: f64, c3: f64,
+    c4: f64, c5: f64, c6: f64, c7: f64,
+) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l
+            ≡ specs.poly7_estrin_fma64 (specs.lane_f64 z l) c0 c1 c2 c3 c4 c5 c6 c7
+    }
+{
+    let z2 = z * z;
+    let z4 = z2 * z2;
+    let p0 = z.mul_add(f64x4::splat(c1), f64x4::splat(c0));
+    let p1 = z.mul_add(f64x4::splat(c3), f64x4::splat(c2));
+    let p2 = z.mul_add(f64x4::splat(c5), f64x4::splat(c4));
+    let p3 = z.mul_add(f64x4::splat(c7), f64x4::splat(c6));
+    let q0 = z2.mul_add(p1, p0);
+    let q1 = z2.mul_add(p3, p2);
+    z4.mul_add(q1, q0)
+}
+
+#[inline(always)]
+fn sincos_poly_f64(r: f64) -> (f64, f64)
+    ensures sin_p { canonicalize result.0 ≡ specs.sincos64_sin_poly r }
+    ensures cos_p { canonicalize result.1 ≡ specs.sincos64_cos_poly r }
+{
+    let ra = r.abs();
+    let r2 = mul64(ra, ra);
+    let ps = poly7_estrin_fma_f64(
+        r2,
+        f64::from_bits(0xbfc5_5555_5555_5555),
+        f64::from_bits(0x3f81_1111_1111_1111),
+        f64::from_bits(0xbf2a_01a0_1a01_a019),
+        f64::from_bits(0x3ec7_1de3_a556_c2c9),
+        f64::from_bits(0xbe5a_e645_67e7_32f0),
+        f64::from_bits(0x3de6_1245_fb51_769e),
+        f64::from_bits(0xbd6a_e7c5_3dfd_a8ab),
+        f64::from_bits(0x3ce9_242c_5427_b710),
+    );
+    let pc = poly7_estrin_fma_f64(
+        r2,
+        f64::from_bits(0x3fa5_5555_5555_5555),
+        f64::from_bits(0xbf56_c16c_16c1_6c17),
+        f64::from_bits(0x3efa_01a0_1a01_a019),
+        f64::from_bits(0xbe92_7e4f_b778_9d98),
+        f64::from_bits(0x3e21_eed8_eff3_3710),
+        f64::from_bits(0xbda9_3974_9545_4b06),
+        f64::from_bits(0x3d2a_e7ce_8eec_5abc),
+        f64::from_bits(0xbca6_5d2c_6ffd_c29f),
+    );
+    let s_mag = mul64(ra, r2).mul_add(ps, ra);
+    let s = if r.is_sign_negative() { neg64(s_mag) } else { s_mag };
+    let c = r2.mul_add(r2.mul_add(pc, f64::from_bits(0xbfe0_0000_0000_0000)), 1.0_f64);
+    (s, c)
+}
+
+#[inline(always)]
+fn sincos_poly_f64x4(r: f64x4) -> (f64x4, f64x4)
+    ensures sin_p {
+        (l : ℕ) → l < 4 → specs.clane_f64 result.0 l ≡ specs.sincos64_sin_poly (specs.lane_f64 r l)
+    }
+    ensures cos_p {
+        (l : ℕ) → l < 4 → specs.clane_f64 result.1 l ≡ specs.sincos64_cos_poly (specs.lane_f64 r l)
+    }
+{
+    let rb = f64f_f64x4_to_u64x4(r);
+    let r_sign = rb & u64x4::splat(0x8000_0000_0000_0000u64);
+    let ra = r.abs();
+    let r2 = ra * ra;
+    let ps = poly7_estrin_fma_f64x4(
+        r2,
+        f64::from_bits(0xbfc5_5555_5555_5555),
+        f64::from_bits(0x3f81_1111_1111_1111),
+        f64::from_bits(0xbf2a_01a0_1a01_a019),
+        f64::from_bits(0x3ec7_1de3_a556_c2c9),
+        f64::from_bits(0xbe5a_e645_67e7_32f0),
+        f64::from_bits(0x3de6_1245_fb51_769e),
+        f64::from_bits(0xbd6a_e7c5_3dfd_a8ab),
+        f64::from_bits(0x3ce9_242c_5427_b710),
+    );
+    let pc = poly7_estrin_fma_f64x4(
+        r2,
+        f64::from_bits(0x3fa5_5555_5555_5555),
+        f64::from_bits(0xbf56_c16c_16c1_6c17),
+        f64::from_bits(0x3efa_01a0_1a01_a019),
+        f64::from_bits(0xbe92_7e4f_b778_9d98),
+        f64::from_bits(0x3e21_eed8_eff3_3710),
+        f64::from_bits(0xbda9_3974_9545_4b06),
+        f64::from_bits(0x3d2a_e7ce_8eec_5abc),
+        f64::from_bits(0xbca6_5d2c_6ffd_c29f),
+    );
+    let s_mag = (ra * r2).mul_add(ps, ra);
+    let s = f64f_u64x4_to_f64x4(r_sign ^ f64f_f64x4_to_u64x4(s_mag));
+    let c = r2.mul_add(
+        r2.mul_add(pc, f64x4::splat(f64::from_bits(0xbfe0_0000_0000_0000))),
+        f64x4::splat(1.0_f64),
+    );
+    (s, c)
+}
+
+#[inline(always)]
+pub fn sincos_f64_scalar(x: f64) -> (f64, f64)
+    ensures sin_val { canonicalize result.0 ≡ specs.sincos64_sin_spec x }
+    ensures cos_val { canonicalize result.1 ≡ specs.sincos64_cos_spec x }
+{
+    let qm = x.mul_add(f64::from_bits(0x3fe4_5f30_6dc9_c883), MAGIC_F64);
+    let qf = sub64(qm, MAGIC_F64);
+    let qb = qm.to_bits();
+    let t2 = cw_reduce_fma64(
+        x,
+        qf,
+        f64::from_bits(0xbff9_21fb_5444_2d18),
+        f64::from_bits(0xbc91_a626_3314_5c06),
+    );
+    let r = qf.mul_add(f64::from_bits(0xb94c_1cd1_2902_4e09), t2);
+    let (s, c) = sincos_poly_f64(r);
+    let swap = (qb & 1u64) == 1u64;
+    let s_raw = if swap { c } else { s };
+    let c_raw = if swap { s } else { c };
+    let s_out = if (qb & 2u64) == 2u64 { neg64(s_raw) } else { s_raw };
+    let c_out = if (qb.wrapping_add(1u64) & 2u64) == 2u64 { neg64(c_raw) } else { c_raw };
+    (s_out, c_out)
+}
+
+#[inline(always)]
+pub fn sincos_f64x4(x: f64x4) -> (f64x4, f64x4)
+    ensures sin_lanes {
+        (l : ℕ) → l < 4 → specs.clane_f64 result.0 l ≡ specs.sincos64_sin_spec (specs.lane_f64 x l)
+    }
+    ensures cos_lanes {
+        (l : ℕ) → l < 4 → specs.clane_f64 result.1 l ≡ specs.sincos64_cos_spec (specs.lane_f64 x l)
+    }
+{
+    let magic_v = f64x4::splat(MAGIC_F64);
+    let qm = x.mul_add(f64x4::splat(f64::from_bits(0x3fe4_5f30_6dc9_c883)), magic_v);
+    let qf = qm - magic_v;
+    let qb = f64f_f64x4_to_u64x4(qm);
+    let t2 = cw_reduce_fma_f64x4(
+        x,
+        qf,
+        f64x4::splat(f64::from_bits(0xbff9_21fb_5444_2d18)),
+        f64x4::splat(f64::from_bits(0xbc91_a626_3314_5c06)),
+    );
+    let r = qf.mul_add(f64x4::splat(f64::from_bits(0xb94c_1cd1_2902_4e09)), t2);
+    let (s, c) = sincos_poly_f64x4(r);
+    let one_u = u64x4::splat(1u64);
+    let two_u = u64x4::splat(2u64);
+    let swap = (qb & one_u).simd_eq(one_u);
+    let s_raw = swap.select(c, s);
+    let c_raw = swap.select(s, c);
+    let s_flip = (qb & two_u).simd_eq(two_u);
+    let c_flip = ((qb + one_u) & two_u).simd_eq(two_u);
+    let s_out = s_flip.select(-s_raw, s_raw);
+    let c_out = c_flip.select(-c_raw, c_raw);
+    (s_out, c_out)
+}
+
+#[inline(always)]
+fn sincos_block16_at_f64(inp: &[f64], out_sin: &mut [f64], out_cos: &mut [f64], idx: usize)
+    requires { length inp.now ≡ length out_sin.old }
+    requires { length inp.now ≡ length out_cos.old }
+    requires { idx + 16 ≤ length inp.now }
+    ensures len_sin { length out_sin.new ≡ length out_sin.old }
+    ensures len_cos { length out_cos.new ≡ length out_cos.old }
+    ensures inside_sin {
+        (l : ℕ) → l < 16 →
+            specs.clane_f64 out_sin.new (idx + l) ≡ specs.sincos64_sin_spec (specs.lane_f64 inp.now (idx + l))
+    }
+    ensures inside_cos {
+        (l : ℕ) → l < 16 →
+            specs.clane_f64 out_cos.new (idx + l) ≡ specs.sincos64_cos_spec (specs.lane_f64 inp.now (idx + l))
+    }
+    ensures before_sin { (k : ℕ) → k < idx → specs.lane_f64 out_sin.new k ≡ specs.lane_f64 out_sin.old k }
+    ensures before_cos { (k : ℕ) → k < idx → specs.lane_f64 out_cos.new k ≡ specs.lane_f64 out_cos.old k }
+{
+    let (s0, c0) = sincos_f64x4(load_f64x4(inp, idx));
+    let (s1, c1) = sincos_f64x4(load_f64x4(inp, idx + 4));
+    let (s2, c2) = sincos_f64x4(load_f64x4(inp, idx + 8));
+    let (s3, c3) = sincos_f64x4(load_f64x4(inp, idx + 12));
+    store_f64x4(out_sin, idx, s0);
+    store_f64x4(out_sin, idx + 4, s1);
+    store_f64x4(out_sin, idx + 8, s2);
+    store_f64x4(out_sin, idx + 12, s3);
+    store_f64x4(out_cos, idx, c0);
+    store_f64x4(out_cos, idx + 4, c1);
+    store_f64x4(out_cos, idx + 8, c2);
+    store_f64x4(out_cos, idx + 12, c3);
+}
+
+#[inline(always)]
+fn sincos_block8_at_f64(inp: &[f64], out_sin: &mut [f64], out_cos: &mut [f64], idx: usize)
+    requires { length inp.now ≡ length out_sin.old }
+    requires { length inp.now ≡ length out_cos.old }
+    requires { idx + 8 ≤ length inp.now }
+    ensures len_sin { length out_sin.new ≡ length out_sin.old }
+    ensures len_cos { length out_cos.new ≡ length out_cos.old }
+    ensures inside_sin {
+        (l : ℕ) → l < 8 →
+            specs.clane_f64 out_sin.new (idx + l) ≡ specs.sincos64_sin_spec (specs.lane_f64 inp.now (idx + l))
+    }
+    ensures inside_cos {
+        (l : ℕ) → l < 8 →
+            specs.clane_f64 out_cos.new (idx + l) ≡ specs.sincos64_cos_spec (specs.lane_f64 inp.now (idx + l))
+    }
+    ensures before_sin { (k : ℕ) → k < idx → specs.lane_f64 out_sin.new k ≡ specs.lane_f64 out_sin.old k }
+    ensures before_cos { (k : ℕ) → k < idx → specs.lane_f64 out_cos.new k ≡ specs.lane_f64 out_cos.old k }
+{
+    let (s0, c0) = sincos_f64x4(load_f64x4(inp, idx));
+    let (s1, c1) = sincos_f64x4(load_f64x4(inp, idx + 4));
+    store_f64x4(out_sin, idx, s0);
+    store_f64x4(out_sin, idx + 4, s1);
+    store_f64x4(out_cos, idx, c0);
+    store_f64x4(out_cos, idx + 4, c1);
+}
+
+pub fn sincos_f64_batch_scalar(inp: &[f64], out_sin: &mut [f64], out_cos: &mut [f64])
+    requires { length inp.now ≡ length out_sin.old }
+    requires { length inp.now ≡ length out_cos.old }
+    ensures len_sin { length out_sin.new ≡ length out_sin.old }
+    ensures len_cos { length out_cos.new ≡ length out_cos.old }
+    ensures sin_lanes {
+        (k : ℕ) → k < length inp.now →
+            specs.clane_f64 out_sin.new k ≡ specs.sincos64_sin_spec (specs.lane_f64 inp.now k)
+    }
+    ensures cos_lanes {
+        (k : ℕ) → k < length inp.now →
+            specs.clane_f64 out_cos.new k ≡ specs.sincos64_cos_spec (specs.lane_f64 inp.now k)
+    }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    'scal: while i < n {
+        let (s, c) = sincos_f64_scalar(inp[i]);
+        out_sin[i] = s;
+        out_cos[i] = c;
+        i += 1;
+    }
+}
+
+/// Silicon-floor branchless simultaneous batch `sincos(f64)` (16-wide 4x `f64x4` main loop
+/// + 8-wide cleanup + scalar tail). Bit-exact lane-for-lane with `sincos64_{sin,cos}_spec` (`<= 1 ULP`).
+pub fn sincos_f64_batch_floor(inp: &[f64], out_sin: &mut [f64], out_cos: &mut [f64])
+    requires { length inp.now ≡ length out_sin.old }
+    requires { length inp.now ≡ length out_cos.old }
+    ensures len_sin { length out_sin.new ≡ length out_sin.old }
+    ensures len_cos { length out_cos.new ≡ length out_cos.old }
+    ensures sin_lanes {
+        (k : ℕ) → k < length inp.now →
+            specs.clane_f64 out_sin.new k ≡ specs.sincos64_sin_spec (specs.lane_f64 inp.now k)
+    }
+    ensures cos_lanes {
+        (k : ℕ) → k < length inp.now →
+            specs.clane_f64 out_cos.new k ≡ specs.sincos64_cos_spec (specs.lane_f64 inp.now k)
+    }
+{
+    let n = inp.len();
+    let mut i: usize = 0;
+    'vec16: while n - i >= 16 {
+        sincos_block16_at_f64(inp, out_sin, out_cos, i);
+        i += 16;
+    }
+    if n - i >= 8 {
+        sincos_block8_at_f64(inp, out_sin, out_cos, i);
+        i += 8;
+    }
+    'tail: while i < n {
+        let (s, c) = sincos_f64_scalar(inp[i]);
+        out_sin[i] = s;
+        out_cos[i] = c;
+        i += 1;
+    }
+}
+
+// ============================================================================
 // Tests: exact bit-for-bit scalar == floor parity across all edges & tails
 // ============================================================================
 
@@ -1028,4 +1338,127 @@ fn test_f64_floor_all_tails_and_edges()
     assert!(lo[3].is_nan());
     assert_eq!(lo[20].to_bits(), f64::INFINITY.to_bits());
     assert!(lo[22].is_nan());
+}
+
+#[cfg(test)]
+fn f64_ordered_u64(x: f64) -> u64 {
+    let u = x.to_bits();
+    if (u & 0x8000_0000_0000_0000u64) == 0 {
+        u ^ 0x8000_0000_0000_0000u64
+    } else {
+        !u
+    }
+}
+
+#[cfg(test)]
+fn assert_f64_within_1ulp(got: f64, expected_bits: u64)
+    panics_only_if { ⊤ }
+{
+    let a = f64_ordered_u64(got);
+    let b = f64_ordered_u64(f64::from_bits(expected_bits));
+    let diff = if a >= b { a - b } else { b - a };
+    assert!(diff <= 1u64);
+}
+
+#[cfg(test)]
+fn check_sincos_len_f64(a: &[f64; 25], n: usize)
+    requires { n ≤ 25 }
+    panics_only_if { ⊤ }
+{
+    let mut ref_s = [0.0_f64; 25];
+    let mut ref_c = [0.0_f64; 25];
+    let mut out_s = [0.0_f64; 25];
+    let mut out_c = [0.0_f64; 25];
+    sincos_f64_batch_scalar(&a[..n], &mut ref_s[..n], &mut ref_c[..n]);
+    sincos_f64_batch_floor(&a[..n], &mut out_s[..n], &mut out_c[..n]);
+    check_parity_prefix_f64(&out_s, &ref_s, n);
+    check_parity_prefix_f64(&out_c, &ref_c, n);
+}
+
+#[test]
+fn test_sincos_f64_floor_all_tails_edges_and_accuracy()
+    panics_only_if { ⊤ }
+{
+    let edge_a: [f64; 25] = [
+        0.0_f64, -0.0_f64, 0.5_f64, -0.5_f64,
+        1.0_f64, -1.0_f64, 1e-320_f64, -1e-320_f64,
+        f64::from_bits(0x3fe9_21fb_5444_2d18), f64::from_bits(0x3ff9_21fb_5444_2d18),
+        f64::from_bits(0x4002_d97c_7f33_21d2), f64::from_bits(0x4009_21fb_5444_2d18),
+        10.0_f64, -37.95_f64, 100.0_f64, -100.0_f64,
+        20.0_f64, -20.0_f64, 1000.0_f64, -1000.0_f64,
+        f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::from_bits(0xfff8_0000_0000_0001), 0.125_f64,
+    ];
+    let fast_a: [f64; 25] = [
+        0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7853981633974483, 1.0,
+        1.5707963267948966, 2.0, 2.356194490192345, 3.141592653589793,
+        4.0, 5.0, 6.283185307179586, 10.0,
+        -0.5, -1.0, -1.5707963267948966, -3.141592653589793,
+        -10.0, -37.95, 50.0, 100.0, -100.0,
+    ];
+
+    check_sincos_len_f64(&edge_a, 0);
+    check_sincos_len_f64(&edge_a, 1);
+    check_sincos_len_f64(&edge_a, 3);
+    check_sincos_len_f64(&edge_a, 7);
+    check_sincos_len_f64(&edge_a, 8);
+    check_sincos_len_f64(&edge_a, 9);
+    check_sincos_len_f64(&edge_a, 15);
+    check_sincos_len_f64(&edge_a, 16);
+    check_sincos_len_f64(&edge_a, 17);
+    check_sincos_len_f64(&edge_a, 24);
+    check_sincos_len_f64(&edge_a, 25);
+
+    check_sincos_len_f64(&fast_a, 0);
+    check_sincos_len_f64(&fast_a, 1);
+    check_sincos_len_f64(&fast_a, 3);
+    check_sincos_len_f64(&fast_a, 7);
+    check_sincos_len_f64(&fast_a, 8);
+    check_sincos_len_f64(&fast_a, 9);
+    check_sincos_len_f64(&fast_a, 15);
+    check_sincos_len_f64(&fast_a, 16);
+    check_sincos_len_f64(&fast_a, 17);
+    check_sincos_len_f64(&fast_a, 24);
+    check_sincos_len_f64(&fast_a, 25);
+
+    let mut so = [0.0_f64; 25];
+    let mut co = [0.0_f64; 25];
+    sincos_f64_batch_floor(&edge_a, &mut so, &mut co);
+
+    // Exact IEEE-754 special values and odd/even symmetry:
+    assert_eq!(so[0].to_bits(), 0.0_f64.to_bits());
+    assert_eq!(co[0].to_bits(), 1.0_f64.to_bits());
+    assert_eq!(so[1].to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(co[1].to_bits(), 1.0_f64.to_bits());
+    assert_eq!(so[3].to_bits(), (-so[2]).to_bits());
+    assert_eq!(co[3].to_bits(), co[2].to_bits());
+    assert_eq!(so[5].to_bits(), (-so[4]).to_bits());
+    assert_eq!(co[5].to_bits(), co[4].to_bits());
+    assert!(so[20].is_nan());
+    assert!(co[20].is_nan());
+    assert!(so[21].is_nan());
+    assert!(co[21].is_nan());
+    assert!(so[22].is_nan());
+    assert!(co[22].is_nan());
+
+    // <= 1 ULP accuracy checks against 80-digit reference bits across quadrants & [-100, 100]:
+    assert_f64_within_1ulp(so[2], 0x3fde_aee8_744b_05f0);
+    assert_f64_within_1ulp(co[2], 0x3fec_1528_065b_7d50);
+    assert_f64_within_1ulp(so[4], 0x3fea_ed54_8f09_0cee);
+    assert_f64_within_1ulp(co[4], 0x3fe1_4a28_0fb5_068c);
+    assert_f64_within_1ulp(so[8], 0x3fe6_a09e_667f_3bcc);
+    assert_f64_within_1ulp(co[8], 0x3fe6_a09e_667f_3bcd);
+    assert_f64_within_1ulp(so[9], 0x3ff0_0000_0000_0000);
+    assert_f64_within_1ulp(co[9], 0x3c91_a626_3314_5c07);
+    assert_f64_within_1ulp(so[10], 0x3fe6_a09e_667f_3bcd);
+    assert_f64_within_1ulp(co[10], 0xbfe6_a09e_667f_3bcc);
+    assert_f64_within_1ulp(so[11], 0x3ca1_a626_3314_5c07);
+    assert_f64_within_1ulp(co[11], 0xbff0_0000_0000_0000);
+    assert_f64_within_1ulp(so[12], 0xbfe1_689e_f5f3_4f52);
+    assert_f64_within_1ulp(co[12], 0xbfea_d9ac_890c_6b1f);
+    assert_f64_within_1ulp(so[13], 0xbfcf_c720_cc35_e605);
+    assert_f64_within_1ulp(co[13], 0x3fee_ff87_01cb_f318);
+    assert_f64_within_1ulp(so[14], 0xbfe0_3425_b78c_4db8);
+    assert_f64_within_1ulp(co[14], 0x3feb_981d_bf66_5fdf);
+    assert_f64_within_1ulp(so[15], 0x3fe0_3425_b78c_4db8);
+    assert_f64_within_1ulp(co[15], 0x3feb_981d_bf66_5fdf);
 }

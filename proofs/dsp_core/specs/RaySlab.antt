@@ -1,0 +1,109 @@
+-- SPDX-License-Identifier: MIT
+-- Textbook 3D Ray-AABB slab exit geometry over ℚ and IEEE-754 binary64.
+-- Cleanroom derivation from Kay & Kajiya (1986) "Ray Tracing Complex Scenes"
+-- and Williams, Barrus, Morley & Shirley (2005) "An Efficient and Robust
+-- Ray-Box Intersection Algorithm".
+--
+-- For a segment from `p0 = (x0, y0, z0)` inside `[lx, hx] × [ly, hy] × [lz, hz]`
+-- to `p1 = (x1, y1, z1)`, each axis computes the parametric exit fraction `t`
+-- where the segment first crosses its slab face (`0..5`), or `(1, 6)` when `p1`
+-- remains inside `[lo, hi]`. Taking the minimum `t` across all three axes yields
+-- the earliest exit fraction and face (or `(1, FACE_INTERIOR)` if `p1` stays inside).
+
+from Prim.Native.Nat use ℕ
+from Rattle.dsp_core.specs.Lanes use one64
+from RattleIeee.Arithmetic use div, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from reals.Rational.Rat use
+    ltb as ltbQ, ℚ, 𝟙, ◌-◌ as ◌-ℚ◌, ◌/◌ as ◌/ℚ◌
+from std.Bool use cond
+
+-- Face indices 0..5 for the six AABB faces and sentinel 6 when the endpoint stays inside.
+abbrev pub FACE_XLO : ℕ
+FACE_XLO = 0
+
+abbrev pub FACE_XHI : ℕ
+FACE_XHI = 1
+
+abbrev pub FACE_YLO : ℕ
+FACE_YLO = 2
+
+abbrev pub FACE_YHI : ℕ
+FACE_YHI = 3
+
+abbrev pub FACE_ZLO : ℕ
+FACE_ZLO = 4
+
+abbrev pub FACE_ZHI : ℕ
+FACE_ZHI = 5
+
+abbrev pub FACE_INTERIOR : ℕ
+FACE_INTERIOR = 6
+
+-- ============================================================================
+-- 1. Exact rational (ℚ) 3D Ray-AABB slab exit model
+-- ============================================================================
+
+-- 1D slab exit fraction along one axis:
+--   p1 < lo  => (lo - p0) / (p1 - p0)
+--   hi < p1  => (hi - p0) / (p1 - p0)
+--   otherwise => 1 (no exit on this axis)
+abbrev pub slab_axis_t_q : ℚ → ℚ → ℚ → ℚ → ℚ
+slab_axis_t_q p0 p1 lo hi =
+    cond (ltbQ p1 lo) ((lo -ℚ p0) /ℚ (p1 -ℚ p0))
+      (cond (ltbQ hi p1) ((hi -ℚ p0) /ℚ (p1 -ℚ p0)) 𝟙)
+
+-- 1D slab exit face along one axis (f_lo, f_hi, or FACE_INTERIOR = 6).
+abbrev pub slab_axis_face_q : ℚ → ℚ → ℚ → ℕ → ℕ → ℕ
+slab_axis_face_q p1 lo hi f_lo f_hi =
+    cond (ltbQ p1 lo) f_lo (cond (ltbQ hi p1) f_hi FACE_INTERIOR)
+
+-- Update running earliest exit `(t_best, face_best)` when a candidate exits strictly earlier.
+abbrev pub slab_step_q : (ℚ × ℕ) → ℚ → ℕ → (ℚ × ℕ)
+slab_step_q best t_cand f_cand = cond (ltbQ t_cand best.0) (t_cand, f_cand) best
+
+-- Full 3D Ray-AABB slab exit over ℚ.
+abbrev pub ray_slab_exit_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+    → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+    → (ℚ × ℕ)
+ray_slab_exit_q x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz =
+    let s0 : ℚ × ℕ = (𝟙, FACE_INTERIOR) in
+    let s1 = slab_step_q s0 (slab_axis_t_q x0 x1 lx hx) (slab_axis_face_q x1 lx hx FACE_XLO FACE_XHI) in
+    let s2 = slab_step_q s1 (slab_axis_t_q y0 y1 ly hy) (slab_axis_face_q y1 ly hy FACE_YLO FACE_YHI) in
+    slab_step_q s2 (slab_axis_t_q z0 z1 lz hz) (slab_axis_face_q z1 lz hz FACE_ZLO FACE_ZHI)
+
+-- ============================================================================
+-- 2. IEEE-754 binary64 3D Ray-AABB slab exit model
+-- ============================================================================
+
+-- Slab axis displacement `p1 - p0` in binary64 (denominator of parametric exit fraction).
+abbrev pub ray_slab_denom_f64 : Float → Float → Float
+ray_slab_denom_f64 p0 p1 = sub binary64 p1 p0
+
+-- 1D binary64 slab exit fraction along one axis.
+abbrev pub slab_axis_t_f64 : Float → Float → Float → Float → Float
+slab_axis_t_f64 p0 p1 lo hi =
+    cond (lt p1 lo) (div binary64 (sub binary64 lo p0) (ray_slab_denom_f64 p0 p1))
+      (cond (lt hi p1) (div binary64 (sub binary64 hi p0) (ray_slab_denom_f64 p0 p1)) one64)
+
+-- 1D binary64 slab exit face along one axis.
+abbrev pub slab_axis_face_f64 : Float → Float → Float → ℕ → ℕ → ℕ
+slab_axis_face_f64 p1 lo hi f_lo f_hi =
+    cond (lt p1 lo) f_lo (cond (lt hi p1) f_hi FACE_INTERIOR)
+
+-- Update running earliest binary64 exit `(t_best, face_best)`.
+abbrev pub slab_step_f64 : (Float × ℕ) → Float → ℕ → (Float × ℕ)
+slab_step_f64 best t_cand f_cand = cond (lt t_cand best.0) (t_cand, f_cand) best
+
+-- Full 3D Ray-AABB slab exit over IEEE-754 binary64.
+abbrev pub ray_slab_exit_f64 :
+    Float → Float → Float → Float → Float → Float
+    → Float → Float → Float → Float → Float → Float
+    → (Float × ℕ)
+ray_slab_exit_f64 x0 y0 z0 x1 y1 z1 lx hx ly hy lz hz =
+    let s0 : Float × ℕ = (one64, FACE_INTERIOR) in
+    let s1 = slab_step_f64 s0 (slab_axis_t_f64 x0 x1 lx hx) (slab_axis_face_f64 x1 lx hx FACE_XLO FACE_XHI) in
+    let s2 = slab_step_f64 s1 (slab_axis_t_f64 y0 y1 ly hy) (slab_axis_face_f64 y1 ly hy FACE_YLO FACE_YHI) in
+    slab_step_f64 s2 (slab_axis_t_f64 z0 z1 lz hz) (slab_axis_face_f64 z1 lz hz FACE_ZLO FACE_ZHI)

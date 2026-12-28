@@ -53,3 +53,4 @@ pub mod SortSearch
 pub mod QuadrangleDp
 pub mod Morton
 pub mod TensorProductAlgebra
+pub mod RaySlab

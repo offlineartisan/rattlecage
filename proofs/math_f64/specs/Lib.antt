@@ -16,6 +16,7 @@ from RattleIeee.Convert use of_int
 from RattleIeee.Float use
     Float, binary64, canonical_nan, canonicalize, is_nan, is_sign_negative, neg, with_sign
 from RattleIntegers.Integer use floor_div, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb
 from std.Bool use Bool, cond, false, ◌&&◌, ◌||◌
 from std.Path use ◌≡◌
 
@@ -364,3 +365,146 @@ log64_spec x =
 
 abbrev pub FloorLog64Fast : Float → Type 0
 FloorLog64Fast x = (0x0010000000000000 ≤ to_bits binary64 x) × (to_bits binary64 x < 0x7ff0000000000000)
+
+-- ============================================================================
+-- 5. Cleanroom textbook binary64 simultaneous `sincos` specification
+--    Independently derived from scratch via 80-digit pure-Python Cody-Waite
+--    (1980) 3-part range reduction by pi/2 and degree-7 Remez minimax odd/even
+--    polynomials on [-pi/4, pi/4] evaluated via Estrin FMA.
+--    All 3 Cody-Waite parts of -pi/2 are negative so sin(-0.0) = -0.0 exactly.
+-- ============================================================================
+
+abbrev pub sincos64_inv_pi2 : Float
+sincos64_inv_pi2 = of_bits binary64 0x3fe45f306dc9c883
+
+abbrev pub sincos64_pio2_1 : Float
+sincos64_pio2_1 = of_bits binary64 0xbff921fb54442d18
+
+abbrev pub sincos64_pio2_2 : Float
+sincos64_pio2_2 = of_bits binary64 0xbc91a62633145c06
+
+abbrev pub sincos64_pio2_3 : Float
+sincos64_pio2_3 = of_bits binary64 0xb94c1cd129024e09
+
+abbrev pub sincos64_neg_half : Float
+sincos64_neg_half = of_bits binary64 0xbfe0000000000000
+
+-- Degree-7 minimax P_s(u) ~ (sin(sqrt(u)) - sqrt(u)) / u^(3/2) on [0, (pi/4)^2]
+-- (max equioscillation error 5.224e-24).
+abbrev pub sincos64_s0 : Float
+sincos64_s0 = of_bits binary64 0xbfc5555555555555
+
+abbrev pub sincos64_s1 : Float
+sincos64_s1 = of_bits binary64 0x3f81111111111111
+
+abbrev pub sincos64_s2 : Float
+sincos64_s2 = of_bits binary64 0xbf2a01a01a01a019
+
+abbrev pub sincos64_s3 : Float
+sincos64_s3 = of_bits binary64 0x3ec71de3a556c2c9
+
+abbrev pub sincos64_s4 : Float
+sincos64_s4 = of_bits binary64 0xbe5ae64567e732f0
+
+abbrev pub sincos64_s5 : Float
+sincos64_s5 = of_bits binary64 0x3de61245fb51769e
+
+abbrev pub sincos64_s6 : Float
+sincos64_s6 = of_bits binary64 0xbd6ae7c53dfda8ab
+
+abbrev pub sincos64_s7 : Float
+sincos64_s7 = of_bits binary64 0x3ce9242c5427b710
+
+-- Degree-7 minimax Q_c(u) ~ (cos(sqrt(u)) - 1 + u/2) / u^2 on [0, (pi/4)^2]
+-- (max equioscillation error 2.614e-25).
+abbrev pub sincos64_c0 : Float
+sincos64_c0 = of_bits binary64 0x3fa5555555555555
+
+abbrev pub sincos64_c1 : Float
+sincos64_c1 = of_bits binary64 0xbf56c16c16c16c17
+
+abbrev pub sincos64_c2 : Float
+sincos64_c2 = of_bits binary64 0x3efa01a01a01a019
+
+abbrev pub sincos64_c3 : Float
+sincos64_c3 = of_bits binary64 0xbe927e4fb7789d98
+
+abbrev pub sincos64_c4 : Float
+sincos64_c4 = of_bits binary64 0x3e21eed8eff33710
+
+abbrev pub sincos64_c5 : Float
+sincos64_c5 = of_bits binary64 0xbda9397495454b06
+
+abbrev pub sincos64_c6 : Float
+sincos64_c6 = of_bits binary64 0x3d2ae7ce8eec5abc
+
+abbrev pub sincos64_c7 : Float
+sincos64_c7 = of_bits binary64 0xbca65d2c6ffdc29f
+
+-- 3-part Cody-Waite FMA range reduction, built directly on `dsp_core`'s `cw_reduce_fma64`.
+abbrev pub cw_reduce3_fma64 : Float → Float → Float → Float → Float → Float
+cw_reduce3_fma64 x q c1 c2 c3 = mul_add binary64 q c3 (cw_reduce_fma64 x q c1 c2)
+
+-- Generic degree-7 Estrin FMA polynomial evaluation in binary64.
+abbrev pub poly7_estrin_fma64 :
+    Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+poly7_estrin_fma64 z c0 c1 c2 c3 c4 c5 c6 c7 =
+    let z2 = mul binary64 z z in
+    let z4 = mul binary64 z2 z2 in
+    let p0 = mul_add binary64 z c1 c0 in
+    let p1 = mul_add binary64 z c3 c2 in
+    let p2 = mul_add binary64 z c5 c4 in
+    let p3 = mul_add binary64 z c7 c6 in
+    let q0 = mul_add binary64 z2 p1 p0 in
+    let q1 = mul_add binary64 z2 p3 p2 in
+    mul_add binary64 z4 q1 q0
+
+abbrev pub sincos64_sin_poly : Float → Float
+sincos64_sin_poly r =
+    let ra = with_sign false r in
+    let r2 = mul binary64 ra ra in
+    let ps = poly7_estrin_fma64 r2
+        sincos64_s0 sincos64_s1 sincos64_s2 sincos64_s3
+        sincos64_s4 sincos64_s5 sincos64_s6 sincos64_s7 in
+    let s_mag = mul_add binary64 (mul binary64 ra r2) ps ra in
+    cond (is_sign_negative r) (canonicalize (neg s_mag)) s_mag
+
+abbrev pub sincos64_cos_poly : Float → Float
+sincos64_cos_poly r =
+    let ra = with_sign false r in
+    let r2 = mul binary64 ra ra in
+    let pc = poly7_estrin_fma64 r2
+        sincos64_c0 sincos64_c1 sincos64_c2 sincos64_c3
+        sincos64_c4 sincos64_c5 sincos64_c6 sincos64_c7 in
+    mul_add binary64 r2 (mul_add binary64 r2 pc sincos64_neg_half) f64_one
+
+abbrev pub sincos64_q_swap : Float → Bool
+sincos64_q_swap qm = eqb (bit_and (to_bits binary64 qm) 1) 1
+
+abbrev pub sincos64_sin_neg : Float → Bool
+sincos64_sin_neg qm = eqb (bit_and (to_bits binary64 qm) 2) 2
+
+abbrev pub sincos64_cos_neg : Float → Bool
+sincos64_cos_neg qm = eqb (bit_and ((to_bits binary64 qm + 1) % U64_MOD) 2) 2
+
+abbrev pub sincos64_sin_spec : Float → Float
+sincos64_sin_spec x =
+    let qm = mul_add binary64 x sincos64_inv_pi2 magic_f64 in
+    let qf = sub binary64 qm magic_f64 in
+    let r = cw_reduce3_fma64 x qf sincos64_pio2_1 sincos64_pio2_2 sincos64_pio2_3 in
+    let s = sincos64_sin_poly r in
+    let c = sincos64_cos_poly r in
+    let raw = cond (sincos64_q_swap qm) c s in
+    let out = cond (sincos64_sin_neg qm) (canonicalize (neg raw)) raw in
+    cond (is_nan qm) canonical_nan out
+
+abbrev pub sincos64_cos_spec : Float → Float
+sincos64_cos_spec x =
+    let qm = mul_add binary64 x sincos64_inv_pi2 magic_f64 in
+    let qf = sub binary64 qm magic_f64 in
+    let r = cw_reduce3_fma64 x qf sincos64_pio2_1 sincos64_pio2_2 sincos64_pio2_3 in
+    let s = sincos64_sin_poly r in
+    let c = sincos64_cos_poly r in
+    let raw = cond (sincos64_q_swap qm) s c in
+    let out = cond (sincos64_cos_neg qm) (canonicalize (neg raw)) raw in
+    cond (is_nan qm) canonical_nan out

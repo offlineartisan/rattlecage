@@ -1,6 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+pub mod SincosTheorems
+
 use Prim.Native.Nat as N
 from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements
@@ -13,6 +15,7 @@ from Rattle.dsp_core.specs.Lanes use U64_MOD, clane_f64, lane_f64, lane_z, zero6
 from Rattle.dsp_core.specs.Lemmas.Canon use
     add-canon-l, add-canon-r, canon, canon-idem, canon-neg, canon_cond, div-canon-l, div-canon-r, fma-canon-a,
     fma-canon-b, fma-canon-c, mul-canon-l, mul-canon-r, sqrt-canon, sub-canon-l, sub-canon-r
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use simd_u_eq
 from Rattle.dsp_core.specs.Lemmas.SimdLanes use
     get_or-map-lt, get_or_replicate, simd_mask_bin, simd_z_op, splat_lane_eq, u_bin_lane, u_splat_lane
 from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
@@ -21,14 +24,19 @@ from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
     simd_select64, simd_sqrt64, simd_sub64_cc, simd_sub64_cr, simd_sub64_rc
 use Rattle.math_f64.crate.needs
 from Rattle.math_f64.specs use
-    FloorExp64Fast, FloorHypot64Fast, FloorLog64Fast, cw_reduce_fma64, exp64_c0, exp64_c1,
-    exp64_c10, exp64_c11, exp64_c2, exp64_c3, exp64_c4, exp64_c5, exp64_c6, exp64_c7, exp64_c8,
-    exp64_c9, exp64_hi, exp64_lo, exp64_reduce_q, exp64_reduce_r, exp64_spec, expm1_estrin12_64,
-    f64_min_normal, f64_neg_inf, f64_one, f64_pos_inf, f64_pow54, f64_qnan, f64_to_i64_bits,
-    f64_two, hypot64_spec, hypot_core_fma64, inv_ln2_64, log64_c0, log64_c1, log64_c2,
-    log64_c3, log64_c4, log64_c5, log64_c6, log64_c7, log64_c8, log64_c9, log64_ln2_hi,
+    FloorExp64Fast, FloorHypot64Fast, FloorLog64Fast, cw_reduce3_fma64, cw_reduce_fma64, exp64_c0,
+    exp64_c1, exp64_c10, exp64_c11, exp64_c2, exp64_c3, exp64_c4, exp64_c5, exp64_c6, exp64_c7,
+    exp64_c8, exp64_c9, exp64_hi, exp64_lo, exp64_reduce_q, exp64_reduce_r, exp64_spec,
+    expm1_estrin12_64, f64_min_normal, f64_neg_inf, f64_one, f64_pos_inf, f64_pow54, f64_qnan,
+    f64_to_i64_bits, f64_two, hypot64_spec, hypot_core_fma64, inv_ln2_64, log64_c0, log64_c1,
+    log64_c2, log64_c3, log64_c4, log64_c5, log64_c6, log64_c7, log64_c8, log64_c9, log64_ln2_hi,
     log64_ln2_lo, log64_mantissa_hi, log64_mantissa_lo, log64_reconstruct, log64_spec, magic_f64,
-    magic_i64, neg_ln2_hi64, neg_ln2_lo64, pow2i64_spec, scale_pow2_split64_spec, tanh64_p0,
+    magic_i64, neg_ln2_hi64, neg_ln2_lo64, poly7_estrin_fma64, pow2i64_spec,
+    scale_pow2_split64_spec, sincos64_c0, sincos64_c1, sincos64_c2, sincos64_c3, sincos64_c4,
+    sincos64_c5, sincos64_c6, sincos64_c7, sincos64_cos_neg, sincos64_cos_poly, sincos64_cos_spec,
+    sincos64_inv_pi2, sincos64_neg_half, sincos64_pio2_1, sincos64_pio2_2, sincos64_pio2_3,
+    sincos64_q_swap, sincos64_s0, sincos64_s1, sincos64_s2, sincos64_s3, sincos64_s4, sincos64_s5,
+    sincos64_s6, sincos64_s7, sincos64_sin_neg, sincos64_sin_poly, sincos64_sin_spec, tanh64_p0,
     tanh64_p1, tanh64_p10, tanh64_p11, tanh64_p2, tanh64_p3, tanh64_p4, tanh64_p5, tanh64_p6,
     tanh64_p7, tanh64_p8, tanh64_p9, tanh64_sat, tanh64_small_poly, tanh64_spec, tanh64_thresh
 from RattleFloats.Proofs.Exact use //_pos, //_same, Multiple, fl-val, fl_scaled, step_pos
@@ -2636,3 +2644,511 @@ exp_f64_batch_floor-tail-init known =
           , omega only (ap length w.out-is, known.vec16.invariant.1)
           , λ k lt. ap (λ xs. clane_f64 xs k) w.out-is ∙ known.vec16.invariant.2 k (omega only (lt, w.i-is)) )
     ]
+
+-- ============================================================================
+-- Section 9: Cleanroom binary64 simultaneous `sincos` 0-ULP scalar ≡ SIMD proofs
+-- ============================================================================
+
+f64f_poly7_estrin_fma_canon :
+    (z c0 c1 c2 c3 c4 c5 c6 c7 : Float)
+    → poly7_estrin_fma64 (canonicalize z) c0 c1 c2 c3 c4 c5 c6 c7
+      ≡ poly7_estrin_fma64 z c0 c1 c2 c3 c4 c5 c6 c7
+f64f_poly7_estrin_fma_canon z c0 c1 c2 c3 c4 c5 c6 c7 =
+    grind only (mul-canon-l, mul-canon-r, fma-canon-a)
+
+f64f_sincos_sin_poly_canon : (r : Float) → sincos64_sin_poly (canonicalize r) ≡ sincos64_sin_poly r
+f64f_sincos_sin_poly_canon (fin _ _ _) = refl
+f64f_sincos_sin_poly_canon (inf _) = refl
+f64f_sincos_sin_poly_canon (nan false _ _) = refl
+f64f_sincos_sin_poly_canon (nan true _ _) = refl
+
+f64f_sincos_cos_poly_canon : (r : Float) → sincos64_cos_poly (canonicalize r) ≡ sincos64_cos_poly r
+f64f_sincos_cos_poly_canon (fin _ _ _) = refl
+f64f_sincos_cos_poly_canon (inf _) = refl
+f64f_sincos_cos_poly_canon (nan _ _ _) = refl
+
+f64f_sincos_sin_poly_nan : (r : Float) → is_nan r ≡ true → sincos64_sin_poly r ≡ canonical_nan
+f64f_sincos_sin_poly_nan (fin _ _ _) h = absurd (cc only h)
+f64f_sincos_sin_poly_nan (inf _) h = absurd (cc only h)
+f64f_sincos_sin_poly_nan (nan false _ _) _ = refl
+f64f_sincos_sin_poly_nan (nan true _ _) _ = refl
+
+f64f_sincos_cos_poly_nan : (r : Float) → is_nan r ≡ true → sincos64_cos_poly r ≡ canonical_nan
+f64f_sincos_cos_poly_nan (fin _ _ _) h = absurd (cc only h)
+f64f_sincos_cos_poly_nan (inf _) h = absurd (cc only h)
+f64f_sincos_cos_poly_nan (nan _ _ _) _ = refl
+
+f64f_cw_reduce3_nan_q :
+    (x q c1 c2 c3 : Float) → is_nan q ≡ true → is_nan (cw_reduce3_fma64 x q c1 c2 c3) ≡ true
+f64f_cw_reduce3_nan_q _ (fin _ _ _) _ _ _ h = absurd (cc only h)
+f64f_cw_reduce3_nan_q _ (inf _) _ _ _ h = absurd (cc only h)
+f64f_cw_reduce3_nan_q _ (nan _ _ _) _ _ _ _ = refl
+
+f64f_sub_nan_l : (a b : Float) → is_nan a ≡ true → is_nan (sub binary64 a b) ≡ true
+f64f_sub_nan_l (fin _ _ _) _ h = absurd (cc only h)
+f64f_sub_nan_l (inf _) _ h = absurd (cc only h)
+f64f_sub_nan_l (nan _ _ _) _ _ = refl
+
+f64f_cond_same_canon : (b : Bool) (x y : Float) → canonicalize x ≡ canonical_nan → canonicalize y ≡ canonical_nan → canonicalize (cond b x y) ≡ canonical_nan
+f64f_cond_same_canon true _ _ hx _ = hx
+f64f_cond_same_canon false _ _ _ hy = hy
+
+f64f_cond_neg_canon_nan : (b : Bool) (x : Float) → canonicalize x ≡ canonical_nan → canonicalize (cond b (neg x) x) ≡ canonical_nan
+f64f_cond_neg_canon_nan true x hx = sym (canon-neg x) ∙ ap (λ v. canonicalize (neg v)) hx
+f64f_cond_neg_canon_nan false _ hx = hx
+
+f64f_fma_canon_abc :
+    (a b c : Float)
+    → mul_add binary64 a b c ≡ mul_add binary64 (canonicalize a) (canonicalize b) (canonicalize c)
+f64f_fma_canon_abc a b c =
+    sym (fma-canon-a binary64 a b c)
+    ∙ sym (fma-canon-b binary64 (canonicalize a) b c)
+    ∙ sym (fma-canon-c binary64 (canonicalize a) (canonicalize b) c)
+
+f64f_fma_canon_ab :
+    (a b c : Float)
+    → mul_add binary64 a b c ≡ mul_add binary64 (canonicalize a) (canonicalize b) c
+f64f_fma_canon_ab a b c =
+    sym (fma-canon-a binary64 a b c)
+    ∙ sym (fma-canon-b binary64 (canonicalize a) b c)
+
+f64f_fma_canon_ac :
+    (a b c : Float)
+    → mul_add binary64 a b c ≡ mul_add binary64 (canonicalize a) b (canonicalize c)
+f64f_fma_canon_ac a b c =
+    sym (fma-canon-a binary64 a b c)
+    ∙ sym (fma-canon-c binary64 (canonicalize a) b c)
+
+f64f_cw_canon_q :
+    (x q c1 c2 : Float)
+    → cw_reduce_fma64 x q c1 c2 ≡ cw_reduce_fma64 x (canonicalize q) c1 c2
+f64f_cw_canon_q x q c1 c2 =
+    sym (fma-canon-a binary64 q c2 (mul_add binary64 q c1 x))
+    ∙ ap (λ v. mul_add binary64 (canonicalize q) c2 v) (sym (fma-canon-a binary64 q c1 x))
+
+pub poly7_estrin_fma_f64x4-returns {𝓁} : needs.poly7_estrin_fma_f64x4-returns-goal {𝓁}
+poly7_estrin_fma_f64x4-returns known l lt =
+    let z = lane_f64 known.args.z l in
+    let hz2 = simd_mul64 known.args.z known.args.z known.mul-z2.result l known.mul-z2.ensures.value omega omega in
+    let hz4 = simd_mul64_cc known.mul-z2.result known.mul-z2.result known.mul-z4.result l known.mul-z4.ensures.value omega omega in
+    let hc1 = splat_lane_eq 4 known.args.c1 known.splat.result l known.splat.ensures.value lt in
+    let hc0 = splat_lane_eq 4 known.args.c0 known.splat-2.result l known.splat-2.ensures.value lt in
+    let hp0 = simd_fma64 known.args.z known.splat.result known.splat-2.result known.mul_add-p0.result l known.mul_add-p0.ensures.value omega omega omega in
+    let hc3 = splat_lane_eq 4 known.args.c3 known.splat-3.result l known.splat-3.ensures.value lt in
+    let hc2 = splat_lane_eq 4 known.args.c2 known.splat-4.result l known.splat-4.ensures.value lt in
+    let hp1 = simd_fma64 known.args.z known.splat-3.result known.splat-4.result known.mul_add-p1.result l known.mul_add-p1.ensures.value omega omega omega in
+    let hc5 = splat_lane_eq 4 known.args.c5 known.splat-5.result l known.splat-5.ensures.value lt in
+    let hc4 = splat_lane_eq 4 known.args.c4 known.splat-6.result l known.splat-6.ensures.value lt in
+    let hp2 = simd_fma64 known.args.z known.splat-5.result known.splat-6.result known.mul_add-p2.result l known.mul_add-p2.ensures.value omega omega omega in
+    let hc7 = splat_lane_eq 4 known.args.c7 known.splat-7.result l known.splat-7.ensures.value lt in
+    let hc6 = splat_lane_eq 4 known.args.c6 known.splat-8.result l known.splat-8.ensures.value lt in
+    let hp3 = simd_fma64 known.args.z known.splat-7.result known.splat-8.result known.mul_add-p3.result l known.mul_add-p3.ensures.value omega omega omega in
+    let hq0 = simd_fma64 known.mul-z2.result known.mul_add-p1.result known.mul_add-p0.result known.mul_add-q0.result l known.mul_add-q0.ensures.value omega omega omega in
+    let hq1 = simd_fma64 known.mul-z2.result known.mul_add-p3.result known.mul_add-p2.result known.mul_add-q1.result l known.mul_add-q1.ensures.value omega omega omega in
+    let hres = simd_fma64 known.mul-z4.result known.mul_add-q1.result known.mul_add-q0.result known.mul_add.result l known.mul_add.ensures.value omega omega omega in
+    let z2_s = mul binary64 z z in
+    let z4_s = mul binary64 z2_s z2_s in
+    let p0_s = mul_add binary64 z known.args.c1 known.args.c0 in
+    let p1_s = mul_add binary64 z known.args.c3 known.args.c2 in
+    let p2_s = mul_add binary64 z known.args.c5 known.args.c4 in
+    let p3_s = mul_add binary64 z known.args.c7 known.args.c6 in
+    let q0_s = mul_add binary64 z2_s p1_s p0_s in
+    let q1_s = mul_add binary64 z2_s p3_s p2_s in
+    let ez4 : clane_f64 known.mul-z4.result l ≡ z4_s = hz4 ∙ grind_qf only hz2 in
+    let ep0 : clane_f64 known.mul_add-p0.result l ≡ p0_s = hp0 ∙ grind_qf only (hc1, hc0) in
+    let ep1 : clane_f64 known.mul_add-p1.result l ≡ p1_s = hp1 ∙ grind_qf only (hc3, hc2) in
+    let ep2 : clane_f64 known.mul_add-p2.result l ≡ p2_s = hp2 ∙ grind_qf only (hc5, hc4) in
+    let ep3 : clane_f64 known.mul_add-p3.result l ≡ p3_s = hp3 ∙ grind_qf only (hc7, hc6) in
+    let eq0 : clane_f64 known.mul_add-q0.result l ≡ q0_s =
+      hq0 ∙ f64f_fma_canon_abc (lane_f64 known.mul-z2.result l) (lane_f64 known.mul_add-p1.result l) (lane_f64 known.mul_add-p0.result l)
+      ∙ grind_qf only (hz2, ep1, ep0) in
+    let eq1 : clane_f64 known.mul_add-q1.result l ≡ q1_s =
+      hq1 ∙ f64f_fma_canon_abc (lane_f64 known.mul-z2.result l) (lane_f64 known.mul_add-p3.result l) (lane_f64 known.mul_add-p2.result l)
+      ∙ grind_qf only (hz2, ep3, ep2) in
+    hres ∙ f64f_fma_canon_abc (lane_f64 known.mul-z4.result l) (lane_f64 known.mul_add-q1.result l) (lane_f64 known.mul_add-q0.result l)
+    ∙ grind_qf only (ez4, eq1, eq0)
+
+pub sincos_poly_f64x4-returns-clause-sin_p {𝓁} : needs.sincos_poly_f64x4-returns-clause-sin_p-goal {𝓁}
+sincos_poly_f64x4-returns-clause-sin_p known l lt =
+    let r_l = lane_f64 known.args.r l in
+    let hfit_r : T (fits binary64 r_l) =
+      subst (λ v. T (fits binary64 v)) (f64f_get_or_def_irrel known.args.r l _ canonical_nan omega) (known.ranges.r-lanes l lt).0 in
+    let hrb = known.f64f_f64x4_to_u64x4-rb.ensures.value l lt in
+    let hmask = u_splat_lane 4 0x8000000000000000 l known.splat.result known.splat.ensures.value lt in
+    let hrsgn = u_bin_lane bit_and known.f64f_f64x4_to_u64x4-rb.result known.splat.result known.bitand-r_sign.result l known.bitand-r_sign.ensures.value omega omega in
+    let hra = simd_abs64 known.args.r known.abs-ra.result l known.abs-ra.ensures.value omega in
+    let hr2 = simd_mul64 known.abs-ra.result known.abs-ra.result known.mul-r2.result l known.mul-r2.ensures.value omega omega in
+    let hr2' : clane_f64 known.mul-r2.result l ≡ mul binary64 (with_sign false r_l) (with_sign false r_l) =
+      grind_qf only (hr2, hra) in
+    let hps_raw = known.poly7_estrin_fma_f64x4-ps.ensures.value l lt in
+    let hps : clane_f64 known.poly7_estrin_fma_f64x4-ps.result l
+        ≡ poly7_estrin_fma64 (mul binary64 (with_sign false r_l) (with_sign false r_l))
+            sincos64_s0 sincos64_s1 sincos64_s2 sincos64_s3 sincos64_s4 sincos64_s5 sincos64_s6 sincos64_s7 =
+      hps_raw
+      ∙ sym (f64f_poly7_estrin_fma_canon (lane_f64 known.mul-r2.result l) _ _ _ _ _ _ _ _)
+      ∙ grind_qf only (hr2', known.from_bits.ensures.value, known.from_bits-2.ensures.value,
+          known.from_bits-3.ensures.value, known.from_bits-4.ensures.value,
+          known.from_bits-5.ensures.value, known.from_bits-6.ensures.value,
+          known.from_bits-7.ensures.value, known.from_bits-8.ensures.value) in
+    let hr3 = simd_mul64_rc known.abs-ra.result known.mul-r2.result known.mul.result l known.mul.ensures.value omega omega in
+    let hr3' : clane_f64 known.mul.result l ≡ mul binary64 (with_sign false r_l) (mul binary64 (with_sign false r_l) (with_sign false r_l)) =
+      grind_qf only (hr3, hra, hr2') in
+    let hsmag_raw = simd_fma64 known.mul.result known.poly7_estrin_fma_f64x4-ps.result known.abs-ra.result known.mul_add-s_mag.result l known.mul_add-s_mag.ensures.value omega omega omega in
+    let hsmag : clane_f64 known.mul_add-s_mag.result l
+        ≡ mul_add binary64 (mul binary64 (with_sign false r_l) (mul binary64 (with_sign false r_l) (with_sign false r_l)))
+            (poly7_estrin_fma64 (mul binary64 (with_sign false r_l) (with_sign false r_l))
+              sincos64_s0 sincos64_s1 sincos64_s2 sincos64_s3 sincos64_s4 sincos64_s5 sincos64_s6 sincos64_s7)
+            (with_sign false r_l) =
+      hsmag_raw
+      ∙ f64f_fma_canon_ab (lane_f64 known.mul.result l) (lane_f64 known.poly7_estrin_fma_f64x4-ps.result l) (lane_f64 known.abs-ra.result l)
+      ∙ grind_qf only (hr3', hps, hra) in
+    let hsmag_b = known.f64f_f64x4_to_u64x4.ensures.value l lt in
+    let hxor = u_bin_lane bit_xor known.bitand-r_sign.result known.f64f_f64x4_to_u64x4.result known.bitxor.result l known.bitxor.ensures.value omega omega in
+    let hs_of = known.f64f_u64x4_to_f64x4-s.ensures.value l lt in
+    let hfit_smag : T (fits binary64 (lane_f64 known.mul_add-s_mag.result l)) =
+      subst (λ v. T (fits binary64 v)) (f64f_get_or_def_irrel known.mul_add-s_mag.result l _ canonical_nan omega) (known.mul_add-s_mag.range-lanes l lt).0 in
+    let hs_eq : clane_f64 known.f64f_u64x4_to_f64x4-s.result l
+        ≡ cond (is_sign_negative r_l) (canonicalize (neg (lane_f64 known.mul_add-s_mag.result l))) (clane_f64 known.mul_add-s_mag.result l) =
+      ap canonicalize (grind_qf only (hs_of, hxor, hrsgn, hmask, hrb, hsmag_b))
+      ∙ f64f_sign_xor_eq r_l (lane_f64 known.mul_add-s_mag.result l) hfit_r hfit_smag in
+    let hcn = sym (canon-neg (lane_f64 known.mul_add-s_mag.result l)) in
+    grind_qf only (hs_eq, hcn, hsmag)
+
+pub sincos_poly_f64x4-returns-clause-cos_p {𝓁} : needs.sincos_poly_f64x4-returns-clause-cos_p-goal {𝓁}
+sincos_poly_f64x4-returns-clause-cos_p known l lt =
+    let r_l = lane_f64 known.args.r l in
+    let hra = simd_abs64 known.args.r known.abs-ra.result l known.abs-ra.ensures.value omega in
+    let hr2 = simd_mul64 known.abs-ra.result known.abs-ra.result known.mul-r2.result l known.mul-r2.ensures.value omega omega in
+    let hr2' : clane_f64 known.mul-r2.result l ≡ mul binary64 (with_sign false r_l) (with_sign false r_l) =
+      grind_qf only (hr2, hra) in
+    let hpc_raw = known.poly7_estrin_fma_f64x4-pc.ensures.value l lt in
+    let hpc : clane_f64 known.poly7_estrin_fma_f64x4-pc.result l
+        ≡ poly7_estrin_fma64 (mul binary64 (with_sign false r_l) (with_sign false r_l))
+            sincos64_c0 sincos64_c1 sincos64_c2 sincos64_c3 sincos64_c4 sincos64_c5 sincos64_c6 sincos64_c7 =
+      hpc_raw
+      ∙ sym (f64f_poly7_estrin_fma_canon (lane_f64 known.mul-r2.result l) _ _ _ _ _ _ _ _)
+      ∙ grind_qf only (hr2', known.from_bits-9.ensures.value, known.from_bits-10.ensures.value,
+          known.from_bits-11.ensures.value, known.from_bits-12.ensures.value,
+          known.from_bits-13.ensures.value, known.from_bits-14.ensures.value,
+          known.from_bits-15.ensures.value, known.from_bits-16.ensures.value) in
+    let hnh = splat_lane_eq 4 sincos64_neg_half known.splat-2.result l
+      (known.splat-2.ensures.value ∙ ap (replicate 4) known.from_bits-17.ensures.value) lt in
+    let h1 = splat_lane_eq 4 f64_one known.splat-3.result l known.splat-3.ensures.value lt in
+    let h_in = simd_fma64 known.mul-r2.result known.poly7_estrin_fma_f64x4-pc.result known.splat-2.result known.mul_add.result l known.mul_add.ensures.value omega omega omega in
+    let h_in' : clane_f64 known.mul_add.result l
+        ≡ mul_add binary64 (mul binary64 (with_sign false r_l) (with_sign false r_l))
+            (poly7_estrin_fma64 (mul binary64 (with_sign false r_l) (with_sign false r_l))
+              sincos64_c0 sincos64_c1 sincos64_c2 sincos64_c3 sincos64_c4 sincos64_c5 sincos64_c6 sincos64_c7)
+            sincos64_neg_half =
+      h_in ∙ f64f_fma_canon_ab (lane_f64 known.mul-r2.result l) (lane_f64 known.poly7_estrin_fma_f64x4-pc.result l) (lane_f64 known.splat-2.result l)
+      ∙ grind_qf only (hr2', hpc, hnh) in
+    let hc = simd_fma64 known.mul-r2.result known.mul_add.result known.splat-3.result known.mul_add-c.result l known.mul_add-c.ensures.value omega omega omega in
+    hc ∙ f64f_fma_canon_ab (lane_f64 known.mul-r2.result l) (lane_f64 known.mul_add.result l) (lane_f64 known.splat-3.result l)
+    ∙ grind_qf only (hr2', h_in', h1)
+
+pub sincos_f64x4-returns-clause-sin_lanes {𝓁} : needs.sincos_f64x4-returns-clause-sin_lanes-goal {𝓁}
+sincos_f64x4-returns-clause-sin_lanes known l lt =
+    let x = lane_f64 known.args.x l in
+    let hmag = splat_lane_eq 4 magic_f64 known.splat-magic_v.result l known.splat-magic_v.ensures.value lt in
+    let hinv = splat_lane_eq 4 sincos64_inv_pi2 known.splat.result l
+      (known.splat.ensures.value ∙ ap (replicate 4) known.from_bits.ensures.value) lt in
+    let hqm_raw = simd_fma64 known.args.x known.splat.result known.splat-magic_v.result known.mul_add-qm.result l known.mul_add-qm.ensures.value omega omega omega in
+    let qm_spec = mul_add binary64 x sincos64_inv_pi2 magic_f64 in
+    let hqm : clane_f64 known.mul_add-qm.result l ≡ qm_spec = grind_qf only (hqm_raw, hinv, hmag) in
+    let hqf_raw = simd_sub64_cr known.mul_add-qm.result known.splat-magic_v.result known.sub-qf.result l known.sub-qf.ensures.value omega omega in
+    let qf_spec = sub binary64 qm_spec magic_f64 in
+    let hqf : clane_f64 known.sub-qf.result l ≡ qf_spec = grind_qf only (hqf_raw, hqm, hmag) in
+    let hc1 = splat_lane_eq 4 sincos64_pio2_1 known.splat-2.result l
+      (known.splat-2.ensures.value ∙ ap (replicate 4) known.from_bits-2.ensures.value) lt in
+    let hc2 = splat_lane_eq 4 sincos64_pio2_2 known.splat-3.result l
+      (known.splat-3.ensures.value ∙ ap (replicate 4) known.from_bits-3.ensures.value) lt in
+    let hc3 = splat_lane_eq 4 sincos64_pio2_3 known.splat-4.result l
+      (known.splat-4.ensures.value ∙ ap (replicate 4) known.from_bits-4.ensures.value) lt in
+    let ht2_raw = known.cw_reduce_fma_f64x4-t2.ensures.value l lt in
+    let ht2 : clane_f64 known.cw_reduce_fma_f64x4-t2.result l ≡ cw_reduce_fma64 x qf_spec sincos64_pio2_1 sincos64_pio2_2 =
+      ht2_raw
+      ∙ f64f_cw_canon_q x (lane_f64 known.sub-qf.result l) (lane_f64 known.splat-2.result l) (lane_f64 known.splat-3.result l)
+      ∙ grind_qf only (hqf, hc1, hc2) in
+    let hr_raw = simd_fma64 known.sub-qf.result known.splat-4.result known.cw_reduce_fma_f64x4-t2.result known.mul_add-r.result l known.mul_add-r.ensures.value omega omega omega in
+    let r_spec = cw_reduce3_fma64 x qf_spec sincos64_pio2_1 sincos64_pio2_2 sincos64_pio2_3 in
+    let hr : clane_f64 known.mul_add-r.result l ≡ r_spec =
+      hr_raw ∙ f64f_fma_canon_ac (lane_f64 known.sub-qf.result l) (lane_f64 known.splat-4.result l) (lane_f64 known.cw_reduce_fma_f64x4-t2.result l)
+      ∙ grind_qf only (hqf, hc3, ht2) in
+    let hs : clane_f64 known.sincos_poly_f64x4-s.result.0 l ≡ sincos64_sin_poly r_spec =
+      known.sincos_poly_f64x4-s.ensures.sin_p l lt
+      ∙ sym (f64f_sincos_sin_poly_canon (lane_f64 known.mul_add-r.result l))
+      ∙ ap sincos64_sin_poly hr in
+    let hc : clane_f64 known.sincos_poly_f64x4-s.result.1 l ≡ sincos64_cos_poly r_spec =
+      known.sincos_poly_f64x4-s.ensures.cos_p l lt
+      ∙ sym (f64f_sincos_cos_poly_canon (lane_f64 known.mul_add-r.result l))
+      ∙ ap sincos64_cos_poly hr in
+    let hswap_len : l < length (bools known.simd_eq-swap.result) =
+      omega only (ap length known.simd_eq-swap.ensures.value, length-zip_with _ known.bitand.result known.splat-one_u.result, known.bitand.range-length, known.splat-one_u.range-length, lt) in
+    let hsraw = simd_select64 known.simd_eq-swap.result known.sincos_poly_f64x4-s.result.1 known.sincos_poly_f64x4-s.result.0 known.select-s_raw.result l known.select-s_raw.ensures.value hswap_len omega omega in
+    let hsflip_len : l < length (bools known.simd_eq-s_flip.result) =
+      omega only (ap length known.simd_eq-s_flip.ensures.value, length-zip_with _ known.bitand-2.result known.splat-two_u.result, known.bitand-2.range-length, known.splat-two_u.range-length, lt) in
+    let hneg = simd_neg64 known.select-s_raw.result known.neg.result l known.neg.ensures.value omega in
+    let hsout = simd_select64 known.simd_eq-s_flip.result known.neg.result known.select-s_raw.result known.select-s_out.result l known.select-s_out.ensures.value hsflip_len omega omega in
+    elim (is_nan qm_spec) as (λ b. is_nan qm_spec ≡ b → clane_f64 known.select-s_out.result l ≡ sincos64_sin_spec x) [
+      | true ↦ λ hnan.
+          let hnan_qf : is_nan qf_spec ≡ true = f64f_sub_nan_l qm_spec magic_f64 hnan in
+          let hnan_r : is_nan r_spec ≡ true = f64f_cw_reduce3_nan_q x qf_spec sincos64_pio2_1 sincos64_pio2_2 sincos64_pio2_3 hnan_qf in
+          let hs_nan : clane_f64 known.sincos_poly_f64x4-s.result.0 l ≡ canonical_nan = hs ∙ f64f_sincos_sin_poly_nan r_spec hnan_r in
+          let hc_nan : clane_f64 known.sincos_poly_f64x4-s.result.1 l ≡ canonical_nan = hc ∙ f64f_sincos_cos_poly_nan r_spec hnan_r in
+          let hraw_nan : clane_f64 known.select-s_raw.result l ≡ canonical_nan =
+            ap canonicalize hsraw ∙ f64f_cond_same_canon (get_or (bools known.simd_eq-swap.result) l false) _ _ hc_nan hs_nan in
+          let hout_nan : clane_f64 known.select-s_out.result l ≡ canonical_nan =
+            ap canonicalize (hsout ∙ ap (λ v. cond (get_or (bools known.simd_eq-s_flip.result) l false) v (lane_f64 known.select-s_raw.result l)) hneg)
+            ∙ f64f_cond_neg_canon_nan (get_or (bools known.simd_eq-s_flip.result) l false) (lane_f64 known.select-s_raw.result l) hraw_nan in
+          grind_qf only (hout_nan, hnan)
+      | false ↦ λ hnn.
+          let hqm_ex : lane_f64 known.mul_add-qm.result l ≡ qm_spec =
+            f64f_canon_not_nan (lane_f64 known.mul_add-qm.result l) qm_spec hqm hnn in
+          let hqb = known.f64f_f64x4_to_u64x4-qb.ensures.value l lt ∙ ap (to_bits binary64) hqm_ex in
+          let h1u = u_splat_lane 4 1 l known.splat-one_u.result known.splat-one_u.ensures.value lt in
+          let h2u = u_splat_lane 4 2 l known.splat-two_u.result known.splat-two_u.ensures.value lt in
+          let hand1 = u_bin_lane bit_and known.f64f_f64x4_to_u64x4-qb.result known.splat-one_u.result known.bitand.result l known.bitand.ensures.value omega omega in
+          let hswap = simd_u_eq known.bitand.result known.splat-one_u.result known.simd_eq-swap.result l known.simd_eq-swap.ensures.value omega omega in
+          let hswap' : get_or (bools known.simd_eq-swap.result) l false ≡ sincos64_q_swap qm_spec =
+            grind_qf only (hswap, hand1, hqb, h1u) in
+          let hand2 = u_bin_lane bit_and known.f64f_f64x4_to_u64x4-qb.result known.splat-two_u.result known.bitand-2.result l known.bitand-2.ensures.value omega omega in
+          let hsflip = simd_u_eq known.bitand-2.result known.splat-two_u.result known.simd_eq-s_flip.result l known.simd_eq-s_flip.ensures.value omega omega in
+          let hsflip' : get_or (bools known.simd_eq-s_flip.result) l false ≡ sincos64_sin_neg qm_spec =
+            grind_qf only (hsflip, hand2, hqb, h2u) in
+          let hsraw_c : clane_f64 known.select-s_raw.result l ≡ cond (sincos64_q_swap qm_spec) (sincos64_cos_poly r_spec) (sincos64_sin_poly r_spec) =
+            ap canonicalize hsraw
+            ∙ canon_cond (get_or (bools known.simd_eq-swap.result) l false) _ _
+            ∙ grind_qf only (hswap', hs, hc) in
+          let hcn = sym (canon-neg (lane_f64 known.select-s_raw.result l)) in
+          let hsout_c =
+            ap canonicalize (hsout ∙ ap (λ v. cond (get_or (bools known.simd_eq-s_flip.result) l false) v (lane_f64 known.select-s_raw.result l)) hneg)
+            ∙ canon_cond (get_or (bools known.simd_eq-s_flip.result) l false) _ _ in
+          grind_qf only (hsout_c, hsflip', hcn, hsraw_c, hnn)
+    ] refl
+
+pub sincos_f64x4-returns-clause-cos_lanes {𝓁} : needs.sincos_f64x4-returns-clause-cos_lanes-goal {𝓁}
+sincos_f64x4-returns-clause-cos_lanes known l lt =
+    let x = lane_f64 known.args.x l in
+    let hmag = splat_lane_eq 4 magic_f64 known.splat-magic_v.result l known.splat-magic_v.ensures.value lt in
+    let hinv = splat_lane_eq 4 sincos64_inv_pi2 known.splat.result l
+      (known.splat.ensures.value ∙ ap (replicate 4) known.from_bits.ensures.value) lt in
+    let hqm_raw = simd_fma64 known.args.x known.splat.result known.splat-magic_v.result known.mul_add-qm.result l known.mul_add-qm.ensures.value omega omega omega in
+    let qm_spec = mul_add binary64 x sincos64_inv_pi2 magic_f64 in
+    let hqm : clane_f64 known.mul_add-qm.result l ≡ qm_spec = grind_qf only (hqm_raw, hinv, hmag) in
+    let hqf_raw = simd_sub64_cr known.mul_add-qm.result known.splat-magic_v.result known.sub-qf.result l known.sub-qf.ensures.value omega omega in
+    let qf_spec = sub binary64 qm_spec magic_f64 in
+    let hqf : clane_f64 known.sub-qf.result l ≡ qf_spec = grind_qf only (hqf_raw, hqm, hmag) in
+    let hc1 = splat_lane_eq 4 sincos64_pio2_1 known.splat-2.result l
+      (known.splat-2.ensures.value ∙ ap (replicate 4) known.from_bits-2.ensures.value) lt in
+    let hc2 = splat_lane_eq 4 sincos64_pio2_2 known.splat-3.result l
+      (known.splat-3.ensures.value ∙ ap (replicate 4) known.from_bits-3.ensures.value) lt in
+    let hc3 = splat_lane_eq 4 sincos64_pio2_3 known.splat-4.result l
+      (known.splat-4.ensures.value ∙ ap (replicate 4) known.from_bits-4.ensures.value) lt in
+    let ht2_raw = known.cw_reduce_fma_f64x4-t2.ensures.value l lt in
+    let ht2 : clane_f64 known.cw_reduce_fma_f64x4-t2.result l ≡ cw_reduce_fma64 x qf_spec sincos64_pio2_1 sincos64_pio2_2 =
+      ht2_raw
+      ∙ f64f_cw_canon_q x (lane_f64 known.sub-qf.result l) (lane_f64 known.splat-2.result l) (lane_f64 known.splat-3.result l)
+      ∙ grind_qf only (hqf, hc1, hc2) in
+    let hr_raw = simd_fma64 known.sub-qf.result known.splat-4.result known.cw_reduce_fma_f64x4-t2.result known.mul_add-r.result l known.mul_add-r.ensures.value omega omega omega in
+    let r_spec = cw_reduce3_fma64 x qf_spec sincos64_pio2_1 sincos64_pio2_2 sincos64_pio2_3 in
+    let hr : clane_f64 known.mul_add-r.result l ≡ r_spec =
+      hr_raw ∙ f64f_fma_canon_ac (lane_f64 known.sub-qf.result l) (lane_f64 known.splat-4.result l) (lane_f64 known.cw_reduce_fma_f64x4-t2.result l)
+      ∙ grind_qf only (hqf, hc3, ht2) in
+    let hs : clane_f64 known.sincos_poly_f64x4-s.result.0 l ≡ sincos64_sin_poly r_spec =
+      known.sincos_poly_f64x4-s.ensures.sin_p l lt
+      ∙ sym (f64f_sincos_sin_poly_canon (lane_f64 known.mul_add-r.result l))
+      ∙ ap sincos64_sin_poly hr in
+    let hc : clane_f64 known.sincos_poly_f64x4-s.result.1 l ≡ sincos64_cos_poly r_spec =
+      known.sincos_poly_f64x4-s.ensures.cos_p l lt
+      ∙ sym (f64f_sincos_cos_poly_canon (lane_f64 known.mul_add-r.result l))
+      ∙ ap sincos64_cos_poly hr in
+    let hswap_len : l < length (bools known.simd_eq-swap.result) =
+      omega only (ap length known.simd_eq-swap.ensures.value, length-zip_with _ known.bitand.result known.splat-one_u.result, known.bitand.range-length, known.splat-one_u.range-length, lt) in
+    let hcraw = simd_select64 known.simd_eq-swap.result known.sincos_poly_f64x4-s.result.0 known.sincos_poly_f64x4-s.result.1 known.select-c_raw.result l known.select-c_raw.ensures.value hswap_len omega omega in
+    let hcflip_len : l < length (bools known.simd_eq-c_flip.result) =
+      omega only (ap length known.simd_eq-c_flip.ensures.value, length-zip_with _ known.bitand-3.result known.splat-two_u.result, known.bitand-3.range-length, known.splat-two_u.range-length, lt) in
+    let hneg = simd_neg64 known.select-c_raw.result known.neg-2.result l known.neg-2.ensures.value omega in
+    let hcout = simd_select64 known.simd_eq-c_flip.result known.neg-2.result known.select-c_raw.result known.select-c_out.result l known.select-c_out.ensures.value hcflip_len omega omega in
+    elim (is_nan qm_spec) as (λ b. is_nan qm_spec ≡ b → clane_f64 known.select-c_out.result l ≡ sincos64_cos_spec x) [
+      | true ↦ λ hnan.
+          let hnan_qf : is_nan qf_spec ≡ true = f64f_sub_nan_l qm_spec magic_f64 hnan in
+          let hnan_r : is_nan r_spec ≡ true = f64f_cw_reduce3_nan_q x qf_spec sincos64_pio2_1 sincos64_pio2_2 sincos64_pio2_3 hnan_qf in
+          let hs_nan : clane_f64 known.sincos_poly_f64x4-s.result.0 l ≡ canonical_nan = hs ∙ f64f_sincos_sin_poly_nan r_spec hnan_r in
+          let hc_nan : clane_f64 known.sincos_poly_f64x4-s.result.1 l ≡ canonical_nan = hc ∙ f64f_sincos_cos_poly_nan r_spec hnan_r in
+          let hraw_nan : clane_f64 known.select-c_raw.result l ≡ canonical_nan =
+            ap canonicalize hcraw ∙ f64f_cond_same_canon (get_or (bools known.simd_eq-swap.result) l false) _ _ hs_nan hc_nan in
+          let hout_nan : clane_f64 known.select-c_out.result l ≡ canonical_nan =
+            ap canonicalize (hcout ∙ ap (λ v. cond (get_or (bools known.simd_eq-c_flip.result) l false) v (lane_f64 known.select-c_raw.result l)) hneg)
+            ∙ f64f_cond_neg_canon_nan (get_or (bools known.simd_eq-c_flip.result) l false) (lane_f64 known.select-c_raw.result l) hraw_nan in
+          grind_qf only (hout_nan, hnan)
+      | false ↦ λ hnn.
+          let hqm_ex : lane_f64 known.mul_add-qm.result l ≡ qm_spec =
+            f64f_canon_not_nan (lane_f64 known.mul_add-qm.result l) qm_spec hqm hnn in
+          let hqb = known.f64f_f64x4_to_u64x4-qb.ensures.value l lt ∙ ap (to_bits binary64) hqm_ex in
+          let h1u = u_splat_lane 4 1 l known.splat-one_u.result known.splat-one_u.ensures.value lt in
+          let h2u = u_splat_lane 4 2 l known.splat-two_u.result known.splat-two_u.ensures.value lt in
+          let hand1 = u_bin_lane bit_and known.f64f_f64x4_to_u64x4-qb.result known.splat-one_u.result known.bitand.result l known.bitand.ensures.value omega omega in
+          let hswap = simd_u_eq known.bitand.result known.splat-one_u.result known.simd_eq-swap.result l known.simd_eq-swap.ensures.value omega omega in
+          let hswap' : get_or (bools known.simd_eq-swap.result) l false ≡ sincos64_q_swap qm_spec =
+            grind_qf only (hswap, hand1, hqb, h1u) in
+          let hadd = u_bin_lane (λ a b. (a + b) % 2 ^ 64) known.f64f_f64x4_to_u64x4-qb.result known.splat-one_u.result known.add.result l known.add.ensures.value omega omega in
+          let hand3 = u_bin_lane bit_and known.add.result known.splat-two_u.result known.bitand-3.result l known.bitand-3.ensures.value omega omega in
+          let hcflip = simd_u_eq known.bitand-3.result known.splat-two_u.result known.simd_eq-c_flip.result l known.simd_eq-c_flip.ensures.value omega omega in
+          let hcflip' : get_or (bools known.simd_eq-c_flip.result) l false ≡ sincos64_cos_neg qm_spec =
+            grind_qf only (hcflip, hand3, hadd, hqb, h1u, h2u) in
+          let hcraw_c : clane_f64 known.select-c_raw.result l ≡ cond (sincos64_q_swap qm_spec) (sincos64_sin_poly r_spec) (sincos64_cos_poly r_spec) =
+            ap canonicalize hcraw
+            ∙ canon_cond (get_or (bools known.simd_eq-swap.result) l false) _ _
+            ∙ grind_qf only (hswap', hs, hc) in
+          let hcn = sym (canon-neg (lane_f64 known.select-c_raw.result l)) in
+          let hcout_c =
+            ap canonicalize (hcout ∙ ap (λ v. cond (get_or (bools known.simd_eq-c_flip.result) l false) v (lane_f64 known.select-c_raw.result l)) hneg)
+            ∙ canon_cond (get_or (bools known.simd_eq-c_flip.result) l false) _ _ in
+          grind_qf only (hcout_c, hcflip', hcn, hcraw_c, hnn)
+    ] refl
+
+pub sincos_block16_at_f64-returns-clause-inside_sin {𝓁} : needs.sincos_block16_at_f64-returns-clause-inside_sin-goal {𝓁}
+sincos_block16_at_f64-returns-clause-inside_sin known l lt =
+    ap (λ xs. clane_f64 xs (known.args.idx + l)) known.end-out_sin
+    ∙ f64f_block4_lanes (λ k. sincos64_sin_spec (lane_f64 known.args.inp.now k))
+        known.args.out_sin.old known.borrow-store_f64x4.new known.borrow-store_f64x4-2.new
+        known.borrow-store_f64x4-3.new known.borrow-store_f64x4-4.new
+        known.sincos_f64x4-s0.result.0 known.sincos_f64x4-s1.result.0
+        known.sincos_f64x4-s2.result.0 known.sincos_f64x4-s3.result.0 known.args.idx
+        (λ j hj. known.sincos_f64x4-s0.ensures.sin_lanes j hj ∙ ap sincos64_sin_spec (known.load_f64x4.ensures.value j hj))
+        (λ j hj. known.sincos_f64x4-s1.ensures.sin_lanes j hj ∙ ap sincos64_sin_spec (known.load_f64x4-2.ensures.value j hj))
+        (λ j hj. known.sincos_f64x4-s2.ensures.sin_lanes j hj ∙ ap sincos64_sin_spec (known.load_f64x4-3.ensures.value j hj))
+        (λ j hj. known.sincos_f64x4-s3.ensures.sin_lanes j hj ∙ ap sincos64_sin_spec (known.load_f64x4-4.ensures.value j hj))
+        known.store_f64x4.ensures.inside known.store_f64x4-2.ensures.inside known.store_f64x4-2.ensures.before
+        known.store_f64x4-3.ensures.inside known.store_f64x4-3.ensures.before
+        known.store_f64x4-4.ensures.inside known.store_f64x4-4.ensures.before l lt
+
+pub sincos_block16_at_f64-returns-clause-inside_cos {𝓁} : needs.sincos_block16_at_f64-returns-clause-inside_cos-goal {𝓁}
+sincos_block16_at_f64-returns-clause-inside_cos known l lt =
+    ap (λ xs. clane_f64 xs (known.args.idx + l)) known.end-out_cos
+    ∙ f64f_block4_lanes (λ k. sincos64_cos_spec (lane_f64 known.args.inp.now k))
+        known.args.out_cos.old known.borrow-store_f64x4-5.new known.borrow-store_f64x4-6.new
+        known.borrow-store_f64x4-7.new known.borrow-store_f64x4-8.new
+        known.sincos_f64x4-s0.result.1 known.sincos_f64x4-s1.result.1
+        known.sincos_f64x4-s2.result.1 known.sincos_f64x4-s3.result.1 known.args.idx
+        (λ j hj. known.sincos_f64x4-s0.ensures.cos_lanes j hj ∙ ap sincos64_cos_spec (known.load_f64x4.ensures.value j hj))
+        (λ j hj. known.sincos_f64x4-s1.ensures.cos_lanes j hj ∙ ap sincos64_cos_spec (known.load_f64x4-2.ensures.value j hj))
+        (λ j hj. known.sincos_f64x4-s2.ensures.cos_lanes j hj ∙ ap sincos64_cos_spec (known.load_f64x4-3.ensures.value j hj))
+        (λ j hj. known.sincos_f64x4-s3.ensures.cos_lanes j hj ∙ ap sincos64_cos_spec (known.load_f64x4-4.ensures.value j hj))
+        known.store_f64x4-5.ensures.inside known.store_f64x4-6.ensures.inside known.store_f64x4-6.ensures.before
+        known.store_f64x4-7.ensures.inside known.store_f64x4-7.ensures.before
+        known.store_f64x4-8.ensures.inside known.store_f64x4-8.ensures.before l lt
+
+pub sincos_block8_at_f64-returns-clause-inside_sin {𝓁} : needs.sincos_block8_at_f64-returns-clause-inside_sin-goal {𝓁}
+sincos_block8_at_f64-returns-clause-inside_sin known l lt =
+    ap (λ xs. clane_f64 xs (known.args.idx + l)) known.end-out_sin
+    ∙ f64f_block2_lanes (λ k. sincos64_sin_spec (lane_f64 known.args.inp.now k))
+        known.args.out_sin.old known.borrow-store_f64x4.new known.borrow-store_f64x4-2.new
+        known.sincos_f64x4-s0.result.0 known.sincos_f64x4-s1.result.0 known.args.idx
+        (λ j hj. known.sincos_f64x4-s0.ensures.sin_lanes j hj ∙ ap sincos64_sin_spec (known.load_f64x4.ensures.value j hj))
+        (λ j hj. known.sincos_f64x4-s1.ensures.sin_lanes j hj ∙ ap sincos64_sin_spec (known.load_f64x4-2.ensures.value j hj))
+        known.store_f64x4.ensures.inside known.store_f64x4-2.ensures.inside known.store_f64x4-2.ensures.before l lt
+
+pub sincos_block8_at_f64-returns-clause-inside_cos {𝓁} : needs.sincos_block8_at_f64-returns-clause-inside_cos-goal {𝓁}
+sincos_block8_at_f64-returns-clause-inside_cos known l lt =
+    ap (λ xs. clane_f64 xs (known.args.idx + l)) known.end-out_cos
+    ∙ f64f_block2_lanes (λ k. sincos64_cos_spec (lane_f64 known.args.inp.now k))
+        known.args.out_cos.old known.borrow-store_f64x4-3.new known.borrow-store_f64x4-4.new
+        known.sincos_f64x4-s0.result.1 known.sincos_f64x4-s1.result.1 known.args.idx
+        (λ j hj. known.sincos_f64x4-s0.ensures.cos_lanes j hj ∙ ap sincos64_cos_spec (known.load_f64x4.ensures.value j hj))
+        (λ j hj. known.sincos_f64x4-s1.ensures.cos_lanes j hj ∙ ap sincos64_cos_spec (known.load_f64x4-2.ensures.value j hj))
+        known.store_f64x4-3.ensures.inside known.store_f64x4-4.ensures.inside known.store_f64x4-4.ensures.before l lt
+
+pub sincos_f64_batch_scalar-scal-preserved {𝓁} : needs.sincos_f64_batch_scalar-scal-preserved-goal {𝓁}
+sincos_f64_batch_scalar-scal-preserved known =
+    let hin_lt : known.scal.i < length known.args.inp.now = omega in
+    let h_in : known.element-inp.value ≡ lane_f64 known.args.inp.now known.scal.i =
+      grind_qf only (known.element-inp.is, get_elem?-eq-get_or known.args.inp.now canonical_nan hin_lt) in
+    let h_ls : length (set known.scal.out_sin known.scal.i known.sincos_f64_scalar-s.result.0) ≡ length known.args.out_sin.old =
+      length-set known.scal.out_sin known.scal.i known.sincos_f64_scalar-s.result.0 ∙ known.scal.invariant.1 in
+    let h_lc : length (set known.scal.out_cos known.scal.i known.sincos_f64_scalar-s.result.1) ≡ length known.args.out_cos.old =
+      length-set known.scal.out_cos known.scal.i known.sincos_f64_scalar-s.result.1 ∙ known.scal.invariant.2 in
+    let hidx_s : known.scal.i < length known.scal.out_sin = omega in
+    let hidx_c : known.scal.i < length known.scal.out_cos = omega in
+    ( omega
+    , h_ls
+    , h_lc
+    , λ k lt. f64f_set_clane known.scal.out_sin known.scal.i k known.sincos_f64_scalar-s.result.0
+        (λ j. sincos64_sin_spec (lane_f64 known.args.inp.now j))
+        hidx_s known.scal.invariant.3 (known.sincos_f64_scalar-s.ensures.sin_val ∙ ap sincos64_sin_spec h_in)
+        (omega only (lt, known.i.is))
+    , λ k lt. f64f_set_clane known.scal.out_cos known.scal.i k known.sincos_f64_scalar-s.result.1
+        (λ j. sincos64_cos_spec (lane_f64 known.args.inp.now j))
+        hidx_c known.scal.invariant.4 (known.sincos_f64_scalar-s.ensures.cos_val ∙ ap sincos64_cos_spec h_in)
+        (omega only (lt, known.i.is))
+    )
+
+pub sincos_f64_batch_floor-vec16-preserved {𝓁} : needs.sincos_f64_batch_floor-vec16-preserved-goal {𝓁}
+sincos_f64_batch_floor-vec16-preserved known =
+    ( omega
+    , omega
+    , omega
+    , λ k lt.
+        f64f_prefix_step (λ j. sincos64_sin_spec (lane_f64 known.args.inp.now j))
+          known.vec16.out_sin known.borrow-sincos_block16_at_f64-2.new known.vec16.i 16
+          known.vec16.invariant.3 known.sincos_block16_at_f64.ensures.inside_sin known.sincos_block16_at_f64.ensures.before_sin
+          k (omega only (lt, known.i.is))
+    , λ k lt.
+        f64f_prefix_step (λ j. sincos64_cos_spec (lane_f64 known.args.inp.now j))
+          known.vec16.out_cos known.borrow-sincos_block16_at_f64.new known.vec16.i 16
+          known.vec16.invariant.4 known.sincos_block16_at_f64.ensures.inside_cos known.sincos_block16_at_f64.ensures.before_cos
+          k (omega only (lt, known.i.is))
+    )
+
+pub sincos_f64_batch_floor-tail-init {𝓁} : needs.sincos_f64_batch_floor-tail-init-goal {𝓁}
+sincos_f64_batch_floor-tail-init known =
+    elim known.if-n-ge8.branch [
+      | inl w ↦
+          ( omega only (w.i-is, w.i.is, w.if-n-ge8.is, known.vec16.invariant.0)
+          , omega only (ap length w.out_sin-is, w.borrow-sincos_block8_at_f64-then-n-ge8.length, known.vec16.invariant.1)
+          , omega only (ap length w.out_cos-is, w.borrow-sincos_block8_at_f64.length, known.vec16.invariant.2)
+          , λ k lt.
+              ap (λ xs. clane_f64 xs k) w.out_sin-is
+              ∙ f64f_prefix_step (λ j. sincos64_sin_spec (lane_f64 known.args.inp.now j))
+                  known.vec16.out_sin w.borrow-sincos_block8_at_f64-then-n-ge8.new known.vec16.i 8
+                  known.vec16.invariant.3 w.sincos_block8_at_f64.ensures.inside_sin w.sincos_block8_at_f64.ensures.before_sin
+                  k (omega only (lt, w.i-is, w.i.is))
+          , λ k lt.
+              ap (λ xs. clane_f64 xs k) w.out_cos-is
+              ∙ f64f_prefix_step (λ j. sincos64_cos_spec (lane_f64 known.args.inp.now j))
+                  known.vec16.out_cos w.borrow-sincos_block8_at_f64.new known.vec16.i 8
+                  known.vec16.invariant.4 w.sincos_block8_at_f64.ensures.inside_cos w.sincos_block8_at_f64.ensures.before_cos
+                  k (omega only (lt, w.i-is, w.i.is))
+          )
+      | inr w ↦
+          ( omega only (w.i-is, known.vec16.invariant.0)
+          , omega only (ap length w.out_sin-is, known.vec16.invariant.1)
+          , omega only (ap length w.out_cos-is, known.vec16.invariant.2)
+          , λ k lt. ap (λ xs. clane_f64 xs k) w.out_sin-is ∙ known.vec16.invariant.3 k (omega only (lt, w.i-is))
+          , λ k lt. ap (λ xs. clane_f64 xs k) w.out_cos-is ∙ known.vec16.invariant.4 k (omega only (lt, w.i-is))
+          )
+    ]
+
+pub sincos_f64_batch_floor-tail-preserved {𝓁} : needs.sincos_f64_batch_floor-tail-preserved-goal {𝓁}
+sincos_f64_batch_floor-tail-preserved known =
+    let hin_lt : known.tail.i < length known.args.inp.now = omega in
+    let h_in : known.element-inp.value ≡ lane_f64 known.args.inp.now known.tail.i =
+      grind_qf only (known.element-inp.is, get_elem?-eq-get_or known.args.inp.now canonical_nan hin_lt) in
+    let h_ls : length (set known.tail.out_sin known.tail.i known.sincos_f64_scalar-s.result.0) ≡ length known.args.out_sin.old =
+      length-set known.tail.out_sin known.tail.i known.sincos_f64_scalar-s.result.0 ∙ known.tail.invariant.1 in
+    let h_lc : length (set known.tail.out_cos known.tail.i known.sincos_f64_scalar-s.result.1) ≡ length known.args.out_cos.old =
+      length-set known.tail.out_cos known.tail.i known.sincos_f64_scalar-s.result.1 ∙ known.tail.invariant.2 in
+    let hidx_s : known.tail.i < length known.tail.out_sin = omega in
+    let hidx_c : known.tail.i < length known.tail.out_cos = omega in
+    ( omega
+    , h_ls
+    , h_lc
+    , λ k lt. f64f_set_clane known.tail.out_sin known.tail.i k known.sincos_f64_scalar-s.result.0
+        (λ j. sincos64_sin_spec (lane_f64 known.args.inp.now j))
+        hidx_s known.tail.invariant.3 (known.sincos_f64_scalar-s.ensures.sin_val ∙ ap sincos64_sin_spec h_in)
+        (omega only (lt, known.i.is))
+    , λ k lt. f64f_set_clane known.tail.out_cos known.tail.i k known.sincos_f64_scalar-s.result.1
+        (λ j. sincos64_cos_spec (lane_f64 known.args.inp.now j))
+        hidx_c known.tail.invariant.4 (known.sincos_f64_scalar-s.ensures.cos_val ∙ ap sincos64_cos_spec h_in)
+        (omega only (lt, known.i.is))
+    )
