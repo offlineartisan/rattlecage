@@ -54,3 +54,10 @@ pub mod QuadrangleDp
 pub mod Morton
 pub mod TensorProductAlgebra
 pub mod RaySlab
+pub mod SwarScan
+pub mod Utf8
+pub mod PopcountCsa
+pub mod Hadamard
+pub mod ColorAlpha
+pub mod Varint
+pub mod RayTriangle

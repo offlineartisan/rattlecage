@@ -1,0 +1,163 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom exact rational equivalence & Regime C binary64 forward-error theorems
+-- for Möller–Trumbore ray-triangle intersection, orthogonal plane culling, and slab hsign.
+-- Promoted from permissive proofs (`mujoco` 8533e1ec Apache-2.0).
+
+from Rattle.dsp_core.specs.Dot use dot3_q
+from Rattle.dsp_core.specs.Geom use cross_q_x, cross_q_y, cross_q_z
+from Rattle.dsp_core.specs.Lemmas.ErrorFloats use IsFinite, huge, real, tiny
+from Rattle.dsp_core.specs.Lemmas.ErrorLinear use
+    atom as ratom, follows as rfollows, linear, ◌&◌ as ◌&r◌, ◌≤±◌
+from Rattle.dsp_core.specs.Lemmas.Estimate use
+    add as eadd, check, given, mul as emul, sub as esub
+from Rattle.dsp_core.specs.Lemmas.Near use Near, Near-self, ulp
+from Rattle.dsp_core.specs.RayTriangle use
+    cross_nofma64_x, dot3_nofma64, mt_det_q, mt_t_num_q, mt_u_num_q, mt_v_num_q,
+    plane_denom_q, plane_nrm_q_x, plane_nrm_q_y, plane_nrm_q_z, plane_num_q
+from RattleFloats.Solve.Rat use alike, atom as qatom, ring
+from RattleIeee.Float use Float, binary64
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use whole, ◌*◌ as ◌*r◌, ◌+◌ as ◌+r◌, ◌-◌ as ◌-r◌, ◌≤◌ as ◌≤r◌
+from reals.Rational.Rat use ℚ, neg as negℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Path use ◌≡◌
+
+-- 1. Exact ℚ equivalence: Möller–Trumbore vs plane-projection formulation.
+pub mt_normal_eq_proj_x_q :
+    (v0x v0y v0z v1x v1y v1z v2x v2y v2z : ℚ)
+    → cross_q_x (v1x -ℚ v0x) (v1y -ℚ v0y) (v1z -ℚ v0z) (v2x -ℚ v0x) (v2y -ℚ v0y) (v2z -ℚ v0z)
+      ≡ plane_nrm_q_x v0x v0y v0z v1x v1y v1z v2x v2y v2z
+mt_normal_eq_proj_x_q v0x v0y v0z v1x v1y v1z v2x v2y v2z =
+    ring (reify qatom) unfold alike in tt
+
+pub mt_normal_eq_proj_y_q :
+    (v0x v0y v0z v1x v1y v1z v2x v2y v2z : ℚ)
+    → cross_q_y (v1x -ℚ v0x) (v1y -ℚ v0y) (v1z -ℚ v0z) (v2x -ℚ v0x) (v2y -ℚ v0y) (v2z -ℚ v0z)
+      ≡ plane_nrm_q_y v0x v0y v0z v1x v1y v1z v2x v2y v2z
+mt_normal_eq_proj_y_q v0x v0y v0z v1x v1y v1z v2x v2y v2z =
+    ring (reify qatom) unfold alike in tt
+
+pub mt_normal_eq_proj_z_q :
+    (v0x v0y v0z v1x v1y v1z v2x v2y v2z : ℚ)
+    → cross_q_z (v1x -ℚ v0x) (v1y -ℚ v0y) (v1z -ℚ v0z) (v2x -ℚ v0x) (v2y -ℚ v0y) (v2z -ℚ v0z)
+      ≡ plane_nrm_q_z v0x v0y v0z v1x v1y v1z v2x v2y v2z
+mt_normal_eq_proj_z_q v0x v0y v0z v1x v1y v1z v2x v2y v2z =
+    ring (reify qatom) unfold alike in tt
+
+pub mt_det_eq_neg_plane_denom_q :
+    (v0x v0y v0z v1x v1y v1z v2x v2y v2z dx dy dz : ℚ)
+    → mt_det_q v0x v0y v0z v1x v1y v1z v2x v2y v2z dx dy dz
+      ≡ negℚ (plane_denom_q v0x v0y v0z v1x v1y v1z v2x v2y v2z dx dy dz)
+mt_det_eq_neg_plane_denom_q v0x v0y v0z v1x v1y v1z v2x v2y v2z dx dy dz =
+    ring (reify qatom) unfold alike in tt
+
+pub mt_t_num_eq_neg_plane_num_q :
+    (v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz : ℚ)
+    → mt_t_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz
+      ≡ negℚ (plane_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz)
+mt_t_num_eq_neg_plane_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz =
+    ring (reify qatom) unfold alike in tt
+
+pub mt_cramer_incidence_x_q :
+    (v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz : ℚ)
+    → let det = mt_det_q v0x v0y v0z v1x v1y v1z v2x v2y v2z dx dy dz in
+      let u = mt_u_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz in
+      let v = mt_v_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz in
+      let t = mt_t_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz in
+      det *ℚ px +ℚ t *ℚ dx ≡ ((det -ℚ u) -ℚ v) *ℚ v0x +ℚ u *ℚ v1x +ℚ v *ℚ v2x
+mt_cramer_incidence_x_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz =
+    ring (reify qatom) unfold alike in tt
+
+pub mt_cramer_incidence_y_q :
+    (v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz : ℚ)
+    → let det = mt_det_q v0x v0y v0z v1x v1y v1z v2x v2y v2z dx dy dz in
+      let u = mt_u_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz in
+      let v = mt_v_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz in
+      let t = mt_t_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz in
+      det *ℚ py +ℚ t *ℚ dy ≡ ((det -ℚ u) -ℚ v) *ℚ v0y +ℚ u *ℚ v1y +ℚ v *ℚ v2y
+mt_cramer_incidence_y_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz =
+    ring (reify qatom) unfold alike in tt
+
+pub mt_cramer_incidence_z_q :
+    (v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz : ℚ)
+    → let det = mt_det_q v0x v0y v0z v1x v1y v1z v2x v2y v2z dx dy dz in
+      let u = mt_u_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz in
+      let v = mt_v_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz in
+      let t = mt_t_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz in
+      det *ℚ pz +ℚ t *ℚ dz ≡ ((det -ℚ u) -ℚ v) *ℚ v0z +ℚ u *ℚ v1z +ℚ v *ℚ v2z
+mt_cramer_incidence_z_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz dx dy dz =
+    ring (reify qatom) unfold alike in tt
+
+-- 2. Orthogonal plane culling & branchless slab half-extent sign identities over ℚ.
+pub ortho_zero_x_q : (vx vy vz : ℚ) → dot3_q 𝟘 vz (negℚ vy) vx vy vz ≡ 𝟘
+ortho_zero_x_q vx vy vz = ring (reify qatom) unfold alike in tt
+
+pub ortho_zero_y_q : (vx vy vz : ℚ) → dot3_q vz 𝟘 (negℚ vx) vx vy vz ≡ 𝟘
+ortho_zero_y_q vx vy vz = ring (reify qatom) unfold alike in tt
+
+pub ortho_zero_z_q : (vx vy vz : ℚ) → dot3_q vy (negℚ vx) 𝟘 vx vy vz ≡ 𝟘
+ortho_zero_z_q vx vy vz = ring (reify qatom) unfold alike in tt
+
+pub ortho_bary_interp_q :
+    (v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz bx by bz a b : ℚ)
+    → let w0 = (𝟙 -ℚ a) -ℚ b in
+      let qx = (w0 *ℚ v0x +ℚ a *ℚ v1x) +ℚ b *ℚ v2x in
+      let qy = (w0 *ℚ v0y +ℚ a *ℚ v1y) +ℚ b *ℚ v2y in
+      let qz = (w0 *ℚ v0z +ℚ a *ℚ v1z) +ℚ b *ℚ v2z in
+      dot3_q (qx -ℚ px) (qy -ℚ py) (qz -ℚ pz) bx by bz
+      ≡ (w0 *ℚ dot3_q (v0x -ℚ px) (v0y -ℚ py) (v0z -ℚ pz) bx by bz
+         +ℚ a *ℚ dot3_q (v1x -ℚ px) (v1y -ℚ py) (v1z -ℚ pz) bx by bz)
+        +ℚ b *ℚ dot3_q (v2x -ℚ px) (v2y -ℚ py) (v2z -ℚ pz) bx by bz
+ortho_bary_interp_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz bx by bz a b =
+    ring (reify qatom) unfold alike in tt
+
+pub slab_hsign_pos_q :
+    (c h : ℚ) → (c +ℚ h *ℚ 𝟙 ≡ c +ℚ h) × (c -ℚ h *ℚ 𝟙 ≡ c -ℚ h)
+slab_hsign_pos_q c h =
+    (ring (reify qatom) unfold alike in tt, ring (reify qatom) unfold alike in tt)
+
+pub slab_hsign_neg_q :
+    (c h : ℚ) → (c +ℚ h *ℚ negℚ 𝟙 ≡ c -ℚ h) × (c -ℚ h *ℚ negℚ 𝟙 ≡ c +ℚ h)
+slab_hsign_neg_q c h =
+    (ring (reify qatom) unfold alike in tt, ring (reify qatom) unfold alike in tt)
+
+-- 3. Regime C binary64 forward-error bounds for non-FMA 3D cross product & 3D dot product.
+pub cross_comp_near_f64 :
+    (ay az by bz : Float) (s : ℝ)
+    → IsFinite ay → IsFinite az → IsFinite by → IsFinite bz
+    → (real ay ≤± s) × (real az ≤± s) × (real by ≤± s) × (real bz ≤± s)
+    → (tiny ≤r s *r s) × (whole 2 *r (s *r s) ≤r huge)
+    → Near (whole 2 *r (s *r s)) (whole 4 *r ulp binary64 *r (s *r s))
+        (cross_nofma64_x ay ay az by by bz)
+        (real ay *r real bz -r real az *r real by)
+cross_comp_near_f64 ay az by bz s fay faz fby fbz bounds range =
+    let eay = given (Near-self s ay fay bounds.0) in
+    let eaz = given (Near-self s az faz bounds.1) in
+    let eby = given (Near-self s by fby bounds.2) in
+    let ebz = given (Near-self s bz fbz bounds.3) in
+    let est = esub binary64 (emul binary64 eay ebz) (emul binary64 eaz eby) in
+    unfold rfollows in check est
+        (linear (bounds.0 &r bounds.1 &r bounds.2 &r bounds.3 &r range.0 &r range.1) (reify ratom))
+
+pub dot3_near_f64 :
+    (a0 a1 a2 b0 b1 b2 : Float) (sa sb : ℝ)
+    → IsFinite a0 → IsFinite a1 → IsFinite a2
+    → IsFinite b0 → IsFinite b1 → IsFinite b2
+    → (real a0 ≤± sa) × (real a1 ≤± sa) × (real a2 ≤± sa)
+    → (real b0 ≤± sb) × (real b1 ≤± sb) × (real b2 ≤± sb)
+    → (tiny ≤r sa *r sb) × (whole 3 *r (sa *r sb) ≤r huge)
+    → Near (whole 3 *r (sa *r sb)) (whole 10 *r ulp binary64 *r (sa *r sb))
+        (dot3_nofma64 a0 a1 a2 b0 b1 b2)
+        ((real a0 *r real b0 +r real a1 *r real b1) +r real a2 *r real b2)
+dot3_near_f64 a0 a1 a2 b0 b1 b2 sa sb fa0 fa1 fa2 fb0 fb1 fb2 ba bb range =
+    let ea0 = given (Near-self sa a0 fa0 ba.0) in
+    let ea1 = given (Near-self sa a1 fa1 ba.1) in
+    let ea2 = given (Near-self sa a2 fa2 ba.2) in
+    let eb0 = given (Near-self sb b0 fb0 bb.0) in
+    let eb1 = given (Near-self sb b1 fb1 bb.1) in
+    let eb2 = given (Near-self sb b2 fb2 bb.2) in
+    let est = eadd binary64
+        (eadd binary64 (emul binary64 ea0 eb0) (emul binary64 ea1 eb1))
+        (emul binary64 ea2 eb2) in
+    unfold rfollows in check est
+        (linear (ba.0 &r ba.1 &r ba.2 &r bb.0 &r bb.1 &r bb.2 &r range.0 &r range.1) (reify ratom))

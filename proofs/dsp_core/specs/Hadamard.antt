@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: MIT
+-- Portable specifications for rational Walsh-Hadamard radix-4 transforms
+-- and affine-quantized vector statistics / variance / covariance / L2^2 algebra.
+-- Promoted from permissive proofs (`mlx` fcad9ae7 MIT, `turso` 7e148e4d MIT).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.dsp_core.specs.BlockQuant use sq_diff_nat, sum_upto
+from native.List use get_or
+from reals.Rational.Rat use nat, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌//◌
+from std.List use List
+
+-- ============================================================================
+-- 1. Exact rational Walsh-Hadamard radix-4 butterfly
+-- ============================================================================
+
+abbrev pub wht4_q_y0 : ℚ → ℚ → ℚ → ℚ → ℚ
+wht4_q_y0 x0 x1 x2 x3 = (x0 +ℚ x1) +ℚ (x2 +ℚ x3)
+
+abbrev pub wht4_q_y1 : ℚ → ℚ → ℚ → ℚ → ℚ
+wht4_q_y1 x0 x1 x2 x3 = (x0 -ℚ x1) +ℚ (x2 -ℚ x3)
+
+abbrev pub wht4_q_y2 : ℚ → ℚ → ℚ → ℚ → ℚ
+wht4_q_y2 x0 x1 x2 x3 = (x0 +ℚ x1) -ℚ (x2 +ℚ x3)
+
+abbrev pub wht4_q_y3 : ℚ → ℚ → ℚ → ℚ → ℚ
+wht4_q_y3 x0 x1 x2 x3 = (x0 -ℚ x1) -ℚ (x2 -ℚ x3)
+
+-- ============================================================================
+-- 2. Affine-quantized integer vector statistics & cancellation-free L2^2 over ℚ
+-- ============================================================================
+
+abbrev pub qvec_sum : List ℕ → ℕ → ℕ
+qvec_sum xs n = sum_upto (λ i. get_or xs i 0) n
+
+abbrev pub qvec_sumsq : List ℕ → ℕ → ℕ
+qvec_sumsq xs n = sum_upto (λ i. get_or xs i 0 * get_or xs i 0) n
+
+abbrev pub qvec_doti : List ℕ → List ℕ → ℕ → ℕ
+qvec_doti xs ys n = sum_upto (λ i. get_or xs i 0 * get_or ys i 0) n
+
+-- Scaled integer variance: `n * sum(q^2) - (sum q)^2` (non-negative by Cauchy-Schwarz).
+abbrev pub qvec_var : List ℕ → ℕ → ℕ
+qvec_var xs n = n * qvec_sumsq xs n - qvec_sum xs n * qvec_sum xs n
+
+-- Sum of squared integer differences: `sum((q1_i - q2_i)^2)`.
+abbrev pub qvec_sqdiff_sum : List ℕ → List ℕ → ℕ → ℕ
+qvec_sqdiff_sum xs ys n = sum_upto (λ i. sq_diff_nat (get_or xs i 0) (get_or ys i 0)) n
+
+-- Affine-dequantized rational coordinate `a * q_i + s`.
+abbrev pub qvec_val_q : ℚ → ℚ → List ℕ → ℕ → ℚ
+qvec_val_q a s xs i = a *ℚ nat (get_or xs i 0) +ℚ s
+
+abbrev pub qvec_dot_q : ℚ → ℚ → ℚ → ℚ → List ℕ → List ℕ → ℕ → ℚ
+qvec_dot_q _ _ _ _ _ _ zero = 𝟘
+qvec_dot_q a1 s1 a2 s2 xs ys (suc n) =
+    qvec_dot_q a1 s1 a2 s2 xs ys n +ℚ qvec_val_q a1 s1 xs n *ℚ qvec_val_q a2 s2 ys n
+
+abbrev pub qvec_norm_q : ℚ → ℚ → List ℕ → ℕ → ℚ
+qvec_norm_q _ _ _ zero = 𝟘
+qvec_norm_q a s xs (suc n) =
+    qvec_norm_q a s xs n +ℚ qvec_val_q a s xs n *ℚ qvec_val_q a s xs n
+
+abbrev pub qvec_l2sq_q : ℚ → ℚ → ℚ → ℚ → List ℕ → List ℕ → ℕ → ℚ
+qvec_l2sq_q _ _ _ _ _ _ zero = 𝟘
+qvec_l2sq_q a1 s1 a2 s2 xs ys (suc n) =
+    let diff = qvec_val_q a1 s1 xs n -ℚ qvec_val_q a2 s2 ys n in
+    qvec_l2sq_q a1 s1 a2 s2 xs ys n +ℚ diff *ℚ diff
+
+-- Exact scaled covariance `n * doti - sum1 * sum2`.
+abbrev pub qvec_cov_q : List ℕ → List ℕ → ℕ → ℚ
+qvec_cov_q xs ys n = nat (n * qvec_doti xs ys n) -ℚ nat (qvec_sum xs n * qvec_sum ys n)
+
+-- Exact symmetric cancellation-free L2^2 numerator (equals `n * qvec_l2sq_q`).
+abbrev pub qvec_l2sq_sym_num_q : ℚ → ℚ → ℚ → ℚ → List ℕ → List ℕ → ℕ → ℚ
+qvec_l2sq_sym_num_q a1 s1 a2 s2 xs ys n =
+    let v1 = nat (qvec_var xs n) in
+    let v2 = nat (qvec_var ys n) in
+    let cov = qvec_cov_q xs ys n in
+    let vdiff = v1 +ℚ v2 -ℚ (𝟙 +ℚ 𝟙) *ℚ cov in
+    let da = a1 -ℚ a2 in
+    let sa = a1 +ℚ a2 in
+    let half = 1 // 2 in
+    let dm = half *ℚ (sa *ℚ (nat (qvec_sum xs n) -ℚ nat (qvec_sum ys n))
+                      +ℚ da *ℚ (nat (qvec_sum xs n) +ℚ nat (qvec_sum ys n)))
+             +ℚ (s1 -ℚ s2) *ℚ nat n in
+    a1 *ℚ a2 *ℚ vdiff
+    +ℚ half *ℚ da *ℚ (sa *ℚ (v1 -ℚ v2) +ℚ da *ℚ (v1 +ℚ v2))
+    +ℚ dm *ℚ dm

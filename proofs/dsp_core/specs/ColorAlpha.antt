@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: MIT
+-- Portable specifications for 8-bit integer alpha premultiply/unpremultiply,
+-- Porter-Duff / W3C channel compositing, and PNG RFC 2083 pixel filters.
+-- Promoted from permissive proofs (`libavif` 2eb0801e BSD-2-Clause,
+-- `harfbuzz` 3c36b886 Old MIT, `oxipng` cc35de61 MIT).
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from RattleIntegers.Integer use magnitude, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, ◌&&◌
+
+-- ============================================================================
+-- 1. 8-bit integer alpha premultiplication & unpremultiplication
+-- ============================================================================
+
+-- Exact rational round-half-up premultiplication: floor(c * a / 255 + 1/2).
+abbrev pub premul8_exact : ℕ → ℕ → ℕ
+premul8_exact c a = (2 * c * a + 255) / 510
+
+-- Exact rational round-half-up unpremultiplication clamped to 255, with 0 when a = 0.
+abbrev pub unpremul8_exact : ℕ → ℕ → ℕ
+unpremul8_exact c a = cond (eqb a 0) 0 (min ((2 * c * 255 + a) / (2 * a)) 255)
+
+-- Exact 17-bit ceiling reciprocal scale: scale(0) = 0; scale(a) = ceil(255 * 2^17 / a).
+abbrev pub unpremul8_scale : ℕ → ℕ
+unpremul8_scale a = cond (eqb a 0) 0 ((255 * 131072 + a - 1) / a)
+
+-- ============================================================================
+-- 2. Fast `/255` approximations & Porter-Duff / W3C channel compositing
+-- ============================================================================
+
+abbrev pub div255_fast : ℕ → ℕ
+div255_fast a = (a + 255) / 256
+
+abbrev pub div255_round_exact : ℕ → ℕ
+div255_round_exact a = (a + 127) / 255
+
+abbrev pub div255_round_fast : ℕ → ℕ
+div255_round_fast a = ((a + 128) + (a + 128) / 256) / 256
+
+abbrev pub div255_round_sat : ℕ → ℕ
+div255_round_sat a =
+    let t = min 65535 (a + 128) in
+    min 65535 (t + t / 256) / 256
+
+abbrev pub src_over_ch : ℕ → ℕ → ℕ → ℕ
+src_over_ch s d sa =
+    cond (eqb sa 255) s
+        (cond (eqb sa 0) d ((div255_fast (d * (255 - sa)) + s) % 256))
+
+abbrev pub alpha_mul_ch : ℕ → ℕ → ℕ
+alpha_mul_ch p a =
+    cond (eqb a 255) p (cond (eqb a 0) 0 (div255_fast (p * a)))
+
+abbrev pub screen_ch : ℕ → ℕ → ℕ → ℕ → ℕ
+screen_ch s d sa da =
+    let s' = cond (eqb sa 0) 0 s in
+    let d' = cond (eqb da 0) 0 d in
+    s' + d' - div255_round_exact (s' * d')
+
+-- ============================================================================
+-- 3. PNG RFC 2083 pixel predictors & signed-byte MinSum
+-- ============================================================================
+
+abbrev pub png_avg_pred : ℕ → ℕ → ℕ
+png_avg_pred a b = (a + b) / 2
+
+abbrev pub png_paeth_pred : ℕ → ℕ → ℕ → ℕ
+png_paeth_pred a b c =
+    let p : ℤ = pos a +ℤ pos b -ℤ pos c in
+    let pa : ℕ = magnitude (p -ℤ pos a) in
+    let pb : ℕ = magnitude (p -ℤ pos b) in
+    let pc : ℕ = magnitude (p -ℤ pos c) in
+    cond (leb pa pb && leb pa pc) a (cond (leb pb pc) b c)
+
+-- Signed-byte absolute value `|(x as i8)|` for `x ∈ [0, 255]`.
+abbrev pub png_minsum_byte : ℕ → ℕ
+png_minsum_byte x = cond (leb x 128) x (256 - x)

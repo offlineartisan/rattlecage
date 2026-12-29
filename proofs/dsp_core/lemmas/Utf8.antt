@@ -1,0 +1,155 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom RFC 3629 UTF-8 scalar validation, surrogate/overlong rejection,
+-- and universal encode-decode round-trip theorems over all 1,112,064 scalar values.
+-- Promoted from permissive proofs (`Nuklear` ecd73188 MIT OR Public Domain).
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.dsp_core.specs.Utf8 use
+    UTF_INVALID, is_unicode_scalar, utf_canonical_len, utf_decode_byte_cls, utf_decode_byte_val,
+    utf_decode_pair, utf_encode_b0, utf_encode_b1, utf_encode_b2, utf_encode_b3,
+    utf_validate_len, utf_validate_rune
+from native.Bits use
+    bit_and-bit_not-two-pow-sub-one, bit_and-eq-zero, bit_and-two-pow-sub-one, bit_not,
+    bit_not_of_lt, bit_or-eq-add
+from std.Bool use true
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- 1. Validated output is always a valid Unicode scalar value (never a surrogate, never > U+10FFFF).
+pub utf_validate_rune_is_scalar :
+    (u i : ℕ) → i ≤ 4 → is_unicode_scalar (utf_validate_rune u i) ≡ true
+utf_validate_rune_is_scalar u zero _ = grind
+utf_validate_rune_is_scalar u (suc zero) _ = grind
+utf_validate_rune_is_scalar u (suc (suc zero)) _ = grind
+utf_validate_rune_is_scalar u (suc (suc (suc zero))) _ = grind
+utf_validate_rune_is_scalar u (suc (suc (suc (suc zero)))) _ = grind
+utf_validate_rune_is_scalar _ (suc (suc (suc (suc (suc _))))) hi = absurd omega
+
+-- 2. Validated length is always in [1, 4].
+pub utf_validate_len_bounds :
+    (u i : ℕ) → i ≤ 4 → (1 ≤ utf_validate_len u i) × (utf_validate_len u i ≤ 4)
+utf_validate_len_bounds u i hi = grind
+
+-- 3. Boundary scalar acceptance & surrogate / overlong / out-of-range rejection.
+pub utf_boundary_007f_valid : utf_validate_rune 127 1 ≡ 127
+utf_boundary_007f_valid = refl
+
+pub utf_boundary_07ff_valid : utf_validate_rune 2047 2 ≡ 2047
+utf_boundary_07ff_valid = refl
+
+pub utf_boundary_ffff_valid : utf_validate_rune 65535 3 ≡ 65535
+utf_boundary_ffff_valid = refl
+
+pub utf_boundary_10ffff_valid_dec : utf_validate_rune 1114111 4 ≡ 1114111
+utf_boundary_10ffff_valid_dec = refl
+
+pub utf_boundary_10ffff_valid_enc : utf_validate_rune 1114111 0 ≡ 1114111
+utf_boundary_10ffff_valid_enc = refl
+
+pub utf_boundary_dfff_rejected_dec : utf_validate_rune 57343 3 ≡ UTF_INVALID
+utf_boundary_dfff_rejected_dec = refl
+
+pub utf_boundary_dfff_rejected_enc : utf_validate_rune 57343 0 ≡ UTF_INVALID
+utf_boundary_dfff_rejected_enc = refl
+
+pub utf_surrogates_rejected :
+    (u i : ℕ) → i ≤ 4 → 55296 ≤ u → u ≤ 57343 → utf_validate_rune u i ≡ UTF_INVALID
+utf_surrogates_rejected u zero _ hlo hhi = grind
+utf_surrogates_rejected u (suc zero) _ hlo hhi = grind
+utf_surrogates_rejected u (suc (suc zero)) _ hlo hhi = grind
+utf_surrogates_rejected u (suc (suc (suc zero))) _ hlo hhi = grind
+utf_surrogates_rejected u (suc (suc (suc (suc zero)))) _ hlo hhi = grind
+utf_surrogates_rejected _ (suc (suc (suc (suc (suc _))))) hi _ _ = absurd omega
+
+pub utf_overlong_2_rejected : (u : ℕ) → u < 128 → utf_validate_rune u 2 ≡ UTF_INVALID
+utf_overlong_2_rejected u hu = grind
+
+pub utf_overlong_3_rejected : (u : ℕ) → u < 2048 → utf_validate_rune u 3 ≡ UTF_INVALID
+utf_overlong_3_rejected u hu = grind
+
+pub utf_overlong_4_rejected : (u : ℕ) → u < 65536 → utf_validate_rune u 4 ≡ UTF_INVALID
+utf_overlong_4_rejected u hu = grind
+
+pub utf_oob_4_rejected : (u : ℕ) → 1114111 < u → utf_validate_rune u 4 ≡ UTF_INVALID
+utf_oob_4_rejected u hu = grind
+
+-- 4. Universal RFC 3629 encode-then-decode round-trip theorem over all 1,112,064 scalar values.
+pub utf_encode_decode_roundtrip_1 :
+    (u : ℕ) → u ≤ 127 → utf_decode_pair [ utf_encode_b0 u ] ≡ (u, 1)
+utf_encode_decode_roundtrip_1 u hu = grind
+
+pub utf_encode_decode_roundtrip_2 :
+    (u : ℕ) → 128 ≤ u → u ≤ 2047 →
+    utf_decode_pair [ utf_encode_b0 u, utf_encode_b1 u ] ≡ (u, 2)
+utf_encode_decode_roundtrip_2 u hlo hhi = grind
+
+pub utf_encode_decode_roundtrip_3 :
+    (u : ℕ) → 2048 ≤ u → u ≤ 65535 → is_unicode_scalar u ≡ true →
+    utf_decode_pair [ utf_encode_b0 u, utf_encode_b1 u, utf_encode_b2 u ] ≡ (u, 3)
+utf_encode_decode_roundtrip_3 u hlo hhi hsc = grind
+
+pub utf_encode_decode_roundtrip_4 :
+    (u : ℕ) → 65536 ≤ u → u ≤ 1114111 →
+    utf_decode_pair [ utf_encode_b0 u, utf_encode_b1 u, utf_encode_b2 u, utf_encode_b3 u ] ≡ (u, 4)
+utf_encode_decode_roundtrip_4 u hlo hhi = grind
+
+-- 5. Bit-mask bridge helpers for UTF-8 lead and continuation bytes.
+pub utf_bit_and_mask_128 : (c : ℕ) → c < 256 → bit_and c 128 ≡ (c / 128) * 128
+utf_bit_and_mask_128 c hc =
+    let h2 : bit_and c (bit_not 8 (2 ^ 7 - 1)) ≡ c / 2 ^ 7 * 2 ^ 7 =
+        bit_and-bit_not-two-pow-sub-one 8 7 c hc in
+    let h3 : bit_not 8 (2 ^ 7 - 1) ≡ 128 = bit_not_of_lt 8 127 omega in
+    rw (← h3) h2
+
+pub utf_bit_and_mask_192 : (c : ℕ) → c < 256 → bit_and c 192 ≡ (c / 64) * 64
+utf_bit_and_mask_192 c hc =
+    let h2 : bit_and c (bit_not 8 (2 ^ 6 - 1)) ≡ c / 2 ^ 6 * 2 ^ 6 =
+        bit_and-bit_not-two-pow-sub-one 8 6 c hc in
+    let h3 : bit_not 8 (2 ^ 6 - 1) ≡ 192 = bit_not_of_lt 8 63 omega in
+    rw (← h3) h2
+
+pub utf_bit_and_mask_224 : (c : ℕ) → c < 256 → bit_and c 224 ≡ (c / 32) * 32
+utf_bit_and_mask_224 c hc =
+    let h2 : bit_and c (bit_not 8 (2 ^ 5 - 1)) ≡ c / 2 ^ 5 * 2 ^ 5 =
+        bit_and-bit_not-two-pow-sub-one 8 5 c hc in
+    let h3 : bit_not 8 (2 ^ 5 - 1) ≡ 224 = bit_not_of_lt 8 31 omega in
+    rw (← h3) h2
+
+pub utf_bit_and_mask_240 : (c : ℕ) → c < 256 → bit_and c 240 ≡ (c / 16) * 16
+utf_bit_and_mask_240 c hc =
+    let h2 : bit_and c (bit_not 8 (2 ^ 4 - 1)) ≡ c / 2 ^ 4 * 2 ^ 4 =
+        bit_and-bit_not-two-pow-sub-one 8 4 c hc in
+    let h3 : bit_not 8 (2 ^ 4 - 1) ≡ 240 = bit_not_of_lt 8 15 omega in
+    rw (← h3) h2
+
+pub utf_bit_and_mask_248 : (c : ℕ) → c < 256 → bit_and c 248 ≡ (c / 8) * 8
+utf_bit_and_mask_248 c hc =
+    let h2 : bit_and c (bit_not 8 (2 ^ 3 - 1)) ≡ c / 2 ^ 3 * 2 ^ 3 =
+        bit_and-bit_not-two-pow-sub-one 8 3 c hc in
+    let h3 : bit_not 8 (2 ^ 3 - 1) ≡ 248 = bit_not_of_lt 8 7 omega in
+    rw (← h3) h2
+
+pub utf_bit_or_shift6 : (a b : ℕ) → b < 64 → bit_or (a * 64) b ≡ a * 64 + b
+utf_bit_or_shift6 a b hb = bit_or-eq-add (a * 64) b (bit_and-eq-zero 6 (a * 64) b omega hb)
+
+pub utf_bit_or_shift6_u32 :
+    (a b : ℕ) → a < 67108864 → b < 64 →
+    bit_or ((a * (2 ^ 6)) % (2 ^ 32)) b ≡ a * 64 + b
+utf_bit_or_shift6_u32 a b ha hb =
+    let hmod : (a * (2 ^ 6)) % (2 ^ 32) ≡ a * 64 = omega in
+    ap (λ x. bit_or x b) hmod ∙ utf_bit_or_shift6 a b hb
+
+pub utf_decode_byte_val_lt64_of_cls0 : (c : ℕ) → utf_decode_byte_cls c ≡ 0 → utf_decode_byte_val c < 64
+utf_decode_byte_val_lt64_of_cls0 c hc = grind
+
+pub utf_bit_or_128 : (b : ℕ) → b < 64 → bit_or 128 b ≡ 128 + b
+utf_bit_or_128 b hb = bit_or-eq-add 128 b (bit_and-eq-zero 6 128 b refl hb)
+
+pub utf_bit_or_192 : (b : ℕ) → b < 32 → bit_or 192 b ≡ 192 + b
+utf_bit_or_192 b hb = bit_or-eq-add 192 b (bit_and-eq-zero 5 192 b refl hb)
+
+pub utf_bit_or_224 : (b : ℕ) → b < 16 → bit_or 224 b ≡ 224 + b
+utf_bit_or_224 b hb = bit_or-eq-add 224 b (bit_and-eq-zero 4 224 b refl hb)
+
+pub utf_bit_or_240 : (b : ℕ) → b < 8 → bit_or 240 b ≡ 240 + b
+utf_bit_or_240 b hb = bit_or-eq-add 240 b (bit_and-eq-zero 3 240 b refl hb)

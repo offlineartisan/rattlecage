@@ -1,0 +1,146 @@
+-- SPDX-License-Identifier: MIT
+-- Portable RFC 3629 UTF-8 scalar validation, encode, and decode specifications.
+-- Promoted from permissive proofs (`Nuklear` ecd73188 MIT OR Public Domain).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.List use List
+
+-- Replacement character U+FFFD.
+abbrev pub UTF_INVALID : ℕ
+UTF_INVALID = 65533
+
+-- RFC 3629 Unicode scalar value predicate:
+-- 0x0000 <= u <= 0x10FFFF and not in UTF-16 surrogate range [0xD800, 0xDFFF].
+abbrev pub is_unicode_scalar : ℕ → Bool
+is_unicode_scalar u =
+    leb u 1114111 && not (leb 55296 u && leb u 57343)
+
+-- UTF-8 continuation byte predicate (`0x80..=0xBF`).
+abbrev pub utf8_is_cont : ℕ → Bool
+utf8_is_cont b = leb 128 b && leb b 191
+
+-- Minimum code point per UTF-8 sequence length: {0, 0, 0x80, 0x800, 0x10000}.
+abbrev pub utf_min : ℕ → ℕ
+utf_min zero = 0
+utf_min (suc zero) = 0
+utf_min (suc (suc zero)) = 128
+utf_min (suc (suc (suc zero))) = 2048
+utf_min _ = 65536
+
+-- Maximum code point per UTF-8 sequence length: {0x10FFFF, 0x7F, 0x7FF, 0xFFFF, 0x10FFFF}.
+abbrev pub utf_max : ℕ → ℕ
+utf_max zero = 1114111
+utf_max (suc zero) = 127
+utf_max (suc (suc zero)) = 2047
+utf_max (suc (suc (suc zero))) = 65535
+utf_max _ = 1114111
+
+-- Inclusive range check and surrogate rejection for decoded/encoded length `i`.
+abbrev pub utf_valid_for_len : ℕ → ℕ → Bool
+utf_valid_for_len u i =
+    leb (utf_min i) u && leb u (utf_max i) && not (leb 55296 u && leb u 57343)
+
+-- Validated code point output (returns `UTF_INVALID` when invalid).
+abbrev pub utf_validate_rune : ℕ → ℕ → ℕ
+utf_validate_rune u i = cond (utf_valid_for_len u i) u UTF_INVALID
+
+-- Canonical RFC 3629 UTF-8 byte length for a Unicode scalar value.
+abbrev pub utf_canonical_len : ℕ → ℕ
+utf_canonical_len u =
+    cond (leb u 127) 1
+      (cond (leb u 2047) 2
+        (cond (leb u 65535) 3 4))
+
+-- Canonical byte length of a validated code point.
+abbrev pub utf_validate_len : ℕ → ℕ → ℕ
+utf_validate_len u i = utf_canonical_len (utf_validate_rune u i)
+
+-- RFC 3629 UTF-8 encoded bytes for a validated scalar value `v` (`v <= 0x10FFFF`).
+abbrev pub utf_encode_b0 : ℕ → ℕ
+utf_encode_b0 v =
+    cond (leb v 127) v
+      (cond (leb v 2047) (192 + v / 64)
+        (cond (leb v 65535) (224 + v / 4096)
+          (240 + v / 262144)))
+
+abbrev pub utf_encode_b1 : ℕ → ℕ
+utf_encode_b1 v =
+    cond (leb v 127) 0
+      (cond (leb v 2047) (128 + v % 64)
+        (cond (leb v 65535) (128 + (v / 64) % 64)
+          (128 + (v / 4096) % 64)))
+
+abbrev pub utf_encode_b2 : ℕ → ℕ
+utf_encode_b2 v =
+    cond (leb v 2047) 0
+      (cond (leb v 65535) (128 + v % 64)
+        (128 + (v / 64) % 64))
+
+abbrev pub utf_encode_b3 : ℕ → ℕ
+utf_encode_b3 v =
+    cond (leb v 65535) 0 (128 + v % 64)
+
+-- Byte class: 0 = cont (0x80..0xBF), 1 = ASCII, 2/3/4 = lead, 5 = invalid (0xF8..0xFF).
+abbrev pub utf_decode_byte_cls : ℕ → ℕ
+utf_decode_byte_cls c =
+    cond (ltb c 128) 1
+      (cond (ltb c 192) 0
+        (cond (ltb c 224) 2
+          (cond (ltb c 240) 3
+            (cond (ltb c 248) 4 5))))
+
+-- Payload bits extracted from a UTF-8 lead or continuation byte.
+abbrev pub utf_decode_byte_val : ℕ → ℕ
+utf_decode_byte_val c =
+    cond (ltb c 128) c
+      (cond (ltb c 192) (c - 128)
+        (cond (ltb c 224) (c - 192)
+          (cond (ltb c 240) (c - 224)
+            (cond (ltb c 248) (c - 240) 0))))
+
+-- Exact RFC 3629 single-codepoint UTF-8 decoder returning `(rune, consumed_len)`.
+abbrev pub utf_decode_pair : List ℕ → ℕ × ℕ
+utf_decode_pair bs =
+    let n = length bs in
+    let b0 = get_or bs 0 0 in
+    let cls = utf_decode_byte_cls b0 in
+    let v0 = utf_decode_byte_val b0 in
+    let b1 = get_or bs 1 0 in
+    let b2 = get_or bs 2 0 in
+    let b3 = get_or bs 3 0 in
+    cond (eqb n 0) (UTF_INVALID, 0)
+      (cond (eqb cls 1) (utf_validate_rune v0 1, 1)
+        (cond (eqb cls 2)
+          (cond (ltb n 2) (UTF_INVALID, 0)
+            (cond (eqb (utf_decode_byte_cls b1) 0)
+              (utf_validate_rune (v0 * 64 + utf_decode_byte_val b1) 2, 2)
+              (UTF_INVALID, 1)))
+          (cond (eqb cls 3)
+            (cond (ltb n 2) (UTF_INVALID, 0)
+              (cond (eqb (utf_decode_byte_cls b1) 0)
+                (cond (ltb n 3) (UTF_INVALID, 0)
+                  (cond (eqb (utf_decode_byte_cls b2) 0)
+                    (utf_validate_rune ((v0 * 64 + utf_decode_byte_val b1) * 64 + utf_decode_byte_val b2) 3, 3)
+                    (UTF_INVALID, 2)))
+                (UTF_INVALID, 1)))
+            (cond (eqb cls 4)
+              (cond (ltb n 2) (UTF_INVALID, 0)
+                (cond (eqb (utf_decode_byte_cls b1) 0)
+                  (cond (ltb n 3) (UTF_INVALID, 0)
+                    (cond (eqb (utf_decode_byte_cls b2) 0)
+                      (cond (ltb n 4) (UTF_INVALID, 0)
+                        (cond (eqb (utf_decode_byte_cls b3) 0)
+                          (utf_validate_rune (((v0 * 64 + utf_decode_byte_val b1) * 64 + utf_decode_byte_val b2) * 64 + utf_decode_byte_val b3) 4, 4)
+                          (UTF_INVALID, 3)))
+                      (UTF_INVALID, 2)))
+                  (UTF_INVALID, 1)))
+              (UTF_INVALID, 1)))))
+
+abbrev pub utf_decode_rune : List ℕ → ℕ
+utf_decode_rune bs = (utf_decode_pair bs).0
+
+abbrev pub utf_decode_len : List ℕ → ℕ
+utf_decode_len bs = (utf_decode_pair bs).1

@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: MIT
+-- Portable specifications for unsigned LEB128 varint encoding and 56-bit SWAR lane spreading.
+-- Promoted from permissive proofs (`prost` a94da402 Apache-2.0).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.dsp_core.specs.BitOps use pack_bytes8
+from native.Bool use ltb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Canonical iterative unsigned LEB128 encoding with explicit fuel.
+abbrev pub leb128_step : ℕ → ℕ → List ℕ
+leb128_step zero _ = []
+leb128_step (suc fuel) v =
+    cond (ltb v 128) [ v ] ((v % 128 + 128) ∷ leb128_step fuel (v / 128))
+
+-- Exact LEB128 encoding of a 64-bit unsigned integer (1..=10 bytes).
+abbrev pub leb128_encode : ℕ → List ℕ
+leb128_encode v = leb128_step 10 v
+
+-- Exact LEB128 encoded length of a 64-bit unsigned integer.
+abbrev pub leb128_len : ℕ → ℕ
+leb128_len v = length (leb128_encode v)
+
+-- Batch LEB128 encoding of a list of 64-bit unsigned integers.
+abbrev pub leb128_encode_batch : List ℕ → List ℕ
+leb128_encode_batch [] = []
+leb128_encode_batch (v ∷ rest) = leb128_encode v ++ leb128_encode_batch rest
+
+-- 56-bit 7-to-8-bit lane spread spec using `dsp_core::BitOps::pack_bytes8`.
+abbrev pub swar_lanes56 : ℕ → ℕ
+swar_lanes56 v =
+    pack_bytes8
+        (v % 128)
+        ((v / 2 ^ 7) % 128)
+        ((v / 2 ^ 14) % 128)
+        ((v / 2 ^ 21) % 128)
+        ((v / 2 ^ 28) % 128)
+        ((v / 2 ^ 35) % 128)
+        ((v / 2 ^ 42) % 128)
+        ((v / 2 ^ 49) % 128)

@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT
+-- Portable specifications for carry-free SWAR byte-span & ASCII scanning.
+-- Promoted from permissive proofs (`wezterm` 2a4ec66e MIT, `libuv` a4d4350f MIT).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- 7-bit printable ASCII byte (GL range 0x20..=0x7f, i.e., 32..=127).
+abbrev pub is_printable_ascii : ℕ → Bool
+is_printable_ascii b = leb 32 b && leb b 127
+
+-- OSC ASCII payload byte (`0x20..=0x7f` excluding `;` = 59).
+abbrev pub is_osc_ascii : ℕ → Bool
+is_osc_ascii b = leb 32 b && leb b 127 && not (eqb b 59)
+
+-- Maximal prefix length `k` of `bytes` whose elements all satisfy `pred`.
+abbrev pub IsMaximalPrefix : (ℕ → Bool) → List ℕ → ℕ → Type 0
+IsMaximalPrefix pred bytes k =
+    (k ≤ length bytes)
+    × ((j : ℕ) → j < k → pred (get_or bytes j 0) ≡ true)
+    × (k < length bytes → pred (get_or bytes k 0) ≡ false)
+
+-- Whether every byte in `s[0..n)` is 7-bit ASCII (`< 128`).
+abbrev pub all_ascii : List ℕ → ℕ → Bool
+all_ascii _ zero = true
+all_ascii s (suc k) = all_ascii s k && ltb (get_or s k 0) 128
+
+-- Repeated byte constant: `m` copies of byte `c` packed little-endian.
+abbrev pub rep_byte : ℕ → ℕ → ℕ
+rep_byte _ zero = 0
+rep_byte c (suc m) = c + 256 * rep_byte c m
+
+-- Expected SWAR bad-lane word: lane `l` has `0` if `pred b_l ≡ true`, else `128`.
+abbrev pub bad_word : (ℕ → Bool) → List ℕ → ℕ
+bad_word _ [] = 0
+bad_word pred (b ∷ rest) = cond (pred b) 0 128 + 256 * bad_word pred rest

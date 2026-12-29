@@ -1,0 +1,570 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom proofs for unsigned LEB128 varint length via ilog2,
+-- continuation-bit byte packing, and 3-stage 56-bit SWAR lane expansion.
+-- Promoted from permissive proofs (`prost` a94da402 Apache-2.0).
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.dsp_core.specs.BitOps use pack_bytes8
+from Rattle.dsp_core.specs.Lemmas.ScheduleAlgebra use bit_and_two_pow_sub_one
+from Rattle.dsp_core.specs.Varint use
+    leb128_encode, leb128_encode_batch, leb128_len, leb128_step, swar_lanes56
+from native.Bits use
+    bit_and-div-two-pow, bit_and-mod-two-pow, bit_or-div-two-pow, bit_or-lt-two-pow,
+    bit_or-mod-two-pow, bit_or-zero, bit_or_comm, bit_or_step, bit_xor-div-two-pow,
+    bit_xor-mod-two-pow, bit_xor-zero, bit_xor_self, mul-two-pow-bit_or, two-pow-le-two-pow
+from native.Nat use div-add-mod', div-div-eq-div-mul, pow-add
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Branchless `varint_len` via `((v | 1).ilog2() * 9 + 73) / 64`
+-- ============================================================================
+
+pub bit_or_one_props : (v : ℕ) → (v ≤ bit_or v 1) × (bit_or v 1 ≤ v + 1) × (0 < bit_or v 1)
+bit_or_one_props v =
+    let s = bit_or_step v 1 in
+    let z = bit_or-zero (v / 2) in
+    grind only (s, z)
+
+pub bit_or_one_lt_pow : (v k : ℕ) → 0 < k → v < 2 ^ k → bit_or v 1 < 2 ^ k
+bit_or_one_lt_pow v k hk hv =
+    let h1 : 1 < 2 ^ k = two-pow-le-two-pow 1 k hk in
+    bit_or-lt-two-pow k v 1 hv h1
+
+pub log2_le_of_lt_pow : (x e k : ℕ) → 2 ^ e ≤ x → x < 2 ^ k → e < k
+log2_le_of_lt_pow x e k hlo hhi =
+    let cases : (e < k) ⊎ (k ≤ e) = omega in
+    elim cases [
+      | inl lt ↦ lt
+      | inr ge ↦
+          let hpow : 2 ^ k ≤ 2 ^ e = two-pow-le-two-pow k e ge in
+          absurd (omega only (hpow, hlo, hhi))
+    ]
+
+pub log2_ge_of_ge_pow : (x e k : ℕ) → 2 ^ k ≤ x → x < 2 ^ e * 2 → k ≤ e
+log2_ge_of_ge_pow x e k hge hhi =
+    let cases : (k ≤ e) ⊎ (e + 1 ≤ k) = omega in
+    elim cases [
+      | inl le ↦ le
+      | inr gt ↦
+          let hpow : 2 ^ (e + 1) ≤ 2 ^ k = two-pow-le-two-pow (e + 1) k gt in
+          let hstep : 2 ^ (e + 1) ≡ 2 ^ e * 2 = pow-add 2 e 1 in
+          absurd (omega only (hpow, hstep, hge, hhi))
+    ]
+
+pub varint_len_of_log2 :
+    (v e : ℕ) → v < 2 ^ 64 → 2 ^ e ≤ bit_or v 1 → bit_or v 1 < 2 ^ e * 2
+    → (e ≤ 63) × ((e * 9 + 73) / 64 ≡ leb128_len v) × (1 ≤ leb128_len v) × (leb128_len v ≤ 10)
+varint_len_of_log2 v e hv64 hlo hhi =
+    let hv1 = bit_or_one_props v in
+    let hv1_64 : bit_or v 1 < 2 ^ 64 = bit_or_one_lt_pow v 64 (omega) hv64 in
+    let he63 : e ≤ 63 = omega only (log2_le_of_lt_pow (bit_or v 1) e 64 hlo hv1_64) in
+    let c0 : (v < 2 ^ 7) ⊎ (2 ^ 7 ≤ v) = omega in
+    elim c0 [
+      | inl lt7 ↦
+          let h1 = bit_or_one_lt_pow v 7 (omega) lt7 in
+          let he_lt : e < 7 = log2_le_of_lt_pow (bit_or v 1) e 7 hlo h1 in
+          let hlen : leb128_len v ≡ 1 = grind only (lt7) in
+          (he63, omega only (he_lt, hlen), omega only (hlen), omega only (hlen))
+      | inr ge7 ↦
+        let c1 : (v < 2 ^ 14) ⊎ (2 ^ 14 ≤ v) = omega in
+        elim c1 [
+          | inl lt14 ↦
+              let h1 = bit_or_one_lt_pow v 14 (omega) lt14 in
+              let he_ge : 7 ≤ e = log2_ge_of_ge_pow (bit_or v 1) e 7 (omega only (ge7, hv1.0)) hhi in
+              let he_lt : e < 14 = log2_le_of_lt_pow (bit_or v 1) e 14 hlo h1 in
+              let hlen : leb128_len v ≡ 2 = grind only (ge7, lt14) in
+              (he63, omega only (he_ge, he_lt, hlen), omega only (hlen), omega only (hlen))
+          | inr ge14 ↦
+            let c2 : (v < 2 ^ 21) ⊎ (2 ^ 21 ≤ v) = omega in
+            elim c2 [
+              | inl lt21 ↦
+                  let h1 = bit_or_one_lt_pow v 21 (omega) lt21 in
+                  let he_ge : 14 ≤ e = log2_ge_of_ge_pow (bit_or v 1) e 14 (omega only (ge14, hv1.0)) hhi in
+                  let he_lt : e < 21 = log2_le_of_lt_pow (bit_or v 1) e 21 hlo h1 in
+                  let hlen : leb128_len v ≡ 3 = grind only (ge14, lt21) in
+                  (he63, omega only (he_ge, he_lt, hlen), omega only (hlen), omega only (hlen))
+              | inr ge21 ↦
+                let c3 : (v < 2 ^ 28) ⊎ (2 ^ 28 ≤ v) = omega in
+                elim c3 [
+                  | inl lt28 ↦
+                      let h1 = bit_or_one_lt_pow v 28 (omega) lt28 in
+                      let he_ge : 21 ≤ e = log2_ge_of_ge_pow (bit_or v 1) e 21 (omega only (ge21, hv1.0)) hhi in
+                      let he_lt : e < 28 = log2_le_of_lt_pow (bit_or v 1) e 28 hlo h1 in
+                      let hlen : leb128_len v ≡ 4 = grind only (ge21, lt28) in
+                      (he63, omega only (he_ge, he_lt, hlen), omega only (hlen), omega only (hlen))
+                  | inr ge28 ↦
+                    let c4 : (v < 2 ^ 35) ⊎ (2 ^ 35 ≤ v) = omega in
+                    elim c4 [
+                      | inl lt35 ↦
+                          let h1 = bit_or_one_lt_pow v 35 (omega) lt35 in
+                          let he_ge : 28 ≤ e = log2_ge_of_ge_pow (bit_or v 1) e 28 (omega only (ge28, hv1.0)) hhi in
+                          let he_lt : e < 35 = log2_le_of_lt_pow (bit_or v 1) e 35 hlo h1 in
+                          let hlen : leb128_len v ≡ 5 = grind only (ge28, lt35) in
+                          (he63, omega only (he_ge, he_lt, hlen), omega only (hlen), omega only (hlen))
+                      | inr ge35 ↦
+                        let c5 : (v < 2 ^ 42) ⊎ (2 ^ 42 ≤ v) = omega in
+                        elim c5 [
+                          | inl lt42 ↦
+                              let h1 = bit_or_one_lt_pow v 42 (omega) lt42 in
+                              let he_ge : 35 ≤ e = log2_ge_of_ge_pow (bit_or v 1) e 35 (omega only (ge35, hv1.0)) hhi in
+                              let he_lt : e < 42 = log2_le_of_lt_pow (bit_or v 1) e 42 hlo h1 in
+                              let hlen : leb128_len v ≡ 6 = grind only (ge35, lt42) in
+                              (he63, omega only (he_ge, he_lt, hlen), omega only (hlen), omega only (hlen))
+                          | inr ge42 ↦
+                            let c6 : (v < 2 ^ 49) ⊎ (2 ^ 49 ≤ v) = omega in
+                            elim c6 [
+                              | inl lt49 ↦
+                                  let h1 = bit_or_one_lt_pow v 49 (omega) lt49 in
+                                  let he_ge : 42 ≤ e = log2_ge_of_ge_pow (bit_or v 1) e 42 (omega only (ge42, hv1.0)) hhi in
+                                  let he_lt : e < 49 = log2_le_of_lt_pow (bit_or v 1) e 49 hlo h1 in
+                                  let hlen : leb128_len v ≡ 7 = grind only (ge42, lt49) in
+                                  (he63, omega only (he_ge, he_lt, hlen), omega only (hlen), omega only (hlen))
+                              | inr ge49 ↦
+                                let c7 : (v < 2 ^ 56) ⊎ (2 ^ 56 ≤ v) = omega in
+                                elim c7 [
+                                  | inl lt56 ↦
+                                      let h1 = bit_or_one_lt_pow v 56 (omega) lt56 in
+                                      let he_ge : 49 ≤ e = log2_ge_of_ge_pow (bit_or v 1) e 49 (omega only (ge49, hv1.0)) hhi in
+                                      let he_lt : e < 56 = log2_le_of_lt_pow (bit_or v 1) e 56 hlo h1 in
+                                      let hlen : leb128_len v ≡ 8 = grind only (ge49, lt56) in
+                                      (he63, omega only (he_ge, he_lt, hlen), omega only (hlen), omega only (hlen))
+                                  | inr ge56 ↦
+                                    let c8 : (v < 2 ^ 63) ⊎ (2 ^ 63 ≤ v) = omega in
+                                    elim c8 [
+                                      | inl lt63 ↦
+                                          let h1 = bit_or_one_lt_pow v 63 (omega) lt63 in
+                                          let he_ge : 56 ≤ e = log2_ge_of_ge_pow (bit_or v 1) e 56 (omega only (ge56, hv1.0)) hhi in
+                                          let he_lt : e < 63 = log2_le_of_lt_pow (bit_or v 1) e 63 hlo h1 in
+                                          let hlen : leb128_len v ≡ 9 = grind only (ge56, lt63) in
+                                          (he63, omega only (he_ge, he_lt, hlen), omega only (hlen), omega only (hlen))
+                                      | inr ge63 ↦
+                                          let he_ge : 63 ≤ e = log2_ge_of_ge_pow (bit_or v 1) e 63 (omega only (ge63, hv1.0)) hhi in
+                                          let hlen : leb128_len v ≡ 10 = grind only (ge63, hv64) in
+                                          (he63, omega only (he_ge, he63, hlen), omega only (hlen), omega only (hlen))
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+    ]
+
+-- ============================================================================
+-- 2. LEB128 step & continuation-bit helpers
+-- ============================================================================
+
+pub leb128_batch_append :
+    (xs ys : List ℕ) → leb128_encode_batch (xs ++ ys) ≡ leb128_encode_batch xs ++ leb128_encode_batch ys
+leb128_batch_append [] _ = refl
+leb128_batch_append (x ∷ xs) ys =
+    ap (λ t. leb128_encode x ++ t) (leb128_batch_append xs ys)
+    ∙ sym (append_assoc (leb128_encode x) (leb128_encode_batch xs) (leb128_encode_batch ys))
+
+pub leb128_byte_cont : (v : ℕ) → bit_or (bit_and v 127) 128 ≡ v % 128 + 128
+leb128_byte_cont v =
+    let hm : bit_and v 127 ≡ v % 128 = bit_and_two_pow_sub_one 7 v in
+    let hlt : v % 128 < 128 = omega in
+    let hor : bit_or 128 (v % 128) ≡ 128 + v % 128 = mul-two-pow-bit_or 7 1 (v % 128) hlt in
+    ap (λ x. bit_or x 128) hm ∙ bit_or_comm (v % 128) 128 ∙ hor ∙ omega
+
+pub leb128_step_lt : (f v : ℕ) → 0 < f → v < 128 → leb128_step f v ≡ [ v ]
+leb128_step_lt zero _ hf _ = absurd (omega only (hf))
+leb128_step_lt (suc _) v _ hv = grind only (hv)
+
+pub leb128_step_ge : (f v : ℕ) → 0 < f → 128 ≤ v → leb128_step f v ≡ (v % 128 + 128) ∷ leb128_step (f - 1) (v / 128)
+leb128_step_ge zero _ hf _ = absurd (omega only (hf))
+leb128_step_ge (suc k) v _ hv =
+    let eq : suc k - 1 ≡ k = omega in
+    grind only (hv, eq)
+
+pub div_step_7 : (v i : ℕ) → (v / 2 ^ (7 * i)) / 2 ^ 7 ≡ v / 2 ^ (7 * (i + 1))
+div_step_7 v i =
+    let e1 : (v / 2 ^ (7 * i)) / 2 ^ 7 ≡ v / (2 ^ (7 * i) * 2 ^ 7) = div-div-eq-div-mul v (2 ^ (7 * i)) (2 ^ 7) in
+    let e2 : 2 ^ (7 * i) * 2 ^ 7 ≡ 2 ^ (7 * i + 7) = sym (pow-add 2 (7 * i) 7) in
+    let e3 : 7 * i + 7 ≡ 7 * (i + 1) = omega in
+    e1 ∙ ap (λ d. v / d) (e2 ∙ ap (λ p. 2 ^ p) e3)
+
+-- ============================================================================
+-- 3. 3-stage 56-bit SWAR 7-to-8-bit lane spread & continuation flag packing
+-- ============================================================================
+
+pub bit_and_decomp :
+    (w x y : ℕ) → bit_and x y ≡ bit_and (x % 2 ^ w) (y % 2 ^ w) + bit_and (x / 2 ^ w) (y / 2 ^ w) * 2 ^ w
+bit_and_decomp w x y =
+    let dm = sym (div-add-mod' (bit_and x y) (2 ^ w)) in
+    let hd = bit_and-div-two-pow w x y in
+    let hm = bit_and-mod-two-pow w x y in
+    grind only (dm, hd, hm)
+
+pub bit_xor_decomp :
+    (w x y : ℕ) → bit_xor x y ≡ bit_xor (x % 2 ^ w) (y % 2 ^ w) + bit_xor (x / 2 ^ w) (y / 2 ^ w) * 2 ^ w
+bit_xor_decomp w x y =
+    let dm = sym (div-add-mod' (bit_xor x y) (2 ^ w)) in
+    let hd = bit_xor-div-two-pow w x y in
+    let hm = bit_xor-mod-two-pow w x y in
+    grind only (dm, hd, hm)
+
+pub bit_or_decomp :
+    (w x y : ℕ) → bit_or x y ≡ bit_or (x % 2 ^ w) (y % 2 ^ w) + bit_or (x / 2 ^ w) (y / 2 ^ w) * 2 ^ w
+bit_or_decomp w x y =
+    let dm = sym (div-add-mod' (bit_or x y) (2 ^ w)) in
+    let hd = bit_or-div-two-pow w x y in
+    let hm = bit_or-mod-two-pow w x y in
+    grind only (dm, hd, hm)
+
+pub varint_stage2_half :
+    (u0 u1 : ℕ) → u0 < 16384 → u1 < 16384
+    → let x = u0 + u1 * 16384 in
+      let a = bit_and x 16383 in
+      (a ≡ u0) × (bit_xor x a ≡ u1 * 16384) × (bit_or a (u1 * 65536) ≡ u0 + u1 * 65536)
+varint_stage2_half u0 u1 h0 h1 =
+    let x = u0 + u1 * 16384 in
+    let ha : bit_and x 16383 ≡ u0 =
+        bit_and_two_pow_sub_one 14 x ∙ omega only (h0) in
+    let hxd = bit_xor_decomp 14 x u0 in
+    let hxm : x % 16384 ≡ u0 = omega only (h0) in
+    let hxdv : x / 16384 ≡ u1 = omega only (h0) in
+    let hum : u0 % 16384 ≡ u0 = omega only (h0) in
+    let hud : u0 / 16384 ≡ 0 = omega only (h0) in
+    let hxor0 : bit_xor u0 u0 ≡ 0 = bit_xor_self u0 in
+    let hxor1 : bit_xor u1 0 ≡ u1 = bit_xor-zero u1 in
+    let hxor : bit_xor x (bit_and x 16383) ≡ u1 * 16384 =
+        ap (bit_xor x) ha
+        ∙ hxd
+        ∙ ap (λ m. bit_xor m (u0 % 16384) + bit_xor (x / 16384) (u0 / 16384) * 16384) hxm
+        ∙ ap (λ m. bit_xor u0 m + bit_xor (x / 16384) (u0 / 16384) * 16384) hum
+        ∙ ap (λ d. bit_xor u0 u0 + bit_xor d (u0 / 16384) * 16384) hxdv
+        ∙ ap (λ d. bit_xor u0 u0 + bit_xor u1 d * 16384) hud
+        ∙ ap (λ z. z + bit_xor u1 0 * 16384) hxor0
+        ∙ ap (λ z. 0 + z * 16384) hxor1
+        ∙ omega in
+    let hor : bit_or (bit_and x 16383) (u1 * 65536) ≡ u0 + u1 * 65536 =
+        ap (λ a. bit_or a (u1 * 65536)) ha
+        ∙ bit_or_comm u0 (u1 * 65536)
+        ∙ mul-two-pow-bit_or 16 u1 u0 (omega only (h0))
+        ∙ omega in
+    (ha, hxor, hor)
+
+pub varint_stage3_lane :
+    (c0 c1 : ℕ) → c0 < 128 → c1 < 128
+    → let y = c0 + c1 * 128 in
+      let a = bit_and y 127 in
+      (a ≡ c0) × (bit_xor y a ≡ c1 * 128) × (bit_or a (c1 * 256) ≡ c0 + c1 * 256)
+varint_stage3_lane c0 c1 h0 h1 =
+    let y = c0 + c1 * 128 in
+    let ha : bit_and y 127 ≡ c0 =
+        bit_and_two_pow_sub_one 7 y ∙ omega only (h0) in
+    let hxd = bit_xor_decomp 7 y c0 in
+    let hym : y % 128 ≡ c0 = omega only (h0) in
+    let hyd : y / 128 ≡ c1 = omega only (h0) in
+    let hcm : c0 % 128 ≡ c0 = omega only (h0) in
+    let hcd : c0 / 128 ≡ 0 = omega only (h0) in
+    let hxor0 : bit_xor c0 c0 ≡ 0 = bit_xor_self c0 in
+    let hxor1 : bit_xor c1 0 ≡ c1 = bit_xor-zero c1 in
+    let hxor : bit_xor y (bit_and y 127) ≡ c1 * 128 =
+        ap (bit_xor y) ha
+        ∙ hxd
+        ∙ ap (λ m. bit_xor m (c0 % 128) + bit_xor (y / 128) (c0 / 128) * 128) hym
+        ∙ ap (λ m. bit_xor c0 m + bit_xor (y / 128) (c0 / 128) * 128) hcm
+        ∙ ap (λ d. bit_xor c0 c0 + bit_xor d (c0 / 128) * 128) hyd
+        ∙ ap (λ d. bit_xor c0 c0 + bit_xor c1 d * 128) hcd
+        ∙ ap (λ z. z + bit_xor c1 0 * 128) hxor0
+        ∙ ap (λ z. 0 + z * 128) hxor1
+        ∙ omega in
+    let hor : bit_or (bit_and y 127) (c1 * 256) ≡ c0 + c1 * 256 =
+        ap (λ a. bit_or a (c1 * 256)) ha
+        ∙ bit_or_comm c0 (c1 * 256)
+        ∙ mul-two-pow-bit_or 8 c1 c0 (omega only (h0))
+        ∙ omega in
+    (ha, hxor, hor)
+
+pub varint_stage3_half :
+    (c0 c1 c2 c3 : ℕ) → c0 < 128 → c1 < 128 → c2 < 128 → c3 < 128
+    → let z = (c0 + c1 * 128) + (c2 + c3 * 128) * 65536 in
+      let a = bit_and z 8323199 in
+      (a ≡ c0 + c2 * 65536)
+      × (bit_xor z a ≡ c1 * 128 + c3 * 8388608)
+      × (bit_or a ((c1 * 128 + c3 * 8388608) * 2) ≡ c0 + c1 * 256 + c2 * 65536 + c3 * 16777216)
+varint_stage3_half c0 c1 c2 c3 h0 h1 h2 h3 =
+    let l0 = varint_stage3_lane c0 c1 h0 h1 in
+    let l1 = varint_stage3_lane c2 c3 h2 h3 in
+    let y0 = c0 + c1 * 128 in
+    let y1 = c2 + c3 * 128 in
+    let z = y0 + y1 * 65536 in
+    let ha : bit_and z 8323199 ≡ c0 + c2 * 65536 =
+        let hd = bit_and_decomp 16 z 8323199 in
+        let e1 : z % 65536 ≡ y0 = omega only (h0, h1) in
+        let e2 : z / 65536 ≡ y1 = omega only (h0, h1) in
+        hd ∙ ap (λ a. bit_and a 127 + bit_and (z / 65536) 127 * 65536) e1
+           ∙ ap (λ b. bit_and y0 127 + bit_and b 127 * 65536) e2
+           ∙ ap (λ p. p + bit_and y1 127 * 65536) l0.0
+           ∙ ap (λ q. c0 + q * 65536) l1.0 in
+    let hxor : bit_xor z (bit_and z 8323199) ≡ c1 * 128 + c3 * 8388608 =
+        let a = c0 + c2 * 65536 in
+        let hd = bit_xor_decomp 16 z a in
+        let e1 : z % 65536 ≡ y0 = omega only (h0, h1) in
+        let e2 : z / 65536 ≡ y1 = omega only (h0, h1) in
+        let e3 : a % 65536 ≡ c0 = omega only (h0) in
+        let e4 : a / 65536 ≡ c2 = omega only (h0) in
+        let x0 : bit_xor y0 c0 ≡ c1 * 128 = ap (bit_xor y0) (sym l0.0) ∙ l0.1 in
+        let x1 : bit_xor y1 c2 ≡ c3 * 128 = ap (bit_xor y1) (sym l1.0) ∙ l1.1 in
+        ap (bit_xor z) ha ∙ hd
+        ∙ ap (λ m. bit_xor m (a % 65536) + bit_xor (z / 65536) (a / 65536) * 65536) e1
+        ∙ ap (λ m. bit_xor y0 m + bit_xor (z / 65536) (a / 65536) * 65536) e3
+        ∙ ap (λ d. bit_xor y0 c0 + bit_xor d (a / 65536) * 65536) e2
+        ∙ ap (λ d. bit_xor y0 c0 + bit_xor y1 d * 65536) e4
+        ∙ ap (λ p. p + bit_xor y1 c2 * 65536) x0
+        ∙ ap (λ q. c1 * 128 + q * 65536) x1
+        ∙ omega in
+    let hor : bit_or (bit_and z 8323199) ((c1 * 128 + c3 * 8388608) * 2)
+              ≡ c0 + c1 * 256 + c2 * 65536 + c3 * 16777216 =
+        let a = c0 + c2 * 65536 in
+        let rhs = (c1 * 128 + c3 * 8388608) * 2 in
+        let hd = bit_or_decomp 16 a rhs in
+        let e1 : a % 65536 ≡ c0 = omega only (h0) in
+        let e2 : a / 65536 ≡ c2 = omega only (h0) in
+        let e3 : rhs % 65536 ≡ c1 * 256 = omega only (h1) in
+        let e4 : rhs / 65536 ≡ c3 * 256 = omega only (h1) in
+        let o0 : bit_or c0 (c1 * 256) ≡ c0 + c1 * 256 = ap (λ t. bit_or t (c1 * 256)) (sym l0.0) ∙ l0.2 in
+        let o1 : bit_or c2 (c3 * 256) ≡ c2 + c3 * 256 = ap (λ t. bit_or t (c3 * 256)) (sym l1.0) ∙ l1.2 in
+        ap (λ t. bit_or t rhs) ha ∙ hd
+        ∙ ap (λ m. bit_or m (rhs % 65536) + bit_or (a / 65536) (rhs / 65536) * 65536) e1
+        ∙ ap (λ m. bit_or c0 m + bit_or (a / 65536) (rhs / 65536) * 65536) e3
+        ∙ ap (λ d. bit_or c0 (c1 * 256) + bit_or d (rhs / 65536) * 65536) e2
+        ∙ ap (λ d. bit_or c0 (c1 * 256) + bit_or c2 d * 65536) e4
+        ∙ ap (λ p. p + bit_or c2 (c3 * 256) * 65536) o0
+        ∙ ap (λ q. (c0 + c1 * 256) + q * 65536) o1
+        ∙ omega in
+    (ha, hxor, hor)
+
+pub swar_spread_56_exact :
+    (v : ℕ)
+    → let lo28 = bit_and v 268435455 in
+      let hi28 = bit_and (v / 2 ^ 28) 268435455 in
+      let t1 = bit_or lo28 ((hi28 * 2 ^ 32) % 2 ^ 64) in
+      let a2 = bit_and t1 70364449226751 in
+      let t2 = bit_or a2 (((bit_xor t1 a2) * 2 ^ 2) % 2 ^ 64) in
+      let a3 = bit_and t2 35747867511423103 in
+      bit_or a3 (((bit_xor t2 a3) * 2 ^ 1) % 2 ^ 64) ≡ swar_lanes56 v
+swar_spread_56_exact v =
+    let b0 = v % 128 in
+    let b1 = (v / 2 ^ 7) % 128 in
+    let b2 = (v / 2 ^ 14) % 128 in
+    let b3 = (v / 2 ^ 21) % 128 in
+    let b4 = (v / 2 ^ 28) % 128 in
+    let b5 = (v / 2 ^ 35) % 128 in
+    let b6 = (v / 2 ^ 42) % 128 in
+    let b7 = (v / 2 ^ 49) % 128 in
+    let hb0 : b0 < 128 = omega in
+    let hb1 : b1 < 128 = omega in
+    let hb2 : b2 < 128 = omega in
+    let hb3 : b3 < 128 = omega in
+    let hb4 : b4 < 128 = omega in
+    let hb5 : b5 < 128 = omega in
+    let hb6 : b6 < 128 = omega in
+    let hb7 : b7 < 128 = omega in
+    let w0 = b0 + b1 * 128 in
+    let w1 = b2 + b3 * 128 in
+    let w2 = b4 + b5 * 128 in
+    let w3 = b6 + b7 * 128 in
+    let hw0 : w0 < 16384 = omega only (hb0, hb1) in
+    let hw1 : w1 < 16384 = omega only (hb2, hb3) in
+    let hw2 : w2 < 16384 = omega only (hb4, hb5) in
+    let hw3 : w3 < 16384 = omega only (hb6, hb7) in
+    let lo_val = w0 + w1 * 16384 in
+    let hi_val = w2 + w3 * 16384 in
+    let hlo : bit_and v 268435455 ≡ lo_val =
+        bit_and_two_pow_sub_one 28 v ∙ omega in
+    let hhi : bit_and (v / 2 ^ 28) 268435455 ≡ hi_val =
+        bit_and_two_pow_sub_one 28 (v / 2 ^ 28) ∙ omega in
+    let ht1 : bit_or (bit_and v 268435455) ((bit_and (v / 2 ^ 28) 268435455 * 2 ^ 32) % 2 ^ 64)
+              ≡ lo_val + hi_val * 2 ^ 32 =
+        let hmod : (hi_val * 2 ^ 32) % 2 ^ 64 ≡ hi_val * 2 ^ 32 = omega only (hw2, hw3) in
+        ap (λ x. bit_or x ((bit_and (v / 2 ^ 28) 268435455 * 2 ^ 32) % 2 ^ 64)) hlo
+        ∙ ap (λ y. bit_or lo_val ((y * 2 ^ 32) % 2 ^ 64)) hhi
+        ∙ ap (bit_or lo_val) hmod
+        ∙ bit_or_comm lo_val (hi_val * 2 ^ 32)
+        ∙ mul-two-pow-bit_or 32 hi_val lo_val (omega only (hw0, hw1))
+        ∙ omega in
+    let s2_lo = varint_stage2_half w0 w1 hw0 hw1 in
+    let s2_hi = varint_stage2_half w2 w3 hw2 hw3 in
+    let t1_v = lo_val + hi_val * 2 ^ 32 in
+    let a2_v = w0 + w2 * 2 ^ 32 in
+    let ha2_step : bit_and t1_v 70364449226751 ≡ a2_v =
+        let hd = bit_and_decomp 32 t1_v 70364449226751 in
+        let e1 : t1_v % 2 ^ 32 ≡ lo_val = omega only (hw0, hw1) in
+        let e2 : t1_v / 2 ^ 32 ≡ hi_val = omega only (hw0, hw1) in
+        hd ∙ ap (λ a. bit_and a 16383 + bit_and (t1_v / 2 ^ 32) 16383 * 2 ^ 32) e1
+           ∙ ap (λ b. bit_and lo_val 16383 + bit_and b 16383 * 2 ^ 32) e2
+           ∙ ap (λ p. p + bit_and hi_val 16383 * 2 ^ 32) s2_lo.0
+           ∙ ap (λ q. w0 + q * 2 ^ 32) s2_hi.0 in
+    let hxor2_step : bit_xor t1_v a2_v ≡ w1 * 16384 + (w3 * 16384) * 2 ^ 32 =
+        let hd = bit_xor_decomp 32 t1_v a2_v in
+        let e1 : t1_v % 2 ^ 32 ≡ lo_val = omega only (hw0, hw1) in
+        let e2 : t1_v / 2 ^ 32 ≡ hi_val = omega only (hw0, hw1) in
+        let e3 : a2_v % 2 ^ 32 ≡ w0 = omega only (hw0) in
+        let e4 : a2_v / 2 ^ 32 ≡ w2 = omega only (hw0) in
+        let x0 : bit_xor lo_val w0 ≡ w1 * 16384 = ap (bit_xor lo_val) (sym s2_lo.0) ∙ s2_lo.1 in
+        let x1 : bit_xor hi_val w2 ≡ w3 * 16384 = ap (bit_xor hi_val) (sym s2_hi.0) ∙ s2_hi.1 in
+        hd ∙ ap (λ m. bit_xor m (a2_v % 2 ^ 32) + bit_xor (t1_v / 2 ^ 32) (a2_v / 2 ^ 32) * 2 ^ 32) e1
+           ∙ ap (λ m. bit_xor lo_val m + bit_xor (t1_v / 2 ^ 32) (a2_v / 2 ^ 32) * 2 ^ 32) e3
+           ∙ ap (λ d. bit_xor lo_val w0 + bit_xor d (a2_v / 2 ^ 32) * 2 ^ 32) e2
+           ∙ ap (λ d. bit_xor lo_val w0 + bit_xor hi_val d * 2 ^ 32) e4
+           ∙ ap (λ p. p + bit_xor hi_val w2 * 2 ^ 32) x0
+           ∙ ap (λ q. w1 * 16384 + q * 2 ^ 32) x1 in
+    let z_lo = w0 + w1 * 65536 in
+    let z_hi = w2 + w3 * 65536 in
+    let t2_v = z_lo + z_hi * 2 ^ 32 in
+    let ht2_step : bit_or a2_v (((bit_xor t1_v a2_v) * 2 ^ 2) % 2 ^ 64) ≡ t2_v =
+        let sh = w1 * 65536 + (w3 * 65536) * 2 ^ 32 in
+        let hsh : ((bit_xor t1_v a2_v) * 2 ^ 2) % 2 ^ 64 ≡ sh =
+            ap (λ x. (x * 4) % 2 ^ 64) hxor2_step ∙ omega only (hw1, hw3) in
+        let hd = bit_or_decomp 32 a2_v sh in
+        let e1 : a2_v % 2 ^ 32 ≡ w0 = omega only (hw0) in
+        let e2 : a2_v / 2 ^ 32 ≡ w2 = omega only (hw0) in
+        let e3 : sh % 2 ^ 32 ≡ w1 * 65536 = omega only (hw1) in
+        let e4 : sh / 2 ^ 32 ≡ w3 * 65536 = omega only (hw1) in
+        let o0 : bit_or w0 (w1 * 65536) ≡ z_lo = ap (λ t. bit_or t (w1 * 65536)) (sym s2_lo.0) ∙ s2_lo.2 in
+        let o1 : bit_or w2 (w3 * 65536) ≡ z_hi = ap (λ t. bit_or t (w3 * 65536)) (sym s2_hi.0) ∙ s2_hi.2 in
+        ap (bit_or a2_v) hsh ∙ hd
+        ∙ ap (λ m. bit_or m (sh % 2 ^ 32) + bit_or (a2_v / 2 ^ 32) (sh / 2 ^ 32) * 2 ^ 32) e1
+        ∙ ap (λ m. bit_or w0 m + bit_or (a2_v / 2 ^ 32) (sh / 2 ^ 32) * 2 ^ 32) e3
+        ∙ ap (λ d. bit_or w0 (w1 * 65536) + bit_or d (sh / 2 ^ 32) * 2 ^ 32) e2
+        ∙ ap (λ d. bit_or w0 (w1 * 65536) + bit_or w2 d * 2 ^ 32) e4
+        ∙ ap (λ p. p + bit_or w2 (w3 * 65536) * 2 ^ 32) o0
+        ∙ ap (λ q. z_lo + q * 2 ^ 32) o1 in
+    let s3_lo = varint_stage3_half b0 b1 b2 b3 hb0 hb1 hb2 hb3 in
+    let s3_hi = varint_stage3_half b4 b5 b6 b7 hb4 hb5 hb6 hb7 in
+    let a3_lo = b0 + b2 * 65536 in
+    let a3_hi = b4 + b6 * 65536 in
+    let a3_v = a3_lo + a3_hi * 2 ^ 32 in
+    let ha3_step : bit_and t2_v 35747867511423103 ≡ a3_v =
+        let hd = bit_and_decomp 32 t2_v 35747867511423103 in
+        let e1 : t2_v % 2 ^ 32 ≡ z_lo = omega only (hw0, hw1) in
+        let e2 : t2_v / 2 ^ 32 ≡ z_hi = omega only (hw0, hw1) in
+        hd ∙ ap (λ a. bit_and a 8323199 + bit_and (t2_v / 2 ^ 32) 8323199 * 2 ^ 32) e1
+           ∙ ap (λ b. bit_and z_lo 8323199 + bit_and b 8323199 * 2 ^ 32) e2
+           ∙ ap (λ p. p + bit_and z_hi 8323199 * 2 ^ 32) s3_lo.0
+           ∙ ap (λ q. a3_lo + q * 2 ^ 32) s3_hi.0 in
+    let x3_lo = b1 * 128 + b3 * 8388608 in
+    let x3_hi = b5 * 128 + b7 * 8388608 in
+    let hxor3_step : bit_xor t2_v a3_v ≡ x3_lo + x3_hi * 2 ^ 32 =
+        let hd = bit_xor_decomp 32 t2_v a3_v in
+        let e1 : t2_v % 2 ^ 32 ≡ z_lo = omega only (hw0, hw1) in
+        let e2 : t2_v / 2 ^ 32 ≡ z_hi = omega only (hw0, hw1) in
+        let e3 : a3_v % 2 ^ 32 ≡ a3_lo = omega only (hb0, hb2) in
+        let e4 : a3_v / 2 ^ 32 ≡ a3_hi = omega only (hb0, hb2) in
+        let x0 : bit_xor z_lo a3_lo ≡ x3_lo = ap (bit_xor z_lo) (sym s3_lo.0) ∙ s3_lo.1 in
+        let x1 : bit_xor z_hi a3_hi ≡ x3_hi = ap (bit_xor z_hi) (sym s3_hi.0) ∙ s3_hi.1 in
+        hd ∙ ap (λ m. bit_xor m (a3_v % 2 ^ 32) + bit_xor (t2_v / 2 ^ 32) (a3_v / 2 ^ 32) * 2 ^ 32) e1
+           ∙ ap (λ m. bit_xor z_lo m + bit_xor (t2_v / 2 ^ 32) (a3_v / 2 ^ 32) * 2 ^ 32) e3
+           ∙ ap (λ d. bit_xor z_lo a3_lo + bit_xor d (a3_v / 2 ^ 32) * 2 ^ 32) e2
+           ∙ ap (λ d. bit_xor z_lo a3_lo + bit_xor z_hi d * 2 ^ 32) e4
+           ∙ ap (λ p. p + bit_xor z_hi a3_hi * 2 ^ 32) x0
+           ∙ ap (λ q. x3_lo + q * 2 ^ 32) x1 in
+    let ht3_step : bit_or a3_v (((bit_xor t2_v a3_v) * 2 ^ 1) % 2 ^ 64) ≡ swar_lanes56 v =
+        let sh = x3_lo * 2 + (x3_hi * 2) * 2 ^ 32 in
+        let hsh : ((bit_xor t2_v a3_v) * 2 ^ 1) % 2 ^ 64 ≡ sh =
+            ap (λ x. (x * 2) % 2 ^ 64) hxor3_step ∙ omega only (hb1, hb3, hb5, hb7) in
+        let hd = bit_or_decomp 32 a3_v sh in
+        let e1 : a3_v % 2 ^ 32 ≡ a3_lo = omega only (hb0, hb2) in
+        let e2 : a3_v / 2 ^ 32 ≡ a3_hi = omega only (hb0, hb2) in
+        let e3 : sh % 2 ^ 32 ≡ x3_lo * 2 = omega only (hb1, hb3) in
+        let e4 : sh / 2 ^ 32 ≡ x3_hi * 2 = omega only (hb1, hb3) in
+        let o0 : bit_or a3_lo (x3_lo * 2) ≡ b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 =
+            ap (λ t. bit_or t (x3_lo * 2)) (sym s3_lo.0) ∙ s3_lo.2 in
+        let o1 : bit_or a3_hi (x3_hi * 2) ≡ b4 + b5 * 256 + b6 * 65536 + b7 * 16777216 =
+            ap (λ t. bit_or t (x3_hi * 2)) (sym s3_hi.0) ∙ s3_hi.2 in
+        ap (bit_or a3_v) hsh ∙ hd
+        ∙ ap (λ m. bit_or m (sh % 2 ^ 32) + bit_or (a3_v / 2 ^ 32) (sh / 2 ^ 32) * 2 ^ 32) e1
+        ∙ ap (λ m. bit_or a3_lo m + bit_or (a3_v / 2 ^ 32) (sh / 2 ^ 32) * 2 ^ 32) e3
+        ∙ ap (λ d. bit_or a3_lo (x3_lo * 2) + bit_or d (sh / 2 ^ 32) * 2 ^ 32) e2
+        ∙ ap (λ d. bit_or a3_lo (x3_lo * 2) + bit_or a3_hi d * 2 ^ 32) e4
+        ∙ ap (λ p. p + bit_or a3_hi (x3_hi * 2) * 2 ^ 32) o0
+        ∙ ap (λ q. (b0 + b1 * 256 + b2 * 65536 + b3 * 16777216) + q * 2 ^ 32) o1
+        ∙ omega in
+    let lo28 = bit_and v 268435455 in
+    let hi28 = bit_and (v / 2 ^ 28) 268435455 in
+    let t1 = bit_or lo28 ((hi28 * 2 ^ 32) % 2 ^ 64) in
+    let a2 = bit_and t1 70364449226751 in
+    let ha2 : a2 ≡ a2_v = ap (λ x. bit_and x 70364449226751) ht1 ∙ ha2_step in
+    let t2 = bit_or a2 (((bit_xor t1 a2) * 2 ^ 2) % 2 ^ 64) in
+    let ht2 : t2 ≡ t2_v =
+        ap (λ x. bit_or x (((bit_xor t1 a2) * 2 ^ 2) % 2 ^ 64)) ha2
+        ∙ ap (λ x. bit_or a2_v (((bit_xor x a2) * 2 ^ 2) % 2 ^ 64)) ht1
+        ∙ ap (λ x. bit_or a2_v (((bit_xor t1_v x) * 2 ^ 2) % 2 ^ 64)) ha2
+        ∙ ht2_step in
+    let a3 = bit_and t2 35747867511423103 in
+    let ha3 : a3 ≡ a3_v = ap (λ x. bit_and x 35747867511423103) ht2 ∙ ha3_step in
+    ap (λ x. bit_or x (((bit_xor t2 a3) * 2 ^ 1) % 2 ^ 64)) ha3
+    ∙ ap (λ x. bit_or a3_v (((bit_xor x a3) * 2 ^ 1) % 2 ^ 64)) ht2
+    ∙ ap (λ x. bit_or a3_v (((bit_xor t2_v x) * 2 ^ 1) % 2 ^ 64)) ha3
+    ∙ ht3_step
+
+pub bit_or_byte_flag : (b c : ℕ) → b < 128 → (c ≡ 0) ⊎ (c ≡ 128) → bit_or b c ≡ b + c
+bit_or_byte_flag b c hb hc =
+    elim hc [
+      | inl z ↦ ap (bit_or b) z ∙ bit_or-zero b ∙ omega
+      | inr h ↦ ap (bit_or b) h ∙ bit_or_comm b 128 ∙ mul-two-pow-bit_or 7 1 b hb ∙ omega
+    ]
+
+pub bit_or_pack8_flags :
+    (b0 b1 b2 b3 b4 b5 b6 b7 c0 c1 c2 c3 c4 c5 c6 c7 : ℕ)
+    → b0 < 128 → b1 < 128 → b2 < 128 → b3 < 128 → b4 < 128 → b5 < 128 → b6 < 128 → b7 < 128
+    → (c0 ≡ 0) ⊎ (c0 ≡ 128) → (c1 ≡ 0) ⊎ (c1 ≡ 128) → (c2 ≡ 0) ⊎ (c2 ≡ 128) → (c3 ≡ 0) ⊎ (c3 ≡ 128)
+    → (c4 ≡ 0) ⊎ (c4 ≡ 128) → (c5 ≡ 0) ⊎ (c5 ≡ 128) → (c6 ≡ 0) ⊎ (c6 ≡ 128) → (c7 ≡ 0) ⊎ (c7 ≡ 128)
+    → little_endian 8 (bit_or (pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7) (pack_bytes8 c0 c1 c2 c3 c4 c5 c6 c7))
+      ≡ [ b0 + c0, b1 + c1, b2 + c2, b3 + c3, b4 + c4, b5 + c5, b6 + c6, b7 + c7 ]
+bit_or_pack8_flags b0 b1 b2 b3 b4 b5 b6 b7 c0 c1 c2 c3 c4 c5 c6 c7
+    hb0 hb1 hb2 hb3 hb4 hb5 hb6 hb7 hc0 hc1 hc2 hc3 hc4 hc5 hc6 hc7 =
+    let r0 = bit_or_byte_flag b0 c0 hb0 hc0 in
+    let r1 = bit_or_byte_flag b1 c1 hb1 hc1 in
+    let r2 = bit_or_byte_flag b2 c2 hb2 hc2 in
+    let r3 = bit_or_byte_flag b3 c3 hb3 hc3 in
+    let r4 = bit_or_byte_flag b4 c4 hb4 hc4 in
+    let r5 = bit_or_byte_flag b5 c5 hb5 hc5 in
+    let r6 = bit_or_byte_flag b6 c6 hb6 hc6 in
+    let r7 = bit_or_byte_flag b7 c7 hb7 hc7 in
+    let d0 : (a0 a1 x0 x1 : ℕ) → a0 < 256 → x0 ≤ 128 → bit_or (a0 + a1 * 256) (x0 + x1 * 256) ≡ bit_or a0 x0 + bit_or a1 x1 * 256 =
+        λ a0 a1 x0 x1 ha hx.
+            let hd = bit_or_decomp 8 (a0 + a1 * 256) (x0 + x1 * 256) in
+            let e1 : (a0 + a1 * 256) % 256 ≡ a0 = omega only (ha) in
+            let e2 : (a0 + a1 * 256) / 256 ≡ a1 = omega only (ha) in
+            let e3 : (x0 + x1 * 256) % 256 ≡ x0 = omega only (hx) in
+            let e4 : (x0 + x1 * 256) / 256 ≡ x1 = omega only (hx) in
+            grind only (hd, e1, e2, e3, e4) in
+    let hc_lt : (c : ℕ) → (c ≡ 0) ⊎ (c ≡ 128) → c ≤ 128 = λ c h. elim h [ inl z ↦ omega only (z) | inr k ↦ omega only (k) ] in
+    let hpack : bit_or (pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7) (pack_bytes8 c0 c1 c2 c3 c4 c5 c6 c7)
+                ≡ pack_bytes8 (b0 + c0) (b1 + c1) (b2 + c2) (b3 + c3) (b4 + c4) (b5 + c5) (b6 + c6) (b7 + c7) =
+        let p0 = d0 b0 (b1 + b2 * 256 + b3 * 65536 + b4 * 16777216 + b5 * 4294967296 + b6 * 1099511627776 + b7 * 281474976710656)
+                    c0 (c1 + c2 * 256 + c3 * 65536 + c4 * 16777216 + c5 * 4294967296 + c6 * 1099511627776 + c7 * 281474976710656)
+                    (omega only (hb0)) (hc_lt c0 hc0) in
+        let p1 = d0 b1 (b2 + b3 * 256 + b4 * 65536 + b5 * 16777216 + b6 * 4294967296 + b7 * 1099511627776)
+                    c1 (c2 + c3 * 256 + c4 * 65536 + c5 * 16777216 + c6 * 4294967296 + c7 * 1099511627776)
+                    (omega only (hb1)) (hc_lt c1 hc1) in
+        let p2 = d0 b2 (b3 + b4 * 256 + b5 * 65536 + b6 * 16777216 + b7 * 4294967296)
+                    c2 (c3 + c4 * 256 + c5 * 65536 + c6 * 16777216 + c7 * 4294967296)
+                    (omega only (hb2)) (hc_lt c2 hc2) in
+        let p3 = d0 b3 (b4 + b5 * 256 + b6 * 65536 + b7 * 16777216)
+                    c3 (c4 + c5 * 256 + c6 * 65536 + c7 * 16777216)
+                    (omega only (hb3)) (hc_lt c3 hc3) in
+        let p4 = d0 b4 (b5 + b6 * 256 + b7 * 65536)
+                    c4 (c5 + c6 * 256 + c7 * 65536)
+                    (omega only (hb4)) (hc_lt c4 hc4) in
+        let p5 = d0 b5 (b6 + b7 * 256) c5 (c6 + c7 * 256) (omega only (hb5)) (hc_lt c5 hc5) in
+        let p6 = d0 b6 b7 c6 c7 (omega only (hb6)) (hc_lt c6 hc6) in
+        grind only (p0, p1, p2, p3, p4, p5, p6, r0, r1, r2, r3, r4, r5, r6, r7) in
+    let hy0 : b0 + c0 < 256 = omega only (hb0, hc_lt c0 hc0) in
+    let hy1 : b1 + c1 < 256 = omega only (hb1, hc_lt c1 hc1) in
+    let hy2 : b2 + c2 < 256 = omega only (hb2, hc_lt c2 hc2) in
+    let hy3 : b3 + c3 < 256 = omega only (hb3, hc_lt c3 hc3) in
+    let hy4 : b4 + c4 < 256 = omega only (hb4, hc_lt c4 hc4) in
+    let hy5 : b5 + c5 < 256 = omega only (hb5, hc_lt c5 hc5) in
+    let hy6 : b6 + c6 < 256 = omega only (hb6, hc_lt c6 hc6) in
+    let hy7 : b7 + c7 < 256 = omega only (hb7, hc_lt c7 hc7) in
+    ap (little_endian 8) hpack ∙ grind only (hy0, hy1, hy2, hy3, hy4, hy5, hy6, hy7)

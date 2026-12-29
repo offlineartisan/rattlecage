@@ -1,0 +1,740 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom proofs for carry-free SWAR byte-span & 4/8-byte ASCII scanners.
+-- Promoted from permissive proofs (`wezterm` 2a4ec66e MIT, `libuv` a4d4350f MIT).
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use TrailingZeros, of_little_endian
+from Rattle.dsp_core.specs.BitOps use pack_bytes8
+from Rattle.dsp_core.specs.Fixed24 use u32_le4
+from Rattle.dsp_core.specs.Lemmas.ExactDiv use div_unique_nat
+from Rattle.dsp_core.specs.Lemmas.SwarCodec use bit_and_0x80808080_eq_zero
+from Rattle.dsp_core.specs.SwarScan use
+    IsMaximalPrefix, all_ascii, bad_word, is_osc_ascii, is_printable_ascii, rep_byte
+from native.Bits use
+    bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow, bit_laws, bit_or-div-two-pow,
+    bit_or-mod-two-pow, bit_xor-div-two-pow, bit_xor-eq-zero_iff, bit_xor-mod-two-pow,
+    bit_xor_self, eq_of_test_bit-eq, test_bit, test_bit-bit_and, test_bit-bit_or,
+    test_bit-mod-two-pow, test_bit-two-pow-sub-one, test_bit_def, test_bit_of_lt-two-pow,
+    two-pow-pos, zero-bit_and, zero-test_bit
+from native.Bool use eqb, leb
+from native.List use
+    drop, get_elem?, get_or, get_or-drop, get_or-take, length, length-drop, length-take, take
+from native.Nat use
+    add-mul, div-add-mod, div-div-eq-div-mul, div-mul-le_self, lt-div-mul-add, mod-lt, pow-add,
+    pow-suc
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Any two indices satisfying `IsMaximalPrefix pred bytes` are identical.
+pub maximal_prefix_unique :
+    (pred : ℕ → Bool) (bytes : List ℕ) (a b : ℕ)
+    → IsMaximalPrefix pred bytes a
+    → IsMaximalPrefix pred bytes b
+    → a ≡ b
+maximal_prefix_unique pred bytes a b ha hb =
+    let ord : (a < b) ⊎ (b < a) ⊎ (a ≡ b) = omega in
+    elim ord [
+        inl ab ↦ absurd (grind only (ha.2 (omega only (ab, hb.0)), hb.1 a ab))
+      | inr rest ↦ elim rest [
+            inl ba ↦ absurd (grind only (hb.2 (omega only (ba, ha.0)), ha.1 b ba))
+          | inr eq ↦ eq
+        ]
+    ]
+
+-- Every list of bytes `< 256` satisfies `of_little_endian bs ≤ rep_byte 255 (length bs)`.
+pub of_le_le_rep255 :
+    (bs : List ℕ)
+    → ((k : ℕ) (item : ℕ) → get_elem? bs k ≡ some item → item < 256)
+    → of_little_endian bs ≤ rep_byte 255 (length bs)
+of_le_le_rep255 [] _ = omega
+of_le_le_rep255 (b ∷ rest) each =
+    let hb : b < 256 = each 0 b refl in
+    let each_r : (k : ℕ) (item : ℕ) → get_elem? rest k ≡ some item → item < 256 =
+            λ k item h. each (suc k) item h in
+    let ih = of_le_le_rep255 rest each_r in
+    omega only (hb, ih)
+
+-- Byte-wise distribution of `bit_and`, `bit_or`, `bit_xor` over `a + 256 * x`.
+pub bit_and_byte :
+    (a b x y : ℕ) → a < 256 → b < 256
+    → bit_and (a + 256 * x) (b + 256 * y) ≡ bit_and a b + 256 * bit_and x y
+bit_and_byte a b x y ha hb =
+    let lo : bit_and (a + 256 * x) (b + 256 * y) % 256 ≡ bit_and a b =
+            bit_and-mod-two-pow 8 (a + 256 * x) (b + 256 * y)
+            ∙ grind only (ha, hb) in
+    let hi : bit_and (a + 256 * x) (b + 256 * y) / 256 ≡ bit_and x y =
+            bit_and-div-two-pow 8 (a + 256 * x) (b + 256 * y)
+            ∙ grind only (ha, hb) in
+    omega only (lo, hi)
+
+pub bit_or_byte :
+    (a b x y : ℕ) → a < 256 → b < 256
+    → bit_or (a + 256 * x) (b + 256 * y) ≡ bit_or a b + 256 * bit_or x y
+bit_or_byte a b x y ha hb =
+    let lo : bit_or (a + 256 * x) (b + 256 * y) % 256 ≡ bit_or a b =
+            bit_or-mod-two-pow 8 (a + 256 * x) (b + 256 * y)
+            ∙ grind only (ha, hb) in
+    let hi : bit_or (a + 256 * x) (b + 256 * y) / 256 ≡ bit_or x y =
+            bit_or-div-two-pow 8 (a + 256 * x) (b + 256 * y)
+            ∙ grind only (ha, hb) in
+    omega only (lo, hi)
+
+pub bit_xor_byte :
+    (a b x y : ℕ) → a < 256 → b < 256
+    → bit_xor (a + 256 * x) (b + 256 * y) ≡ bit_xor a b + 256 * bit_xor x y
+bit_xor_byte a b x y ha hb =
+    let lo : bit_xor (a + 256 * x) (b + 256 * y) % 256 ≡ bit_xor a b =
+            bit_xor-mod-two-pow 8 (a + 256 * x) (b + 256 * y)
+            ∙ grind only (ha, hb) in
+    let hi : bit_xor (a + 256 * x) (b + 256 * y) / 256 ≡ bit_xor x y =
+            bit_xor-div-two-pow 8 (a + 256 * x) (b + 256 * y)
+            ∙ grind only (ha, hb) in
+    omega only (lo, hi)
+
+-- Single-byte identities (`b < 256`).
+pub bit_and_127_lt : (b : ℕ) → b < 256 → bit_and b 127 ≡ b % 128
+bit_and_127_lt b hb =
+    eq_of_test_bit-eq (bit_and b 127) (b % 128) (λ i.
+        let s1 = test_bit-bit_and b 127 i in
+        let s2 = test_bit-two-pow-sub-one 7 i in
+        let s3 = test_bit-mod-two-pow 7 b i in
+        grind only (s1, s2, s3)
+    )
+
+pub bit_and_128_byte : (x : ℕ) → x < 256 → bit_and x 128 ≡ cond (leb 128 x) 128 0
+bit_and_128_byte x hx =
+    let s1 = bit_and-two-pow 7 x in
+    let s2 = test_bit_def x 7 in
+    grind only (hx, s1, s2)
+
+pub bit_xor_byte_lt256 : (a b : ℕ) → a < 256 → b < 256 → bit_xor a b < 256
+bit_xor_byte_lt256 a b ha hb =
+    let d = bit_xor-div-two-pow 8 a b in
+    let ha0 : a / 256 ≡ 0 = omega only ha in
+    let hb0 : b / 256 ≡ 0 = omega only hb in
+    let h0 : bit_xor a b / 256 ≡ 0 = d ∙ ap (λ x. bit_xor x (b / 256)) ha0 ∙ ap (bit_xor 0) hb0 in
+    omega only h0
+
+pub bit_and_byte_lt256 : (a b : ℕ) → a < 256 → b < 256 → bit_and a b < 256
+bit_and_byte_lt256 a b ha hb =
+    let d = bit_and-div-two-pow 8 a b in
+    let ha0 : a / 256 ≡ 0 = omega only ha in
+    let hb0 : b / 256 ≡ 0 = omega only hb in
+    let h0 : bit_and a b / 256 ≡ 0 = d ∙ ap (λ x. bit_and x (b / 256)) ha0 ∙ ap (bit_and 0) hb0 in
+    omega only h0
+
+pub bit_or_byte_lt256 : (a b : ℕ) → a < 256 → b < 256 → bit_or a b < 256
+bit_or_byte_lt256 a b ha hb =
+    let d = bit_or-div-two-pow 8 a b in
+    let ha0 : a / 256 ≡ 0 = omega only ha in
+    let hb0 : b / 256 ≡ 0 = omega only hb in
+    let h0 : bit_or a b / 256 ≡ 0 = d ∙ ap (λ x. bit_or x (b / 256)) ha0 ∙ ap (bit_or 0) hb0 in
+    omega only h0
+
+pub swar_printable_byte :
+    (b : ℕ) → b < 256
+    → bit_xor (bit_and (bit_and (255 - b) (bit_and b 127 + 96)) 128) 128
+      ≡ cond (is_printable_ascii b) 0 128
+swar_printable_byte b hb =
+    let lo_eq = bit_and_127_lt b hb in
+    let a = 255 - b in
+    let c = bit_and b 127 + 96 in
+    let hsum : c < 256 = omega only (lo_eq, hb) in
+    let d1 : bit_and a c / 128 ≡ bit_and (a / 128) (c / 128) = bit_and-div-two-pow 7 a c in
+    let lt1 : bit_and a c < 256 = bit_and_byte_lt256 a c (omega only hb) hsum in
+    let s1 = bit_and_128_byte (bit_and a c) lt1 in
+    let split : (b < 32) ⊎ ((32 ≤ b) × (b < 128)) ⊎ (128 ≤ b) = omega in
+    elim split [
+        inl h0 ↦
+            let ha1 : a / 128 ≡ 1 = omega only h0 in
+            let hc0 : c / 128 ≡ 0 = omega only (h0, lo_eq) in
+            let hd : bit_and a c / 128 ≡ 0 = d1 ∙ ap (λ x. bit_and x (c / 128)) ha1 ∙ ap (bit_and 1) hc0 in
+            grind only (h0, hb, s1, hd)
+      | inr rest ↦ elim rest [
+            inl h1 ↦
+                let ha1 : a / 128 ≡ 1 = omega only h1 in
+                let hc1 : c / 128 ≡ 1 = omega only (h1, lo_eq) in
+                let hd : bit_and a c / 128 ≡ 1 = d1 ∙ ap (λ x. bit_and x (c / 128)) ha1 ∙ ap (bit_and 1) hc1 in
+                grind only (h1, hb, s1, hd)
+          | inr h2 ↦
+                let ha0 : a / 128 ≡ 0 = omega only (h2, hb) in
+                let hc0 : bit_and 0 (c / 128) ≡ 0 = zero-bit_and (c / 128) in
+                let hd : bit_and a c / 128 ≡ 0 = d1 ∙ ap (λ x. bit_and x (c / 128)) ha0 ∙ hc0 in
+                grind only (h2, hb, s1, hd)
+        ]
+    ]
+
+pub swar_zero_byte :
+    (z : ℕ) → z < 256
+    → bit_and (255 - bit_or (bit_and z 127 + 127) z) 128 ≡ cond (eqb z 0) 128 0
+swar_zero_byte z hz =
+    let lo_eq = bit_and_127_lt z hz in
+    let a = bit_and z 127 + 127 in
+    let ha : a < 256 = omega only (lo_eq, hz) in
+    let d1 : bit_or a z / 128 ≡ bit_or (a / 128) (z / 128) = bit_or-div-two-pow 7 a z in
+    let lt1 : bit_or a z < 256 = bit_or_byte_lt256 a z ha hz in
+    let s1 = bit_and_128_byte (255 - bit_or a z) (omega only lt1) in
+    let split : (z ≡ 0) ⊎ ((0 < z) × (z < 128)) ⊎ (128 ≤ z) = omega in
+    elim split [
+        inl h0 ↦
+            let ha0 : a / 128 ≡ 0 = omega only (h0, lo_eq) in
+            let hz0 : z / 128 ≡ 0 = omega only h0 in
+            let hd : bit_or a z / 128 ≡ 0 = d1 ∙ ap (λ x. bit_or x (z / 128)) ha0 ∙ ap (bit_or 0) hz0 in
+            grind only (h0, hz, s1, hd)
+      | inr rest ↦ elim rest [
+            inl h1 ↦
+                let ha1 : a / 128 ≡ 1 = omega only (h1, lo_eq) in
+                let hz0 : z / 128 ≡ 0 = omega only h1 in
+                let hd : bit_or a z / 128 ≡ 1 = d1 ∙ ap (λ x. bit_or x (z / 128)) ha1 ∙ ap (bit_or 1) hz0 in
+                grind only (h1, hz, s1, hd)
+          | inr h2 ↦
+                let hz1 : z / 128 ≡ 1 = omega only (h2, hz) in
+                let split_a : (a / 128 ≡ 0) ⊎ (a / 128 ≡ 1) = omega only ha in
+                let hd : bit_or a z / 128 ≡ 1 =
+                        elim split_a [
+                            inl a0 ↦ d1 ∙ ap (λ x. bit_or x (z / 128)) a0 ∙ ap (bit_or 0) hz1
+                          | inr a1 ↦ d1 ∙ ap (λ x. bit_or x (z / 128)) a1 ∙ ap (bit_or 1) hz1
+                        ] in
+                grind only (h2, hz, s1, hd)
+        ]
+    ]
+
+pub bit_xor_eq0_iff : (a b : ℕ) → a < 256 → b < 256 → eqb (bit_xor a b) 0 ≡ eqb a b
+bit_xor_eq0_iff a b ha hb =
+    let split : (a ≡ b) ⊎ ¬ (a ≡ b) = omega in
+    elim split [
+        inl eq ↦ grind only (eq, bit_xor_self a)
+      | inr ne ↦
+          let nz : bit_xor a b ≢ 0 = λ h0. ne ((bit_xor-eq-zero_iff a b).0 h0) in
+          grind only (ne, nz)
+    ]
+
+-- Full word SWAR theorem for printable ASCII (arbitrary length `bs`).
+pub swar_printable_word :
+    (bs : List ℕ)
+    → ((k : ℕ) (item : ℕ) → get_elem? bs k ≡ some item → item < 256)
+    → let m = length bs in
+      let w = of_little_endian bs in
+      bit_xor
+        (bit_and (bit_and (rep_byte 255 m - w) (bit_and w (rep_byte 127 m) + rep_byte 96 m))
+                 (rep_byte 128 m))
+        (rep_byte 128 m)
+      ≡ bad_word is_printable_ascii bs
+swar_printable_word [] _ = refl
+swar_printable_word (b ∷ rest) each =
+    let m = length rest in
+    let w = of_little_endian rest in
+    let hb : b < 256 = each 0 b refl in
+    let each_r : (k : ℕ) (item : ℕ) → get_elem? rest k ≡ some item → item < 256 =
+            λ k item h. each (suc k) item h in
+    let hw_le : w ≤ rep_byte 255 m = of_le_le_rep255 rest each_r in
+    let ih = swar_printable_word rest each_r in
+    let s_not : rep_byte 255 (suc m) - (b + 256 * w) ≡ (255 - b) + 256 * (rep_byte 255 m - w) =
+            omega only (hb, hw_le) in
+    let s_and127 : bit_and (b + 256 * w) (127 + 256 * rep_byte 127 m)
+                   ≡ bit_and b 127 + 256 * bit_and w (rep_byte 127 m) =
+            bit_and_byte b 127 w (rep_byte 127 m) hb omega in
+    let hlo : bit_and b 127 < 128 = omega only (bit_and_127_lt b hb, hb) in
+    let s_add : (bit_and b 127 + 256 * bit_and w (rep_byte 127 m)) + (96 + 256 * rep_byte 96 m)
+                ≡ (bit_and b 127 + 96) + 256 * (bit_and w (rep_byte 127 m) + rep_byte 96 m) =
+            omega in
+    let hsum : bit_and b 127 + 96 < 256 = omega only hlo in
+    let s_and1 = bit_and_byte (255 - b) (bit_and b 127 + 96)
+                              (rep_byte 255 m - w) (bit_and w (rep_byte 127 m) + rep_byte 96 m)
+                              (omega only hb) hsum in
+    let hab_lt : bit_and (255 - b) (bit_and b 127 + 96) < 256 =
+            bit_and_byte_lt256 (255 - b) (bit_and b 127 + 96) (omega only hb) hsum in
+    let s_and2 = bit_and_byte (bit_and (255 - b) (bit_and b 127 + 96)) 128
+                              (bit_and (rep_byte 255 m - w) (bit_and w (rep_byte 127 m) + rep_byte 96 m))
+                              (rep_byte 128 m)
+                              hab_lt omega in
+    let hval_lt : bit_and (bit_and (255 - b) (bit_and b 127 + 96)) 128 < 256 =
+            bit_and_byte_lt256 (bit_and (255 - b) (bit_and b 127 + 96)) 128 hab_lt omega in
+    let s_xor = bit_xor_byte (bit_and (bit_and (255 - b) (bit_and b 127 + 96)) 128) 128
+                             (bit_and (bit_and (rep_byte 255 m - w) (bit_and w (rep_byte 127 m) + rep_byte 96 m)) (rep_byte 128 m))
+                             (rep_byte 128 m)
+                             hval_lt omega in
+    let sb = swar_printable_byte b hb in
+    grind only (s_not, s_and127, s_add, s_and1, s_and2, s_xor, sb, ih)
+
+-- When `bad_word pred bs ≡ 0`, every byte in `bs` satisfies `pred`.
+pub bad_word_zero :
+    (pred : ℕ → Bool) (bs : List ℕ) (l : ℕ)
+    → bad_word pred bs ≡ 0
+    → l < length bs
+    → pred (get_or bs l 0) ≡ true
+bad_word_zero _ [] _ _ hl = absurd (omega only hl)
+bad_word_zero pred (b ∷ rest) zero h0 _ = grind only h0
+bad_word_zero pred (b ∷ rest) (suc l) h0 hl =
+    bad_word_zero pred rest l (grind only h0) (omega only hl)
+
+mul_le_left_aux : (d x y : ℕ) → x ≤ y → d * x ≤ d * y
+mul_le_left_aux zero _ _ _ = omega
+mul_le_left_aux (suc d) x y h = omega only (h, mul_le_left_aux d x y h)
+
+mul_lt_left_aux : (d x y : ℕ) → 0 < d → x < y → d * x < d * y
+mul_lt_left_aux zero _ _ hd _ = absurd (omega only hd)
+mul_lt_left_aux (suc d) x y _ h = omega only (h, mul_le_left_aux d x y (omega only h))
+
+div_unique_aux : (n d q r : ℕ) → n ≡ d * q + r → r < d → (n / d ≡ q) × (n % d ≡ r)
+div_unique_aux n d q r heq hr =
+    let q' = n / d in
+    let r' = n % d in
+    let hd : 0 < d = omega only hr in
+    let hdm = div-add-mod n d in
+    let hrm : r' < d = mod-lt n {m = d} hd in
+    let split : (q' < q) ⊎ (q < q') ⊎ (q' ≡ q) = omega in
+    let hq : q' ≡ q = elim split [
+            inl lt ↦
+                let hle : d * (q' + 1) ≤ d * q = mul_le_left_aux d (q' + 1) q (omega only lt) in
+                absurd (omega only (heq, hdm, hrm, hle))
+          | inr rest ↦ elim rest [
+                inl gt ↦
+                    let hle : d * (q + 1) ≤ d * q' = mul_le_left_aux d (q + 1) q' (omega only gt) in
+                    absurd (omega only (heq, hdm, hr, hle))
+              | inr eq ↦ eq
+            ]
+        ] in
+    ( hq, grind only (heq, hdm, hq) )
+
+mul_div_left_aux : (a b : ℕ) → 0 < a → (a * b) / a ≡ b
+mul_div_left_aux a b ha = (div_unique_aux (a * b) a b 0 omega ha).0
+
+mul_div_mod_assoc_aux :
+    (a b c : ℕ) → 0 < a → 0 < b
+    → ((a * c) / (a * b) ≡ c / b) × ((a * c) % (a * b) ≡ a * (c % b))
+mul_div_mod_assoc_aux a b c ha hb =
+    let dc = div-add-mod c b in
+    let mc : c % b < b = mod-lt c {m = b} hb in
+    let hrem : a * (c % b) < a * b = mul_lt_left_aux a (c % b) b ha mc in
+    let heq : a * c ≡ (a * b) * (c / b) + a * (c % b) = grind only dc in
+    div_unique_aux (a * c) (a * b) (c / b) (a * (c % b)) heq hrem
+
+pub tz_of_128_plus_256 :
+    (w r tz : ℕ) → TrailingZeros w (128 + 256 * r) tz → tz ≡ 7
+tz_of_128_plus_256 w r tz htz =
+    let h1 = htz.below_one omega in
+    let hpos = two-pow-pos tz in
+    let split : (tz < 7) ⊎ (7 < tz) ⊎ (tz ≡ 7) = omega in
+    elim split [
+        inl lt ↦
+            let k = 6 - tz in
+            let hk : tz + k ≡ 6 = omega only lt in
+            let p : 2 ^ tz * 2 ^ k ≡ 64 = sym (pow-add 2 tz k) ∙ ap (λ e. 2 ^ e) hk in
+            let hfac : 128 + 256 * r ≡ 2 ^ tz * (2 * (2 ^ k * (1 + 2 * r))) = grind only p in
+            let hdiv : (128 + 256 * r) / 2 ^ tz ≡ 2 * (2 ^ k * (1 + 2 * r)) =
+                    ap (λ n. n / 2 ^ tz) hfac ∙ mul_div_left_aux (2 ^ tz) (2 * (2 ^ k * (1 + 2 * r))) hpos in
+            absurd (omega only (h1.1, hdiv))
+      | inr rest ↦ elim rest [
+            inl gt ↦
+                let k = tz - 8 in
+                let hk : 8 + k ≡ tz = omega only gt in
+                let p : 256 * 2 ^ k ≡ 2 ^ tz = sym (pow-add 2 8 k) ∙ ap (λ e. 2 ^ e) hk in
+                let dab = div-add-mod (128 + 256 * r) (2 ^ tz) in
+                let hq : 128 + 256 * r ≡ 256 * (2 ^ k * ((128 + 256 * r) / 2 ^ tz)) =
+                        grind only (dab, htz.zeros, p) in
+                absurd (omega only hq)
+          | inr eq ↦ eq
+        ]
+    ]
+
+pub tz_of_256_mul :
+    (w r tz : ℕ) → 0 < r → TrailingZeros w (256 * r) tz
+    → (8 ≤ tz) × TrailingZeros w r (tz - 8)
+tz_of_256_mul w r tz hr htz =
+    let h1 = htz.below_one (omega only hr) in
+    let hpos = two-pow-pos tz in
+    let hge8 : 8 ≤ tz =
+            let split : (tz < 8) ⊎ (8 ≤ tz) = omega in
+            elim split [
+                inl lt ↦
+                    let k = 7 - tz in
+                    let hk : tz + k ≡ 7 = omega only lt in
+                    let p : 2 ^ tz * 2 ^ k ≡ 128 = sym (pow-add 2 tz k) ∙ ap (λ e. 2 ^ e) hk in
+                    let hfac : 256 * r ≡ 2 ^ tz * (2 * (2 ^ k * r)) = grind only p in
+                    let hdiv : (256 * r) / 2 ^ tz ≡ 2 * (2 ^ k * r) =
+                            ap (λ n. n / 2 ^ tz) hfac ∙ mul_div_left_aux (2 ^ tz) (2 * (2 ^ k * r)) hpos in
+                    absurd (omega only (h1.1, hdiv))
+              | inr ge ↦ ge
+            ] in
+    let tz' = tz - 8 in
+    let hadd : 8 + tz' ≡ tz = omega only hge8 in
+    let p : 256 * 2 ^ tz' ≡ 2 ^ tz = sym (pow-add 2 8 tz') ∙ ap (λ e. 2 ^ e) hadd in
+    let hpos' = two-pow-pos tz' in
+    let hassoc = mul_div_mod_assoc_aux 256 (2 ^ tz') r omega hpos' in
+    let hzeros' : r % 2 ^ tz' ≡ 0 =
+            let h256 : 256 * (r % 2 ^ tz') ≡ 0 =
+                    sym hassoc.1 ∙ ap (λ d. (256 * r) % d) p ∙ htz.zeros in
+            omega only h256 in
+    let hdiv' : (256 * r) / 2 ^ tz ≡ r / 2 ^ tz' =
+            ap (λ d. (256 * r) / d) (sym p) ∙ hassoc.0 in
+    ( hge8
+    , record {
+        of_zero = λ h0. absurd (omega only (hr, h0));
+        zeros = hzeros';
+        below_one = λ _. (omega only (h1.0, hge8), grind only (h1.1, hdiv'));
+      }
+    )
+
+-- Main SWAR trailing-zeros lemma on `bad_word pred bs`.
+pub bad_word_tz :
+    (pred : ℕ → Bool) (bs : List ℕ) (w tz : ℕ)
+    → ¬ (bad_word pred bs ≡ 0)
+    → TrailingZeros w (bad_word pred bs) tz
+    → (tz / 8 < length bs)
+      × ((l : ℕ) → l < tz / 8 → pred (get_or bs l 0) ≡ true)
+      × (pred (get_or bs (tz / 8) 0) ≡ false)
+bad_word_tz _ [] _ _ hnz _ = absurd (hnz refl)
+bad_word_tz pred (b ∷ rest) w tz hnz htz =
+    elim (pred b) as (λ pb. pred b ≡ pb →
+        (tz / 8 < length (b ∷ rest))
+        × ((l : ℕ) → l < tz / 8 → pred (get_or (b ∷ rest) l 0) ≡ true)
+        × (pred (get_or (b ∷ rest) (tz / 8) 0) ≡ false)) [
+        false ↦ λ hpb.
+            let heq : bad_word pred (b ∷ rest) ≡ 128 + 256 * bad_word pred rest = grind only hpb in
+            let htz' : TrailingZeros w (128 + 256 * bad_word pred rest) tz =
+                    subst (λ n. TrailingZeros w n tz) heq htz in
+            let h7 : tz ≡ 7 = tz_of_128_plus_256 w (bad_word pred rest) tz htz' in
+            ( omega only h7
+            , λ l hl. absurd (omega only (hl, h7))
+            , grind only (h7, hpb)
+            )
+      | true ↦ λ hpb.
+            let heq : bad_word pred (b ∷ rest) ≡ 256 * bad_word pred rest = grind only hpb in
+            let hnz_r : ¬ (bad_word pred rest ≡ 0) = λ h0. hnz (grind only (heq, h0)) in
+            let hpos_r : 0 < bad_word pred rest = omega only hnz_r in
+            let htz' : TrailingZeros w (256 * bad_word pred rest) tz =
+                    subst (λ n. TrailingZeros w n tz) heq htz in
+            let step = tz_of_256_mul w (bad_word pred rest) tz hpos_r htz' in
+            let ih = bad_word_tz pred rest w (tz - 8) hnz_r step.1 in
+            let hdiv : tz / 8 ≡ suc ((tz - 8) / 8) = omega only step.0 in
+            ( omega only (ih.0, hdiv)
+            , λ l hl.
+                elim l as (λ x. x < tz / 8 → pred (get_or (b ∷ rest) x 0) ≡ true) [
+                    zero ↦ λ _. hpb
+                  | suc l' ↦ λ hl'. ih.1 l' (omega only (hl', hdiv))
+                ] hl
+            , grind only (hdiv, ih.2)
+            )
+    ] refl
+
+-- Lift `bad_word` zero / non-zero results directly to `IsMaximalPrefix` on `bytes`.
+pub swar_step_some :
+    (pred : ℕ → Bool) (bytes : List ℕ) (i tz : ℕ)
+    → i + 8 ≤ length bytes
+    → ((j : ℕ) → j < i → pred (get_or bytes j 0) ≡ true)
+    → let chunk = take 8 (drop i bytes) in
+      ¬ (bad_word pred chunk ≡ 0)
+    → TrailingZeros 64 (bad_word pred (take 8 (drop i bytes))) tz
+    → IsMaximalPrefix pred bytes (i + tz / 8)
+swar_step_some pred bytes i tz hbound hpre hnz htz =
+    let chunk = take 8 (drop i bytes) in
+    let hclen : length chunk ≡ 8 =
+            grind only (hbound, length-take 8 (drop i bytes), length-drop i bytes) in
+    let res = bad_word_tz pred chunk 64 tz hnz htz in
+    let hk : tz / 8 < 8 = omega only (res.0, hclen) in
+    ( omega only (hk, hbound)
+    , λ j hj.
+        let split : (j < i) ⊎ (i ≤ j) = omega in
+        elim split [
+            inl lt ↦ hpre j lt
+          | inr ge ↦
+              let l = j - i in
+              let hji : i + l ≡ j = omega only ge in
+              let hl : l < tz / 8 = omega only (hj, ge) in
+              let hc = get_or-take 8 (drop i bytes) l 0 (omega only (hl, hk))
+                       ∙ get_or-drop i bytes l 0 in
+              grind only (res.1 l hl, hc, ap (λ idx. pred (get_or bytes idx 0)) hji)
+        ]
+    , λ _.
+        let hc = get_or-take 8 (drop i bytes) (tz / 8) 0 hk
+                 ∙ get_or-drop i bytes (tz / 8) 0 in
+        grind only (res.2, hc)
+    )
+
+pub swar_step_none :
+    (pred : ℕ → Bool) (bytes : List ℕ) (i : ℕ)
+    → i + 8 ≤ length bytes
+    → ((j : ℕ) → j < i → pred (get_or bytes j 0) ≡ true)
+    → bad_word pred (take 8 (drop i bytes)) ≡ 0
+    → (i + 8 ≤ length bytes) × ((j : ℕ) → j < i + 8 → pred (get_or bytes j 0) ≡ true)
+swar_step_none pred bytes i hbound hpre h0 =
+    let chunk = take 8 (drop i bytes) in
+    let hclen : length chunk ≡ 8 =
+            grind only (hbound, length-take 8 (drop i bytes), length-drop i bytes) in
+    ( hbound
+    , λ j hj.
+        let split : (j < i) ⊎ (i ≤ j) = omega in
+        elim split [
+            inl lt ↦ hpre j lt
+          | inr ge ↦
+              let l = j - i in
+              let hji : i + l ≡ j = omega only ge in
+              let hl : l < 8 = omega only (hj, ge) in
+              let hc = get_or-take 8 (drop i bytes) l 0 hl
+                       ∙ get_or-drop i bytes l 0 in
+              grind only (bad_word_zero pred chunk l h0 (omega only (hl, hclen)), hc,
+                          ap (λ idx. pred (get_or bytes idx 0)) hji)
+        ]
+    )
+
+-- Little-endian 4-byte / 8-byte list bridge to `u32_le4` / `pack_bytes8`.
+pub of_le4_eq :
+    (xs : List ℕ) → length xs ≡ 4
+    → of_little_endian xs ≡ u32_le4 (get_or xs 0 0) (get_or xs 1 0) (get_or xs 2 0) (get_or xs 3 0)
+of_le4_eq (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []) _ = omega
+of_le4_eq [] h = absurd (omega only h)
+of_le4_eq (_ ∷ []) h = absurd (omega only h)
+of_le4_eq (_ ∷ _ ∷ []) h = absurd (omega only h)
+of_le4_eq (_ ∷ _ ∷ _ ∷ []) h = absurd (omega only h)
+of_le4_eq (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) h = absurd (omega only h)
+
+pub of_le8_eq :
+    (xs : List ℕ) → length xs ≡ 8
+    → of_little_endian xs
+      ≡ pack_bytes8 (get_or xs 0 0) (get_or xs 1 0) (get_or xs 2 0) (get_or xs 3 0)
+                    (get_or xs 4 0) (get_or xs 5 0) (get_or xs 6 0) (get_or xs 7 0)
+of_le8_eq (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ []) _ = omega
+of_le8_eq [] h = absurd (omega only h)
+of_le8_eq (_ ∷ []) h = absurd (omega only h)
+of_le8_eq (_ ∷ _ ∷ []) h = absurd (omega only h)
+of_le8_eq (_ ∷ _ ∷ _ ∷ []) h = absurd (omega only h)
+of_le8_eq (_ ∷ _ ∷ _ ∷ _ ∷ []) h = absurd (omega only h)
+of_le8_eq (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) h = absurd (omega only h)
+of_le8_eq (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) h = absurd (omega only h)
+of_le8_eq (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ []) h = absurd (omega only h)
+of_le8_eq (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) h = absurd (omega only h)
+
+split32_bit_lo :
+    (lo hi k : ℕ) → lo < 2 ^ 32 → k < 32
+    → test_bit (lo + hi * 2 ^ 32) k ≡ test_bit lo k
+split32_bit_lo lo hi k hlo hk =
+    let m = 31 - k in
+    let he : k + (suc m) ≡ 32 = omega only hk in
+    let hp : 2 ^ 32 ≡ 2 ^ k * (2 ^ m * 2) =
+        ap (λ e. 2 ^ e) (sym he) ∙ pow-add 2 k (suc m) ∙ ap (λ y. 2 ^ k * y) (pow-suc 2 m) in
+    let ppos : 0 < 2 ^ k = two-pow-pos k in
+    let t = 2 * (hi * 2 ^ m) in
+    let q0 = lo / 2 ^ k in
+    let hlo1 : q0 * 2 ^ k ≤ lo = div-mul-le_self lo (2 ^ k) in
+    let hhi1 : lo < q0 * 2 ^ k + 2 ^ k = lt-div-mul-add ppos in
+    let hadd1 : (q0 + t) * 2 ^ k ≡ q0 * 2 ^ k + t * 2 ^ k = add-mul q0 t (2 ^ k) in
+    let hadd2 : (q0 + t + 1) * 2 ^ k ≡ (q0 + t) * 2 ^ k + 1 * 2 ^ k = add-mul (q0 + t) 1 (2 ^ k) in
+    let q : (lo + hi * 2 ^ 32) / 2 ^ k ≡ lo / 2 ^ k + t =
+        let e1 : lo + hi * 2 ^ 32 ≡ lo + t * 2 ^ k =
+            ap (λ p. lo + hi * p) hp ∙ omega in
+        ap (λ z. z / 2 ^ k) e1
+        ∙ div_unique_nat (lo + t * 2 ^ k) (2 ^ k) (q0 + t) ppos
+              (omega only (hlo1, hadd1)) (omega only (hhi1, hadd1, hadd2)) in
+    test_bit_def (lo + hi * 2 ^ 32) k ∙ grind only (q, test_bit_def lo k)
+
+split32_bit_hi :
+    (lo hi k : ℕ) → lo < 2 ^ 32 → 32 ≤ k
+    → test_bit (lo + hi * 2 ^ 32) k ≡ test_bit hi (k - 32)
+split32_bit_hi lo hi k hlo hk =
+    let j = k - 32 in
+    let he : 32 + j ≡ k = omega only hk in
+    let hp : 2 ^ k ≡ 2 ^ 32 * 2 ^ j = ap (λ e. 2 ^ e) (sym he) ∙ pow-add 2 32 j in
+    let hdiv32 : (lo + hi * 2 ^ 32) / 2 ^ 32 ≡ hi = omega only hlo in
+    let hdiv : (lo + hi * 2 ^ 32) / 2 ^ k ≡ hi / 2 ^ j =
+        ap (λ d. (lo + hi * 2 ^ 32) / d) hp
+        ∙ sym (div-div-eq-div-mul (lo + hi * 2 ^ 32) (2 ^ 32) (2 ^ j))
+        ∙ ap (λ x. x / 2 ^ j) hdiv32 in
+    test_bit_def (lo + hi * 2 ^ 32) k ∙ grind only (hdiv, test_bit_def hi j)
+
+pub bit_and_split32 :
+    (lo hi mlo mhi : ℕ) → lo < 2 ^ 32 → mlo < 2 ^ 32
+    → bit_and (lo + hi * 2 ^ 32) (mlo + mhi * 2 ^ 32)
+      ≡ bit_and lo mlo + bit_and hi mhi * 2 ^ 32
+bit_and_split32 lo hi mlo mhi hlo hmlo =
+    let hres_lo : bit_and lo mlo < 2 ^ 32 =
+        let le : bit_and lo mlo ≤ lo = grind (bit_laws) in
+        omega only (le, hlo) in
+    eq_of_test_bit-eq
+        (bit_and (lo + hi * 2 ^ 32) (mlo + mhi * 2 ^ 32))
+        (bit_and lo mlo + bit_and hi mhi * 2 ^ 32)
+        (λ k.
+            let cases : (k < 32) ⊎ (32 ≤ k) = omega in
+            elim cases [
+                inl hlt ↦
+                    test_bit-bit_and (lo + hi * 2 ^ 32) (mlo + mhi * 2 ^ 32) k
+                    ∙ rw (split32_bit_lo lo hi k hlo hlt, split32_bit_lo mlo mhi k hmlo hlt)
+                         (sym (test_bit-bit_and lo mlo k)
+                          ∙ sym (split32_bit_lo (bit_and lo mlo) (bit_and hi mhi) k hres_lo hlt))
+              | inr hge ↦
+                    test_bit-bit_and (lo + hi * 2 ^ 32) (mlo + mhi * 2 ^ 32) k
+                    ∙ rw (split32_bit_hi lo hi k hlo hge, split32_bit_hi mlo mhi k hmlo hge)
+                         (sym (test_bit-bit_and hi mhi (k - 32))
+                          ∙ sym (split32_bit_hi (bit_and lo mlo) (bit_and hi mhi) k hres_lo hge))
+            ])
+
+-- 4-byte & 8-byte SWAR ASCII iff theorems (`w & 0x8080... == 0` <-> every byte `< 128`).
+pub swar4_ascii_of_zero :
+    (b0 b1 b2 b3 : ℕ) → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256
+    → bit_and (u32_le4 b0 b1 b2 b3) 0x80808080 ≡ 0
+    → (b0 < 128) × (b1 < 128) × (b2 < 128) × (b3 < 128)
+swar4_ascii_of_zero b0 b1 b2 b3 h0 h1 h2 h3 hz =
+    let w = u32_le4 b0 b1 b2 b3 in
+    let t7 : test_bit (bit_and w 0x80808080) 7 ≡ false = ap (λ x. test_bit x 7) hz ∙ zero-test_bit 7 in
+    let t15 : test_bit (bit_and w 0x80808080) 15 ≡ false = ap (λ x. test_bit x 15) hz ∙ zero-test_bit 15 in
+    let t23 : test_bit (bit_and w 0x80808080) 23 ≡ false = ap (λ x. test_bit x 23) hz ∙ zero-test_bit 23 in
+    let t31 : test_bit (bit_and w 0x80808080) 31 ≡ false = ap (λ x. test_bit x 31) hz ∙ zero-test_bit 31 in
+    let m7 : test_bit 0x80808080 7 ≡ true = test_bit_def 0x80808080 7 in
+    let m15 : test_bit 0x80808080 15 ≡ true = test_bit_def 0x80808080 15 in
+    let m23 : test_bit 0x80808080 23 ≡ true = test_bit_def 0x80808080 23 in
+    let m31 : test_bit 0x80808080 31 ≡ true = test_bit_def 0x80808080 31 in
+    let w7 : w / 128 % 2 ≡ 0 = grind (t7, m7, test_bit-bit_and, test_bit_def) in
+    let w15 : w / 32768 % 2 ≡ 0 = grind (t15, m15, test_bit-bit_and, test_bit_def) in
+    let w23 : w / 8388608 % 2 ≡ 0 = grind (t23, m23, test_bit-bit_and, test_bit_def) in
+    let w31 : w / 2147483648 % 2 ≡ 0 = grind (t31, m31, test_bit-bit_and, test_bit_def) in
+    (omega only (h0, h1, h2, h3, w7),
+     omega only (h0, h1, h2, h3, w15),
+     omega only (h0, h1, h2, h3, w23),
+     omega only (h0, h1, h2, h3, w31))
+
+pub swar4_zero_of_ascii :
+    (b0 b1 b2 b3 : ℕ) → b0 < 128 → b1 < 128 → b2 < 128 → b3 < 128
+    → bit_and (u32_le4 b0 b1 b2 b3) 0x80808080 ≡ 0
+swar4_zero_of_ascii b0 b1 b2 b3 h0 h1 h2 h3 =
+    let w = u32_le4 b0 b1 b2 b3 in
+    let t7 : test_bit w 7 ≡ false = test_bit_def w 7 ∙ grind only (h0, h1, h2, h3) in
+    let t15 : test_bit w 15 ≡ false = test_bit_def w 15 ∙ grind only (h0, h1, h2, h3) in
+    let t23 : test_bit w 23 ≡ false = test_bit_def w 23 ∙ grind only (h0, h1, h2, h3) in
+    let t31 : test_bit w 31 ≡ false = test_bit_def w 31 ∙ grind only (h0, h1, h2, h3) in
+    bit_and_0x80808080_eq_zero w t7 t15 t23 t31
+
+pub swar4_bad_of_nz :
+    (b0 b1 b2 b3 : ℕ) → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256
+    → bit_and (u32_le4 b0 b1 b2 b3) 0x80808080 ≢ 0
+    → (128 ≤ b0) ⊎ (128 ≤ b1) ⊎ (128 ≤ b2) ⊎ (128 ≤ b3)
+swar4_bad_of_nz b0 b1 b2 b3 _ _ _ _ hnz =
+    let c0 : (b0 < 128) ⊎ (128 ≤ b0) = omega in
+    elim c0 [
+        inr g0 ↦ inl g0
+      | inl l0 ↦
+        let c1 : (b1 < 128) ⊎ (128 ≤ b1) = omega in
+        elim c1 [
+            inr g1 ↦ inr (inl g1)
+          | inl l1 ↦
+            let c2 : (b2 < 128) ⊎ (128 ≤ b2) = omega in
+            elim c2 [
+                inr g2 ↦ inr (inr (inl g2))
+              | inl l2 ↦
+                let c3 : (b3 < 128) ⊎ (128 ≤ b3) = omega in
+                elim c3 [
+                    inr g3 ↦ inr (inr (inr g3))
+                  | inl l3 ↦ absurd (hnz (swar4_zero_of_ascii b0 b1 b2 b3 l0 l1 l2 l3))
+                ]
+            ]
+        ]
+    ]
+
+pub swar8_split_mask :
+    (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+    → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256
+    → bit_and (pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7) 0x8080808080808080
+      ≡ bit_and (u32_le4 b0 b1 b2 b3) 0x80808080
+        + bit_and (u32_le4 b4 b5 b6 b7) 0x80808080 * 2 ^ 32
+swar8_split_mask b0 b1 b2 b3 b4 b5 b6 b7 h0 h1 h2 h3 =
+    let lo = u32_le4 b0 b1 b2 b3 in
+    let hi = u32_le4 b4 b5 b6 b7 in
+    let ep : pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7 ≡ lo + hi * 2 ^ 32 = omega in
+    let em : 0x8080808080808080 ≡ 0x80808080 + 0x80808080 * 2 ^ 32 = refl in
+    ap (λ x. bit_and x 0x8080808080808080) ep
+    ∙ ap (bit_and (lo + hi * 2 ^ 32)) em
+    ∙ bit_and_split32 lo hi 0x80808080 0x80808080 (omega only (h0, h1, h2, h3)) omega
+
+pub bit_and_or_zero_l : (a b m : ℕ) → bit_and (bit_or a b) m ≡ 0 → bit_and a m ≡ 0
+bit_and_or_zero_l a b m hz =
+    eq_of_test_bit-eq (bit_and a m) 0 (λ k.
+        let hk : test_bit (bit_and (bit_or a b) m) k ≡ false =
+            ap (λ x. test_bit x k) hz ∙ zero-test_bit k in
+        let t1 = test_bit-bit_and (bit_or a b) m k in
+        let t2 = test_bit-bit_or a b k in
+        let t3 = test_bit-bit_and a m k in
+        let t4 = zero-test_bit k in
+        grind only (hk, t1, t2, t3, t4))
+
+pub bit_and_or_zero_r : (a b m : ℕ) → bit_and (bit_or a b) m ≡ 0 → bit_and b m ≡ 0
+bit_and_or_zero_r a b m hz =
+    eq_of_test_bit-eq (bit_and b m) 0 (λ k.
+        let hk : test_bit (bit_and (bit_or a b) m) k ≡ false =
+            ap (λ x. test_bit x k) hz ∙ zero-test_bit k in
+        let t1 = test_bit-bit_and (bit_or a b) m k in
+        let t2 = test_bit-bit_or a b k in
+        let t3 = test_bit-bit_and b m k in
+        let t4 = zero-test_bit k in
+        grind only (hk, t1, t2, t3, t4))
+
+pub bit_and_or_of_zeros :
+    (a b m : ℕ) → bit_and a m ≡ 0 → bit_and b m ≡ 0 → bit_and (bit_or a b) m ≡ 0
+bit_and_or_of_zeros a b m ha hb =
+    eq_of_test_bit-eq (bit_and (bit_or a b) m) 0 (λ k.
+        let hka : test_bit (bit_and a m) k ≡ false = ap (λ x. test_bit x k) ha ∙ zero-test_bit k in
+        let hkb : test_bit (bit_and b m) k ≡ false = ap (λ x. test_bit x k) hb ∙ zero-test_bit k in
+        let t1 = test_bit-bit_and a m k in
+        let t2 = test_bit-bit_and b m k in
+        let t3 = test_bit-bit_and (bit_or a b) m k in
+        let t4 = test_bit-bit_or a b k in
+        let t5 = zero-test_bit k in
+        grind only (hka, hkb, t1, t2, t3, t4, t5))
+
+pub bit_and_or_nz_split :
+    (a b m : ℕ) → bit_and (bit_or a b) m ≢ 0 → (bit_and a m ≢ 0) ⊎ (bit_and b m ≢ 0)
+bit_and_or_nz_split a b m hnz =
+    let ca : (bit_and a m ≡ 0) ⊎ (bit_and a m ≢ 0) = grind in
+    elim ca [
+        inr na ↦ inl na
+      | inl za ↦
+        let cb : (bit_and b m ≡ 0) ⊎ (bit_and b m ≢ 0) = grind in
+        elim cb [
+            inr nb ↦ inr nb
+          | inl zb ↦ absurd (hnz (bit_and_or_of_zeros a b m za zb))
+        ]
+    ]
+
+pub all_ascii_of_forall :
+    (s : List ℕ) (n : ℕ) → ((j : ℕ) → j < n → get_or s j 0 < 128) → all_ascii s n ≡ true
+all_ascii_of_forall _ zero _ = refl
+all_ascii_of_forall s (suc k) h =
+    let ih = all_ascii_of_forall s k (λ j hj. h j (omega only hj)) in
+    let hk = h k omega in
+    grind only (ih, hk)
+
+pub byte_high_bit_iff : (b : ℕ) → b < 256 → (bit_and b 128 ≡ 0) ↔ (b < 128)
+byte_high_bit_iff b hb =
+    (λ hz.
+        let t7 : test_bit (bit_and b 128) 7 ≡ false = ap (λ x. test_bit x 7) hz ∙ zero-test_bit 7 in
+        let m7 : test_bit 128 7 ≡ true = test_bit_def 128 7 in
+        let b7 : b / 128 % 2 ≡ 0 = grind (t7, m7, test_bit-bit_and, test_bit_def) in
+        omega only (hb, b7),
+     λ hlt.
+        eq_of_test_bit-eq (bit_and b 128) 0 (λ k.
+            let c7 : (k ≡ 7) ⊎ (k ≢ 7) = grind in
+            elim c7 [
+                inl e7 ↦
+                    rw e7 (test_bit-bit_and b 128 7 ∙ rw (test_bit_def b 7) (grind only hlt))
+                    ∙ sym (zero-test_bit k)
+              | inr n7 ↦
+                    let hm : test_bit 128 k ≡ false =
+                        let c8 : (k < 8) ⊎ (8 ≤ k) = omega in
+                        elim c8 [
+                            inr hge ↦ test_bit_of_lt-two-pow 8 128 k omega hge
+                          | inl h8 ↦ go128 k h8 n7
+                        ] in
+                    test_bit-bit_and b 128 k ∙ rw hm (grind) ∙ sym (zero-test_bit k)
+            ]))
+  where
+    go128 : (j : ℕ) → j < 8 → j ≢ 7 → test_bit 128 j ≡ false
+    go128 zero _ _ = test_bit_def 128 0
+    go128 (suc zero) _ _ = test_bit_def 128 1
+    go128 (suc (suc zero)) _ _ = test_bit_def 128 2
+    go128 (suc (suc (suc zero))) _ _ = test_bit_def 128 3
+    go128 (suc (suc (suc (suc zero)))) _ _ = test_bit_def 128 4
+    go128 (suc (suc (suc (suc (suc zero))))) _ _ = test_bit_def 128 5
+    go128 (suc (suc (suc (suc (suc (suc zero)))))) _ _ = test_bit_def 128 6
+    go128 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ h7 = absurd (h7 refl)
+    go128 (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) hlt _ = absurd (omega only hlt)

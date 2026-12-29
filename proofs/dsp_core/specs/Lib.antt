@@ -38,6 +38,13 @@ pub mod QuadrangleDp
 pub mod FloatMinMax
 pub mod TensorProductAlgebra
 pub mod RaySlab
+pub mod SwarScan
+pub mod Utf8
+pub mod PopcountCsa
+pub mod Hadamard
+pub mod ColorAlpha
+pub mod Varint
+pub mod RayTriangle
 pub mod Lemmas
 
 pub from Rattle.dsp_core.specs.Lanes use
@@ -196,3 +203,27 @@ pub from Rattle.dsp_core.specs.RaySlab use
     FACE_INTERIOR, FACE_XHI, FACE_XLO, FACE_YHI, FACE_YLO, FACE_ZHI, FACE_ZLO, ray_slab_denom_f64,
     ray_slab_exit_f64, ray_slab_exit_q, slab_axis_face_f64, slab_axis_face_q, slab_axis_t_f64,
     slab_axis_t_q, slab_step_f64, slab_step_q
+pub from Rattle.dsp_core.specs.SwarScan use
+    IsMaximalPrefix, all_ascii, bad_word, is_osc_ascii, is_printable_ascii, rep_byte
+pub from Rattle.dsp_core.specs.Utf8 use
+    UTF_INVALID, is_unicode_scalar, utf8_is_cont, utf_canonical_len, utf_decode_byte_cls,
+    utf_decode_byte_val, utf_decode_len, utf_decode_pair, utf_decode_rune, utf_encode_b0,
+    utf_encode_b1, utf_encode_b2, utf_encode_b3, utf_max, utf_min, utf_valid_for_len,
+    utf_validate_len, utf_validate_rune
+pub from Rattle.dsp_core.specs.PopcountCsa use
+    NIBBLE_POP_LUT, and_pop_bytes, bit_at_slice, count_bits_range, count_bytes_ones, csa_hi,
+    csa_lo, hamming_bytes, or_pop_bytes, pop8, pop_bytes, pop_lanes, sum_lanes
+pub from Rattle.dsp_core.specs.Hadamard use
+    qvec_cov_q, qvec_dot_q, qvec_doti, qvec_l2sq_q, qvec_l2sq_sym_num_q, qvec_norm_q,
+    qvec_sqdiff_sum, qvec_sum, qvec_sumsq, qvec_val_q, qvec_var, wht4_q_y0, wht4_q_y1,
+    wht4_q_y2, wht4_q_y3
+pub from Rattle.dsp_core.specs.ColorAlpha use
+    alpha_mul_ch, div255_fast, div255_round_exact, div255_round_fast, div255_round_sat,
+    png_avg_pred, png_minsum_byte, png_paeth_pred, premul8_exact, screen_ch, src_over_ch,
+    unpremul8_exact, unpremul8_scale
+pub from Rattle.dsp_core.specs.Varint use
+    leb128_encode, leb128_encode_batch, leb128_len, leb128_step, swar_lanes56
+pub from Rattle.dsp_core.specs.RayTriangle use
+    cross_nofma64_x, cross_nofma64_y, cross_nofma64_z, dot3_nofma64, mt_det_q, mt_t_num_q,
+    mt_u_num_q, mt_v_num_q, plane_denom_q, plane_nrm_q_x, plane_nrm_q_y, plane_nrm_q_z,
+    plane_num_q

@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: MIT
+-- Portable specifications for Harley-Seal CSA popcount, nibble-LUT popcount,
+-- byte-level Hamming / Jaccard set algebra, and LSB-first bit-range counting.
+-- Promoted from permissive proofs (`pgvector` 8d553360 PostgreSQL, `arrow` e5fc3116 Apache-2.0).
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use count_ones
+from native.List use get_or
+from std.List use List, [], ◌∷◌
+
+-- 8-bit population count.
+abbrev pub pop8 : ℕ → ℕ
+pop8 b = count_ones 8 b
+
+-- Byte-slice Hamming distance, popcount, AND-popcount, and OR-popcount.
+abbrev pub hamming_bytes : List ℕ → List ℕ → ℕ → ℕ
+hamming_bytes _ _ zero = 0
+hamming_bytes ax bx (suc n) =
+    hamming_bytes ax bx n + pop8 (bit_xor (get_or ax n 0) (get_or bx n 0))
+
+abbrev pub pop_bytes : List ℕ → ℕ → ℕ
+pop_bytes _ zero = 0
+pop_bytes ax (suc n) = pop_bytes ax n + pop8 (get_or ax n 0)
+
+abbrev pub and_pop_bytes : List ℕ → List ℕ → ℕ → ℕ
+and_pop_bytes _ _ zero = 0
+and_pop_bytes ax bx (suc n) =
+    and_pop_bytes ax bx n + pop8 (bit_and (get_or ax n 0) (get_or bx n 0))
+
+abbrev pub or_pop_bytes : List ℕ → List ℕ → ℕ → ℕ
+or_pop_bytes _ _ zero = 0
+or_pop_bytes ax bx (suc n) =
+    or_pop_bytes ax bx n + pop8 (bit_or (get_or ax n 0) (get_or bx n 0))
+
+-- Harley-Seal Carry-Save Adder (full adder) carry and sum outputs.
+abbrev pub csa_hi : ℕ → ℕ → ℕ → ℕ
+csa_hi a b c = bit_or (bit_and a b) (bit_and (bit_xor a b) c)
+
+abbrev pub csa_lo : ℕ → ℕ → ℕ → ℕ
+csa_lo a b c = bit_xor (bit_xor a b) c
+
+-- 16-entry nibble popcount lookup table (for `vpshub` / `pshufb` AVX2 popcount).
+abbrev pub NIBBLE_POP_LUT : List ℕ
+NIBBLE_POP_LUT = 0 ∷ 1 ∷ 1 ∷ 2 ∷ 1 ∷ 2 ∷ 2 ∷ 3 ∷ 1 ∷ 2 ∷ 2 ∷ 3 ∷ 2 ∷ 3 ∷ 3 ∷ 4 ∷ []
+
+-- Horizontal sum and byte-popcount sum over `m` SIMD byte lanes.
+abbrev pub sum_lanes : ℕ → List ℕ → ℕ
+sum_lanes zero _ = 0
+sum_lanes (suc m) xs = sum_lanes m xs + get_or xs m 0
+
+abbrev pub pop_lanes : ℕ → List ℕ → ℕ
+pop_lanes zero _ = 0
+pop_lanes (suc m) xs = pop_lanes m xs + pop8 (get_or xs m 0)
+
+-- LSB-first bit extraction and contiguous bit-range / byte-list popcount.
+abbrev pub bit_at_slice : List ℕ → ℕ → ℕ
+bit_at_slice buf k = get_or buf (k / 8) 0 / 2 ^ (k % 8) % 2
+
+abbrev pub count_bits_range : List ℕ → ℕ → ℕ → ℕ
+count_bits_range _ _ zero = 0
+count_bits_range buf start (suc len) =
+    bit_at_slice buf start + count_bits_range buf (suc start) len
+
+abbrev pub count_bytes_ones : List ℕ → ℕ
+count_bytes_ones [] = 0
+count_bytes_ones (b ∷ rest) = count_ones 8 b + count_bytes_ones rest

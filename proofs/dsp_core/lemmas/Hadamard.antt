@@ -1,0 +1,258 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom rational Walsh-Hadamard Parseval/involution theorems and
+-- exact ℕ/ℚ Cauchy-Schwarz, variance, covariance, and cancellation-free L2^2 algebra.
+-- Promoted from permissive proofs (`mlx` fcad9ae7 MIT, `turso` 7e148e4d MIT).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.BlockQuant use sq_diff_nat
+from Rattle.dsp_core.specs.Hadamard use
+    qvec_cov_q, qvec_dot_q, qvec_doti, qvec_l2sq_q, qvec_l2sq_sym_num_q, qvec_norm_q,
+    qvec_sqdiff_sum, qvec_sum, qvec_sumsq, qvec_var, wht4_q_y0, wht4_q_y1, wht4_q_y2, wht4_q_y3
+from Rattle.dsp_core.specs.Lemmas.BlockQuant use sum_upto_bound
+from Rattle.dsp_core.specs.Lemmas.ZRing use nat_inj
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌
+from native.List use get_or
+from reals.Rational.Rat use nat, ℚ, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from reals.Rational.RatLaws use nat-add, nat-mul
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Walsh-Hadamard radix-4 Parseval energy conservation & involution over ℚ
+-- ============================================================================
+
+pub wht4_parseval_q : (x0 x1 x2 x3 : ℚ) →
+    let y0 = wht4_q_y0 x0 x1 x2 x3 in
+    let y1 = wht4_q_y1 x0 x1 x2 x3 in
+    let y2 = wht4_q_y2 x0 x1 x2 x3 in
+    let y3 = wht4_q_y3 x0 x1 x2 x3 in
+    y0 *ℚ y0 +ℚ y1 *ℚ y1 +ℚ y2 *ℚ y2 +ℚ y3 *ℚ y3
+    ≡ nat 4 *ℚ (x0 *ℚ x0 +ℚ x1 *ℚ x1 +ℚ x2 *ℚ x2 +ℚ x3 *ℚ x3)
+wht4_parseval_q x0 x1 x2 x3 = ring (reify atom) unfold alike in tt
+
+pub wht4_involution_0_q : (x0 x1 x2 x3 : ℚ) →
+    wht4_q_y0
+        (wht4_q_y0 x0 x1 x2 x3) (wht4_q_y1 x0 x1 x2 x3)
+        (wht4_q_y2 x0 x1 x2 x3) (wht4_q_y3 x0 x1 x2 x3)
+    ≡ nat 4 *ℚ x0
+wht4_involution_0_q x0 x1 x2 x3 = ring (reify atom) unfold alike in tt
+
+pub wht4_involution_1_q : (x0 x1 x2 x3 : ℚ) →
+    wht4_q_y1
+        (wht4_q_y0 x0 x1 x2 x3) (wht4_q_y1 x0 x1 x2 x3)
+        (wht4_q_y2 x0 x1 x2 x3) (wht4_q_y3 x0 x1 x2 x3)
+    ≡ nat 4 *ℚ x1
+wht4_involution_1_q x0 x1 x2 x3 = ring (reify atom) unfold alike in tt
+
+pub wht4_involution_2_q : (x0 x1 x2 x3 : ℚ) →
+    wht4_q_y2
+        (wht4_q_y0 x0 x1 x2 x3) (wht4_q_y1 x0 x1 x2 x3)
+        (wht4_q_y2 x0 x1 x2 x3) (wht4_q_y3 x0 x1 x2 x3)
+    ≡ nat 4 *ℚ x2
+wht4_involution_2_q x0 x1 x2 x3 = ring (reify atom) unfold alike in tt
+
+pub wht4_involution_3_q : (x0 x1 x2 x3 : ℚ) →
+    wht4_q_y3
+        (wht4_q_y0 x0 x1 x2 x3) (wht4_q_y1 x0 x1 x2 x3)
+        (wht4_q_y2 x0 x1 x2 x3) (wht4_q_y3 x0 x1 x2 x3)
+    ≡ nat 4 *ℚ x3
+wht4_involution_3_q x0 x1 x2 x3 = ring (reify atom) unfold alike in tt
+
+-- ============================================================================
+-- 2. Exact ℕ Cauchy-Schwarz & affine-quantized vector distance algebra over ℚ
+-- ============================================================================
+
+pub qvec_sq_diff_nat_id : (a b : ℕ) → sq_diff_nat a b + 2 * (a * b) ≡ a * a + b * b
+qvec_sq_diff_nat_id a b =
+    let cases : (a < b) ⊎ (b ≤ a) = omega in
+    elim cases [
+      inl lt ↦
+        let d = b - a in
+        let hdb : a + d ≡ b = omega only (lt) in
+        let hsd : sq_diff_nat a b ≡ d * d = grind only (lt) in
+        let h_q : nat a +ℚ nat d ≡ nat b = sym (nat-add a d) ∙ ap nat hdb in
+        let h_lhs : nat (d * d + 2 * (a * b)) ≡ nat d *ℚ nat d +ℚ (𝟙 +ℚ 𝟙) *ℚ (nat a *ℚ nat b) =
+            nat-add (d * d) (2 * (a * b))
+            ∙ (λ j. nat-mul d d j +ℚ (nat-mul 2 (a * b) j))
+            ∙ ap (λ x. nat d *ℚ nat d +ℚ nat 2 *ℚ x) (nat-mul a b)
+            ∙ ring (reify atom) unfold alike in tt in
+        let h_rhs : nat (a * a + b * b) ≡ nat a *ℚ nat a +ℚ nat b *ℚ nat b =
+            nat-add (a * a) (b * b) ∙ (λ j. nat-mul a a j +ℚ nat-mul b b j) in
+        let h_eq : nat (d * d + 2 * (a * b)) ≡ nat (a * a + b * b) =
+            let h1 = multiple (nat d) h_q in
+            let h2 = multiple (nat a) h_q in
+            let h3 = multiple (nat b) h_q in
+            lin (h_lhs & h_rhs & h1 & h2 & h3) (reify atom) unfold follows in tt in
+        ap (λ x. x + 2 * (a * b)) hsd ∙ nat_inj _ _ h_eq
+    | inr ge ↦
+        let d = a - b in
+        let hda : b + d ≡ a = omega only (ge) in
+        let hsd : sq_diff_nat a b ≡ d * d = grind only (ge) in
+        let h_q : nat b +ℚ nat d ≡ nat a = sym (nat-add b d) ∙ ap nat hda in
+        let h_lhs : nat (d * d + 2 * (a * b)) ≡ nat d *ℚ nat d +ℚ (𝟙 +ℚ 𝟙) *ℚ (nat a *ℚ nat b) =
+            nat-add (d * d) (2 * (a * b))
+            ∙ (λ j. nat-mul d d j +ℚ (nat-mul 2 (a * b) j))
+            ∙ ap (λ x. nat d *ℚ nat d +ℚ nat 2 *ℚ x) (nat-mul a b)
+            ∙ ring (reify atom) unfold alike in tt in
+        let h_rhs : nat (a * a + b * b) ≡ nat a *ℚ nat a +ℚ nat b *ℚ nat b =
+            nat-add (a * a) (b * b) ∙ (λ j. nat-mul a a j +ℚ nat-mul b b j) in
+        let h_eq : nat (d * d + 2 * (a * b)) ≡ nat (a * a + b * b) =
+            let h1 = multiple (nat d) h_q in
+            let h2 = multiple (nat a) h_q in
+            let h3 = multiple (nat b) h_q in
+            lin (h_lhs & h_rhs & h1 & h2 & h3) (reify atom) unfold follows in tt in
+        ap (λ x. x + 2 * (a * b)) hsd ∙ nat_inj _ _ h_eq
+    ]
+
+pub qvec_two_mul_le_sum_sq : (a b : ℕ) → 2 * (a * b) ≤ a * a + b * b
+qvec_two_mul_le_sum_sq a b = omega only (qvec_sq_diff_nat_id a b)
+
+pub qvec_sqdiff_identity :
+    (xs ys : List ℕ) (n : ℕ)
+    → qvec_sqdiff_sum xs ys n + 2 * qvec_doti xs ys n ≡ qvec_sumsq xs n + qvec_sumsq ys n
+qvec_sqdiff_identity _ _ zero = refl
+qvec_sqdiff_identity xs ys (suc n) =
+    let ih = qvec_sqdiff_identity xs ys n in
+    let step = qvec_sq_diff_nat_id (get_or xs n 0) (get_or ys n 0) in
+    omega only (ih, step)
+
+qvec_sq_sum_ge_cross :
+    (xs : List ℕ) (q n : ℕ)
+    → 2 * (qvec_sum xs n * q) ≤ n * (q * q) + qvec_sumsq xs n
+qvec_sq_sum_ge_cross _ _ zero = omega
+qvec_sq_sum_ge_cross xs q (suc n) =
+    let x = get_or xs n 0 in
+    let ih = qvec_sq_sum_ge_cross xs q n in
+    let pt = qvec_two_mul_le_sum_sq x q in
+    let hd1 : (qvec_sum xs n + x) * q ≡ qvec_sum xs n * q + x * q = grind in
+    let hd2 : suc n * (q * q) ≡ n * (q * q) + q * q = grind in
+    omega only (ih, pt, hd1, hd2)
+
+pub qvec_cauchy_schwarz : (xs : List ℕ) (n : ℕ) → qvec_sum xs n * qvec_sum xs n ≤ n * qvec_sumsq xs n
+qvec_cauchy_schwarz _ zero = omega
+qvec_cauchy_schwarz xs (suc n) =
+    let q = get_or xs n 0 in
+    let S = qvec_sum xs n in
+    let Q = qvec_sumsq xs n in
+    let ih = qvec_cauchy_schwarz xs n in
+    let cr = qvec_sq_sum_ge_cross xs q n in
+    let hl : (S + q) * (S + q) ≡ S * S + 2 * (S * q) + q * q = grind in
+    let hr : suc n * (Q + q * q) ≡ n * Q + Q + n * (q * q) + q * q = grind in
+    omega only (ih, cr, hl, hr)
+
+pub qvec_var_rat :
+    (xs : List ℕ) (n : ℕ)
+    → nat (qvec_var xs n) ≡ nat n *ℚ nat (qvec_sumsq xs n) -ℚ nat (qvec_sum xs n) *ℚ nat (qvec_sum xs n)
+qvec_var_rat xs n =
+    let hcs = qvec_cauchy_schwarz xs n in
+    let hadd : qvec_var xs n + qvec_sum xs n * qvec_sum xs n ≡ n * qvec_sumsq xs n = omega only (hcs) in
+    let h1 : nat (qvec_var xs n) +ℚ nat (qvec_sum xs n * qvec_sum xs n) ≡ nat (n * qvec_sumsq xs n) =
+        sym (nat-add (qvec_var xs n) (qvec_sum xs n * qvec_sum xs n)) ∙ ap nat hadd in
+    let h2 = nat-mul n (qvec_sumsq xs n) in
+    let h3 = nat-mul (qvec_sum xs n) (qvec_sum xs n) in
+    lin (h1 & h2 & h3) (reify atom) unfold follows in tt
+
+qvec_nat_suc : (n : ℕ) → nat (suc n) ≡ nat n +ℚ 𝟙
+qvec_nat_suc n =
+    let h1 : suc n ≡ n + 1 = omega in
+    ap nat h1 ∙ nat-add n 1
+
+pub qvec_dot_expand_q :
+    (a1 s1 a2 s2 : ℚ) (xs ys : List ℕ) (n : ℕ)
+    → qvec_dot_q a1 s1 a2 s2 xs ys n
+      ≡ a1 *ℚ a2 *ℚ nat (qvec_doti xs ys n)
+        +ℚ a1 *ℚ s2 *ℚ nat (qvec_sum xs n)
+        +ℚ a2 *ℚ s1 *ℚ nat (qvec_sum ys n)
+        +ℚ s1 *ℚ s2 *ℚ nat n
+qvec_dot_expand_q a1 s1 a2 s2 xs ys zero = ring (reify atom) unfold alike in tt
+qvec_dot_expand_q a1 s1 a2 s2 xs ys (suc n) =
+    let ih = qvec_dot_expand_q a1 s1 a2 s2 xs ys n in
+    let q1 = get_or xs n 0 in
+    let q2 = get_or ys n 0 in
+    let hs1 = multiple (a1 *ℚ s2) (nat-add (qvec_sum xs n) q1) in
+    let hs2 = multiple (a2 *ℚ s1) (nat-add (qvec_sum ys n) q2) in
+    let hd = multiple (a1 *ℚ a2) (nat-add (qvec_doti xs ys n) (q1 * q2)) in
+    let hm = multiple (a1 *ℚ a2) (nat-mul q1 q2) in
+    let hn = multiple (s1 *ℚ s2) (qvec_nat_suc n) in
+    lin (ih & hs1 & hs2 & hd & hm & hn) (reify atom) unfold follows in tt
+
+pub qvec_norm_expand_q :
+    (a s : ℚ) (xs : List ℕ) (n : ℕ)
+    → qvec_norm_q a s xs n
+      ≡ a *ℚ a *ℚ nat (qvec_sumsq xs n)
+        +ℚ (𝟙 +ℚ 𝟙) *ℚ a *ℚ s *ℚ nat (qvec_sum xs n)
+        +ℚ s *ℚ s *ℚ nat n
+qvec_norm_expand_q a s xs zero = ring (reify atom) unfold alike in tt
+qvec_norm_expand_q a s xs (suc n) =
+    let ih = qvec_norm_expand_q a s xs n in
+    let q = get_or xs n 0 in
+    let hs = multiple ((𝟙 +ℚ 𝟙) *ℚ a *ℚ s) (nat-add (qvec_sum xs n) q) in
+    let hsq = multiple (a *ℚ a) (nat-add (qvec_sumsq xs n) (q * q)) in
+    let hm = multiple (a *ℚ a) (nat-mul q q) in
+    let hn = multiple (s *ℚ s) (qvec_nat_suc n) in
+    lin (ih & hs & hsq & hm & hn) (reify atom) unfold follows in tt
+
+pub qvec_l2sq_expand_q :
+    (a1 s1 a2 s2 : ℚ) (xs ys : List ℕ) (n : ℕ)
+    → qvec_l2sq_q a1 s1 a2 s2 xs ys n
+      ≡ qvec_norm_q a1 s1 xs n +ℚ qvec_norm_q a2 s2 ys n -ℚ (𝟙 +ℚ 𝟙) *ℚ qvec_dot_q a1 s1 a2 s2 xs ys n
+qvec_l2sq_expand_q a1 s1 a2 s2 xs ys zero = ring (reify atom) unfold alike in tt
+qvec_l2sq_expand_q a1 s1 a2 s2 xs ys (suc n) =
+    let ih = qvec_l2sq_expand_q a1 s1 a2 s2 xs ys n in
+    lin ih (reify atom) unfold follows in tt
+
+pub qvec_norm_var_eq_q :
+    (a s : ℚ) (xs : List ℕ) (n : ℕ)
+    → nat n *ℚ qvec_norm_q a s xs n
+      ≡ a *ℚ a *ℚ nat (qvec_var xs n)
+        +ℚ (a *ℚ nat (qvec_sum xs n) +ℚ s *ℚ nat n) *ℚ (a *ℚ nat (qvec_sum xs n) +ℚ s *ℚ nat n)
+qvec_norm_var_eq_q a s xs n =
+    let hexp = multiple (nat n) (qvec_norm_expand_q a s xs n) in
+    let hvar = multiple (a *ℚ a) (qvec_var_rat xs n) in
+    lin (hexp & hvar) (reify atom) unfold follows in tt
+
+pub qvec_dot_cov_eq_q :
+    (a1 s1 a2 s2 : ℚ) (xs ys : List ℕ) (n : ℕ)
+    → nat n *ℚ qvec_dot_q a1 s1 a2 s2 xs ys n
+      ≡ a1 *ℚ a2 *ℚ qvec_cov_q xs ys n
+        +ℚ (a1 *ℚ nat (qvec_sum xs n) +ℚ s1 *ℚ nat n) *ℚ (a2 *ℚ nat (qvec_sum ys n) +ℚ s2 *ℚ nat n)
+qvec_dot_cov_eq_q a1 s1 a2 s2 xs ys n =
+    let hexp = multiple (nat n) (qvec_dot_expand_q a1 s1 a2 s2 xs ys n) in
+    let hm1 = multiple (a1 *ℚ a2) (nat-mul n (qvec_doti xs ys n)) in
+    let hm2 = multiple (a1 *ℚ a2) (nat-mul (qvec_sum xs n) (qvec_sum ys n)) in
+    lin (hexp & hm1 & hm2) (reify atom) unfold follows in tt
+
+pub qvec_l2sq_sym_eq_q :
+    (a1 s1 a2 s2 : ℚ) (xs ys : List ℕ) (n : ℕ)
+    → qvec_l2sq_sym_num_q a1 s1 a2 s2 xs ys n ≡ nat n *ℚ qvec_l2sq_q a1 s1 a2 s2 xs ys n
+qvec_l2sq_sym_eq_q a1 s1 a2 s2 xs ys n =
+    let hl2 = multiple (nat n) (qvec_l2sq_expand_q a1 s1 a2 s2 xs ys n) in
+    let hn1 = qvec_norm_var_eq_q a1 s1 xs n in
+    let hn2 = qvec_norm_var_eq_q a2 s2 ys n in
+    let hdt = qvec_dot_cov_eq_q a1 s1 a2 s2 xs ys n in
+    lin (hl2 & hn1 & hn2 & hdt) (reify atom) unfold follows in tt
+
+pub qvec_sum_bound :
+    (xs : List ℕ) (n : ℕ)
+    → ((i : ℕ) → i < n → get_or xs i 0 < 256)
+    → qvec_sum xs n ≤ n * 255
+qvec_sum_bound xs n hb =
+    sum_upto_bound (λ i. get_or xs i 0) n 255 (λ i lt. omega only (hb i lt))
+
+pub qvec_sumsq_bound :
+    (xs : List ℕ) (n : ℕ)
+    → ((i : ℕ) → i < n → get_or xs i 0 < 256)
+    → qvec_sumsq xs n ≤ n * 65025
+qvec_sumsq_bound xs n hb =
+    sum_upto_bound (λ i. get_or xs i 0 * get_or xs i 0) n 65025
+        (λ i lt. grind only (hb i lt))
+
+pub qvec_doti_bound :
+    (xs ys : List ℕ) (n : ℕ)
+    → ((i : ℕ) → i < n → get_or xs i 0 < 256)
+    → ((i : ℕ) → i < n → get_or ys i 0 < 256)
+    → qvec_doti xs ys n ≤ n * 65025
+qvec_doti_bound xs ys n hb1 hb2 =
+    sum_upto_bound (λ i. get_or xs i 0 * get_or ys i 0) n 65025
+        (λ i lt. grind only (hb1 i lt, hb2 i lt))

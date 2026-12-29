@@ -1,0 +1,286 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom proofs for 8-bit integer alpha premultiply/unpremultiply,
+-- fast `/255` rounding, Porter-Duff channel compositing, and PNG RFC 2083 predictors.
+-- Promoted from permissive proofs (`libavif` 2eb0801e BSD-2-Clause,
+-- `harfbuzz` 3c36b886 Old MIT, `oxipng` cc35de61 MIT).
+
+from Prim.Native.Nat use bit_and, bit_xor, min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.ColorAlpha use
+    alpha_mul_ch, div255_fast, div255_round_exact, div255_round_fast, div255_round_sat,
+    png_avg_pred, png_minsum_byte, png_paeth_pred, premul8_exact, src_over_ch, unpremul8_exact,
+    unpremul8_scale
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, magnitude, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Bits use bit_xor-add-bit_and
+from native.Bool use eqb
+from native.Nat use
+    add-mul, div-add-mod, le-div_iff_mul-le, le_of_mul-le-mul_right, lt_of_mul-lt-mul_right,
+    mul-add, mul-le-mul_left, mul_assoc, mul_comm
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ============================================================================
+-- 1. Exact 8-bit integer premultiplication & unpremultiplication (`libavif`)
+-- ============================================================================
+
+-- For all c, a < 256: `((c*a + 128) + (c*a + 128)/256) / 256 == (2*c*a + 255) / 510`.
+pub premul8_fast_eq :
+    (c a : ℕ) → c < 256 → a < 256 →
+    let t = c * a + 128 in (t + t / 256) / 256 ≡ premul8_exact c a
+premul8_fast_eq c a hc ha =
+    let q : ℕ = (2 * c * a + 255) / 510 in
+    let r : ℕ = (2 * c * a + 255) % 510 in
+    let qr : 2 * c * a + 255 ≡ 510 * q + r = omega in
+    let r_lo : 1 ≤ r = omega qr in
+    let r_hi : r < 510 = omega in
+    let q_hi : q < 256 = grind (hc, ha, qr) in
+    let t : ℕ = c * a + 128 in
+    let k : ℕ = (r + 1) / 2 in
+    let tk : t ≡ 255 * q + k = omega (qr, r_lo, r_hi) in
+    let k_lo : 1 ≤ k = omega (r_lo, r_hi) in
+    let k_hi : k ≤ 255 = omega (r_lo, r_hi) in
+    let split : (q ≤ k) ⊎ (k < q) = omega in
+    elim split [
+      inl le ↦
+        let d : t / 256 ≡ q = omega (tk, le, k_hi) in
+        omega (tk, d, k_lo, k_hi)
+    | inr lt ↦
+        let d : t / 256 ≡ q - 1 = omega (tk, lt, k_lo, q_hi) in
+        omega (tk, d, k_lo, k_hi, lt)
+    ]
+
+pub premul8_opaque : (c : ℕ) → c < 256 → premul8_exact c 255 ≡ c
+premul8_opaque c hc = omega hc
+
+pub premul8_zero : (c : ℕ) → c < 256 → premul8_exact c 0 ≡ 0
+premul8_zero c hc = omega hc
+
+pub premul8_lt256 : (c a : ℕ) → c < 256 → a < 256 → premul8_exact c a < 256
+premul8_lt256 c a hc ha = grind (hc, ha)
+
+pub unpremul8_scale_bound :
+    (c a : ℕ) → c < 256 → a < 256 →
+    min c a * unpremul8_scale a ≤ 255 * 131072 + 255
+unpremul8_scale_bound c a hc ha =
+    let az : (a ≡ 0) ⊎ (1 ≤ a) = omega in
+    elim az [
+      inl h0 ↦ grind h0
+    | inr h1 ↦
+        let s : ℕ = (255 * 131072 + a - 1) / a in
+        let s_eq : unpremul8_scale a ≡ s = grind h1 in
+        let sa_hi : s * a ≤ 255 * 131072 + (a - 1) = grind h1 in
+        let m_le : min c a ≤ a = omega in
+        let m_mul : min c a * s ≤ a * s = grind m_le in
+        let a_comm : a * s ≡ s * a = mul_comm a s in
+        grind (s_eq, m_mul, a_comm, sa_hi, ha, h1)
+    ]
+
+-- Exact 17-bit ceiling-reciprocal unpremultiply over all 65,536 (c, a) pairs.
+pub unpremul8_scale_eq :
+    (c a : ℕ) → c < 256 → a < 256 →
+    (min c a * unpremul8_scale a + 65536) / 131072 ≡ unpremul8_exact c a
+unpremul8_scale_eq c a hc ha =
+    let az : (a ≡ 0) ⊎ (1 ≤ a) = omega in
+    elim az [
+      inl h0 ↦ grind h0
+    | inr h1 ↦
+        let s : ℕ = (255 * 131072 + a - 1) / a in
+        let s_eq : unpremul8_scale a ≡ s = grind h1 in
+        let sa_lo : 255 * 131072 ≤ s * a = grind h1 in
+        let sa_hi : s * a ≤ 255 * 131072 + (a - 1) = grind h1 in
+        let cmp : (a ≤ c) ⊎ (c < a) = omega in
+        elim cmp [
+          inl ge ↦
+            let m_ca : min c a ≡ a = grind ge in
+            let q_ge : 255 ≤ (2 * c * 255 + a) / (2 * a) = grind (ge, h1) in
+            let rhs : unpremul8_exact c a ≡ 255 = grind (h1, q_ge) in
+            let lhs : (a * s + 65536) / 131072 ≡ 255 = grind (sa_lo, sa_hi, h1, ha) in
+            grind (m_ca, s_eq, lhs, rhs)
+        | inr lt ↦
+            let m_ca : min c a ≡ c = grind lt in
+            let q : ℕ = (2 * c * 255 + a) / (2 * a) in
+            let r : ℕ = (2 * c * 255 + a) % (2 * a) in
+            let qr : 2 * c * 255 + a ≡ 2 * a * q + r = grind h1 in
+            let r_hi : r < 2 * a = grind h1 in
+            let q_hi : q ≤ 255 = grind (lt, h1, qr) in
+            let rhs : unpremul8_exact c a ≡ q = grind (h1, q_hi) in
+            let c_le : c ≤ 254 = omega (lt, ha) in
+            let a_le : a - 1 ≤ 254 = omega (h1, ha) in
+            let err : 2 * c * (a - 1) < 131072 = grind (c_le, a_le) in
+            let t_lo : 2 * c * (255 * 131072) ≤ 2 * c * (s * a) = mul-le-mul_left (2 * c) sa_lo in
+            let t_hi : 2 * c * (s * a) ≤ 2 * c * (255 * 131072 + (a - 1)) = mul-le-mul_left (2 * c) sa_hi in
+            let prod_eq : (2 * c * s + 131072) * a ≡ 2 * c * (s * a) + 131072 * a =
+                grind (add-mul, mul_assoc) in
+            let sum_lo : (2 * c * 255 + a) * 131072 ≡ 2 * c * (255 * 131072) + 131072 * a =
+                grind (add-mul, mul_assoc, mul_comm) in
+            let qr_mul : (2 * c * 255 + a) * 131072 ≡ (2 * a * q + r) * 131072 =
+                grind qr in
+            let qr_exp : (2 * a * q + r) * 131072 ≡ 2 * q * 131072 * a + r * 131072 =
+                grind (add-mul, mul_assoc, mul_comm) in
+            let hi_exp : 2 * c * (255 * 131072 + (a - 1)) ≡ 2 * c * (255 * 131072) + 2 * c * (a - 1) =
+                mul-add (2 * c) (255 * 131072) (a - 1) in
+            let lo_a : 2 * q * 131072 * a ≤ (2 * c * s + 131072) * a =
+                omega (t_lo, prod_eq, sum_lo, qr_mul, qr_exp) in
+            let r_mul : r * 131072 + 131072 ≤ 2 * a * 131072 =
+                grind (r_hi, add-mul, mul_assoc, mul_comm) in
+            let step_a : 2 * q * 131072 * a + 2 * a * 131072 ≡ 2 * (q + 1) * 131072 * a =
+                grind (add-mul, mul-add, mul_assoc, mul_comm) in
+            let hi_a : (2 * c * s + 131072) * a < 2 * (q + 1) * 131072 * a =
+                omega (t_hi, hi_exp, prod_eq, sum_lo, qr_mul, qr_exp, err, r_mul, step_a) in
+            let lo2 : 2 * q * 131072 ≤ 2 * c * s + 131072 =
+                le_of_mul-le-mul_right lo_a (omega h1) in
+            let hi2 : 2 * c * s + 131072 < 2 * (q + 1) * 131072 =
+                lt_of_mul-lt-mul_right a hi_a in
+            let lhs : (c * s + 65536) / 131072 ≡ q = omega (lo2, hi2) in
+            grind (m_ca, s_eq, lhs, rhs)
+        ]
+    ]
+
+pub unpremul8_opaque : (c : ℕ) → c < 256 → unpremul8_exact c 255 ≡ c
+unpremul8_opaque c hc = grind hc
+
+pub unpremul8_lt256 : (c a : ℕ) → unpremul8_exact c a < 256
+unpremul8_lt256 c a = grind
+
+-- ============================================================================
+-- 2. Fast `/255` rounding & Porter-Duff / W3C compositing (`harfbuzz`)
+-- ============================================================================
+
+pub div255_fast_zero : (c : ℕ) → div255_fast (c * 0) ≡ 0
+div255_fast_zero c = omega
+
+pub div255_fast_255 : (c : ℕ) → c < 256 → div255_fast (c * 255) ≡ c
+div255_fast_255 c hc = omega only (hc)
+
+pub src_over_branchless_eq :
+    (s d sa : ℕ) → s < 256 → d < 256 → sa < 256
+    → (div255_fast (d * (255 - sa)) + cond (eqb sa 0) 0 s) % 256 ≡ src_over_ch s d sa
+src_over_branchless_eq s d sa hs hd hsa =
+    let c255 : (sa ≡ 255) ⊎ (sa < 255) = omega only (hsa) in
+    elim c255 [
+        inl e255 ↦ grind only (hs, hd, e255)
+      | inr lt255 ↦
+            let c0 : (sa ≡ 0) ⊎ (0 < sa) = omega in
+            elim c0 [
+                inl e0 ↦
+                    let h255 : div255_fast (d * 255) ≡ d = div255_fast_255 d hd in
+                    grind only (hs, hd, e0, h255)
+              | inr pos_sa ↦
+                    grind only (hs, hd, lt255, pos_sa)
+            ]
+    ]
+
+pub alpha_mul_branchless_eq :
+    (p a : ℕ) → p < 256 → a < 256
+    → div255_fast (p * a) ≡ alpha_mul_ch p a
+alpha_mul_branchless_eq p a hp ha =
+    let c255 : (a ≡ 255) ⊎ (a < 255) = omega only (ha) in
+    elim c255 [
+        inl e255 ↦ grind only (e255, div255_fast_255 p hp)
+      | inr lt255 ↦
+            let c0 : (a ≡ 0) ⊎ (0 < a) = omega in
+            elim c0 [
+                inl e0 ↦ grind only (e0, div255_fast_zero p)
+              | inr pos_a ↦ grind only (lt255, pos_a)
+            ]
+    ]
+
+pub div255_round_fast_eq_exact :
+    (x : ℕ) → x ≤ 65025 → div255_round_fast x ≡ div255_round_exact x
+div255_round_fast_eq_exact x hx =
+    let q = (x + 127) / 255 in
+    let r = (x + 127) % 255 in
+    let hdm : 255 * q + r ≡ x + 127 = div-add-mod (x + 127) 255 in
+    let hr : r < 255 = omega in
+    let hq : q ≤ 255 = omega only (hx, hdm) in
+    let cases : (q ≤ r + 1) ⊎ (r + 1 < q) = omega in
+    elim cases [
+        inl hge ↦
+            let hlo : 256 * q ≤ x + 128 = omega only (hdm, hge) in
+            let hhi : x + 128 < 256 * q + 256 = omega only (hdm, hr) in
+            let hd1 : (x + 128) / 256 ≡ q = omega only (hlo, hhi) in
+            omega only (hdm, hr, hd1)
+      | inr hlt ↦
+            let hlo : 256 * (q - 1) ≤ x + 128 = omega only (hdm, hq, hlt) in
+            let hhi : x + 128 < 256 * q = omega only (hdm, hlt) in
+            let hd1 : (x + 128) / 256 ≡ q - 1 = omega only (hlo, hhi, hlt) in
+            omega only (hdm, hr, hlt, hd1)
+    ]
+
+pub div255_round_sat_eq_exact :
+    (x : ℕ) → x < 65536 → div255_round_sat x ≡ min 255 (div255_round_exact x)
+div255_round_sat_eq_exact x hx =
+    let cases : (x ≤ 65025) ⊎ (65025 < x) = omega in
+    elim cases [
+        inl hle ↦
+            let heq : div255_round_fast x ≡ div255_round_exact x = div255_round_fast_eq_exact x hle in
+            let hq : div255_round_exact x ≤ 255 = omega only (hle) in
+            let hsat : div255_round_sat x ≡ div255_round_fast x = omega only (hle) in
+            omega only (heq, hq, hsat)
+      | inr hgt ↦
+            let hq : 255 ≤ div255_round_exact x = omega only (hgt) in
+            let hsat : div255_round_sat x ≡ 255 = omega only (hgt, hx) in
+            omega only (hq, hsat)
+    ]
+
+pub div255_round_sat_capped_sum :
+    (a b c : ℕ) → a < 65536 → b < 65536 → c < 65536
+    → min 255 (div255_round_exact (min 65535 (min 65535 (a + b) + c)))
+      ≡ min 255 (div255_round_exact (a + b + c))
+div255_round_sat_capped_sum a b c ha hb hc =
+    let cases : (a + b + c ≤ 65025) ⊎ (65025 < a + b + c) = omega in
+    elim cases [
+        inl hle ↦ omega only (hle)
+      | inr hgt ↦ omega only (hgt, ha, hb, hc)
+    ]
+
+pub screen_sum_bounds :
+    (a b : ℕ) → a < 256 → b < 256
+    → (min 255 (div255_round_exact (a * b)) ≤ a + b)
+      × ((a + b) - min 255 (div255_round_exact (a * b)) < 256)
+screen_sum_bounds a b ha hb =
+    let hprod_ub : a * b ≤ a * 255 = mul-le-mul_left a (omega only (hb)) in
+    let hq_le_a : div255_round_exact (a * b) ≤ a = omega only (hprod_ub) in
+    let hle : min 255 (div255_round_exact (a * b)) ≤ a + b = omega only (hq_le_a) in
+    let cases : (a + b < 256) ⊎ (256 ≤ a + b) = omega in
+    let hlt : (a + b) - min 255 (div255_round_exact (a * b)) < 256 =
+        elim cases [
+            inl lt ↦ omega only (lt)
+          | inr ge ↦
+                let h1 : 255 * b ≡ a * b + (255 - a) * b = grind only (ha, add-mul a (255 - a) b) in
+                let h2 : (255 - a) * b ≤ (255 - a) * 255 = mul-le-mul_left (255 - a) (omega only (hb)) in
+                let hprod : (a + b - 255) * 255 ≤ a * b + 127 = omega only (ha, hb, ge, h1, h2) in
+                let hq : a + b - 255 ≤ div255_round_exact (a * b) = (le-div_iff_mul-le omega).1 hprod in
+                omega only (hq, ha, hb)
+        ] in
+    (hle, hlt)
+
+-- ============================================================================
+-- 3. PNG RFC 2083 pixel predictors & MinSum (`oxipng`)
+-- ============================================================================
+
+-- SWAR floor average identity: `(a & b) + ((a ^ b) >> 1) == (a + b) / 2` for `a, b < 256`.
+pub png_avg_swar_eq : (a b : ℕ) → a < 256 → b < 256 → (bit_and a b + bit_xor a b / 2) % 256 ≡ png_avg_pred a b
+png_avg_swar_eq a b ha hb =
+    let h = bit_xor-add-bit_and a b in
+    let hbound : bit_and a b + bit_xor a b / 2 < 256 = omega only (h, ha, hb) in
+    omega only (h, hbound)
+
+-- Signed-byte abs via unsigned `min(x, -x mod 256)`.
+pub png_minsum_min_neg_eq : (x : ℕ) → x < 256 → min x ((0 + 256 - x) % 256) ≡ png_minsum_byte x
+png_minsum_min_neg_eq x hx = grind only (hx)
+
+-- Branchless signed Paeth predictor equivalence to RFC 2083 `png_paeth_pred`.
+pub png_paeth_branchless_eq :
+    (a b c : ℕ)
+    → a < 256 → b < 256 → c < 256
+    → let bc : ℤ = pos b -ℤ pos c in
+      let ac : ℤ = pos a -ℤ pos c in
+      let pa : ℤ = pos (magnitude bc) in
+      let pb : ℤ = pos (magnitude ac) in
+      let pc : ℤ = pos (magnitude (bc +ℤ ac)) in
+      let bc_sel : ℤ = cond (leb_ℤ pb pc) (pos b) (pos c) in
+      let min_bc : ℤ = cond (ltb_ℤ pc pb) pc pb in
+      cond (leb_ℤ pa min_bc) (pos a) bc_sel ≡ pos (png_paeth_pred a b c)
+png_paeth_branchless_eq a b c ha hb hc = grind (ha, hb, hc, integers)

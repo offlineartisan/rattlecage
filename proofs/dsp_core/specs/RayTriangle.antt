@@ -1,0 +1,117 @@
+-- SPDX-License-Identifier: MIT
+-- Portable specifications for exact rational Möller–Trumbore ray-triangle intersection
+-- and non-FMA binary64 3D dot / cross products.
+-- Promoted from permissive proofs (`mujoco` 8533e1ec Apache-2.0).
+
+from Rattle.dsp_core.specs.Dot use dot3_q
+from Rattle.dsp_core.specs.Geom use cross_q_x, cross_q_y, cross_q_z
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Float use Float, binary64
+from reals.Rational.Rat use ℚ, ◌-◌ as ◌-ℚ◌
+
+-- Exact non-FMA binary64 3D dot product: `(a0*b0 + a1*b1) + a2*b2`.
+abbrev pub dot3_nofma64 : Float → Float → Float → Float → Float → Float → Float
+dot3_nofma64 a0 a1 a2 b0 b1 b2 =
+    add binary64
+        (add binary64 (mul binary64 a0 b0) (mul binary64 a1 b1))
+        (mul binary64 a2 b2)
+
+-- Exact non-FMA binary64 3D cross product components: `a × b`.
+abbrev pub cross_nofma64_x : Float → Float → Float → Float → Float → Float → Float
+cross_nofma64_x _ ay az _ by bz =
+    sub binary64 (mul binary64 ay bz) (mul binary64 az by)
+
+abbrev pub cross_nofma64_y : Float → Float → Float → Float → Float → Float → Float
+cross_nofma64_y ax _ az bx _ bz =
+    sub binary64 (mul binary64 az bx) (mul binary64 ax bz)
+
+abbrev pub cross_nofma64_z : Float → Float → Float → Float → Float → Float → Float
+cross_nofma64_z ax ay _ bx by _ =
+    sub binary64 (mul binary64 ax by) (mul binary64 ay bx)
+
+-- Triangle plane normal `(v0 - v2) × (v1 - v2)`.
+abbrev pub plane_nrm_q_x : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+plane_nrm_q_x v0x v0y v0z v1x v1y v1z v2x v2y v2z =
+    cross_q_x (v0x -ℚ v2x) (v0y -ℚ v2y) (v0z -ℚ v2z) (v1x -ℚ v2x) (v1y -ℚ v2y) (v1z -ℚ v2z)
+
+abbrev pub plane_nrm_q_y : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+plane_nrm_q_y v0x v0y v0z v1x v1y v1z v2x v2y v2z =
+    cross_q_y (v0x -ℚ v2x) (v0y -ℚ v2y) (v0z -ℚ v2z) (v1x -ℚ v2x) (v1y -ℚ v2y) (v1z -ℚ v2z)
+
+abbrev pub plane_nrm_q_z : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+plane_nrm_q_z v0x v0y v0z v1x v1y v1z v2x v2y v2z =
+    cross_q_z (v0x -ℚ v2x) (v0y -ℚ v2y) (v0z -ℚ v2z) (v1x -ℚ v2x) (v1y -ℚ v2y) (v1z -ℚ v2z)
+
+-- Ray-plane denominator `d · ((v0 - v2) × (v1 - v2))` and numerator `(v2 - p) · nrm`.
+abbrev pub plane_denom_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+plane_denom_q v0x v0y v0z v1x v1y v1z v2x v2y v2z dx dy dz =
+    dot3_q dx dy dz
+        (plane_nrm_q_x v0x v0y v0z v1x v1y v1z v2x v2y v2z)
+        (plane_nrm_q_y v0x v0y v0z v1x v1y v1z v2x v2y v2z)
+        (plane_nrm_q_z v0x v0y v0z v1x v1y v1z v2x v2y v2z)
+
+abbrev pub plane_num_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+plane_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz =
+    dot3_q (v2x -ℚ px) (v2y -ℚ py) (v2z -ℚ pz)
+        (plane_nrm_q_x v0x v0y v0z v1x v1y v1z v2x v2y v2z)
+        (plane_nrm_q_y v0x v0y v0z v1x v1y v1z v2x v2y v2z)
+        (plane_nrm_q_z v0x v0y v0z v1x v1y v1z v2x v2y v2z)
+
+-- Möller–Trumbore determinant, barycentric numerators `u_num`, `v_num`, and distance numerator `t_num`.
+abbrev pub mt_det_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+mt_det_q v0x v0y v0z v1x v1y v1z v2x v2y v2z dx dy dz =
+    let e1x = v1x -ℚ v0x in
+    let e1y = v1y -ℚ v0y in
+    let e1z = v1z -ℚ v0z in
+    let e2x = v2x -ℚ v0x in
+    let e2y = v2y -ℚ v0y in
+    let e2z = v2z -ℚ v0z in
+    dot3_q e1x e1y e1z
+        (cross_q_x dx dy dz e2x e2y e2z)
+        (cross_q_y dx dy dz e2x e2y e2z)
+        (cross_q_z dx dy dz e2x e2y e2z)
+
+abbrev pub mt_u_num_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+mt_u_num_q v0x v0y v0z _ _ _ v2x v2y v2z px py pz dx dy dz =
+    let e2x = v2x -ℚ v0x in
+    let e2y = v2y -ℚ v0y in
+    let e2z = v2z -ℚ v0z in
+    dot3_q (px -ℚ v0x) (py -ℚ v0y) (pz -ℚ v0z)
+        (cross_q_x dx dy dz e2x e2y e2z)
+        (cross_q_y dx dy dz e2x e2y e2z)
+        (cross_q_z dx dy dz e2x e2y e2z)
+
+abbrev pub mt_v_num_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+mt_v_num_q v0x v0y v0z v1x v1y v1z _ _ _ px py pz dx dy dz =
+    let e1x = v1x -ℚ v0x in
+    let e1y = v1y -ℚ v0y in
+    let e1z = v1z -ℚ v0z in
+    let tx = px -ℚ v0x in
+    let ty = py -ℚ v0y in
+    let tz = pz -ℚ v0z in
+    dot3_q dx dy dz
+        (cross_q_x tx ty tz e1x e1y e1z)
+        (cross_q_y tx ty tz e1x e1y e1z)
+        (cross_q_z tx ty tz e1x e1y e1z)
+
+abbrev pub mt_t_num_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+mt_t_num_q v0x v0y v0z v1x v1y v1z v2x v2y v2z px py pz =
+    let e1x = v1x -ℚ v0x in
+    let e1y = v1y -ℚ v0y in
+    let e1z = v1z -ℚ v0z in
+    let e2x = v2x -ℚ v0x in
+    let e2y = v2y -ℚ v0y in
+    let e2z = v2z -ℚ v0z in
+    let tx = px -ℚ v0x in
+    let ty = py -ℚ v0y in
+    let tz = pz -ℚ v0z in
+    dot3_q e2x e2y e2z
+        (cross_q_x tx ty tz e1x e1y e1z)
+        (cross_q_y tx ty tz e1x e1y e1z)
+        (cross_q_z tx ty tz e1x e1y e1z)

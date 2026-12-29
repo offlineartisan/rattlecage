@@ -1,0 +1,378 @@
+-- SPDX-License-Identifier: MIT
+-- Zero-axiom Harley-Seal CSA popcount, nibble-LUT popcount, Jaccard set-algebra,
+-- and contiguous LSB-first bit-range counting proofs.
+-- Promoted from permissive proofs (`pgvector` 8d553360 PostgreSQL, `arrow` e5fc3116 Apache-2.0).
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use count_ones, of_little_endian
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use fin16_cases
+from Rattle.dsp_core.specs.Lemmas.ScheduleAlgebra use bit_and_two_pow_sub_one
+from Rattle.dsp_core.specs.PopcountCsa use
+    NIBBLE_POP_LUT, and_pop_bytes, bit_at_slice, count_bits_range, count_bytes_ones, csa_hi,
+    csa_lo, hamming_bytes, or_pop_bytes, pop8, pop_bytes, pop_lanes, sum_lanes
+from native.Bits use
+    test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_xor, test_bit-mod-two-pow,
+    test_bit_def
+from native.List use drop, get_or, get_or-drop, length, lengths, take
+from native.Nat use div-div-eq-div-mul, pow-add
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- 1. Inclusion-exclusion for popcount: `pop(a | b) + pop(a & b) == pop(a) + pop(b)`.
+pub count_ones_or_add_and :
+    (w a b : ℕ) → count_ones w (bit_or a b) + count_ones w (bit_and a b)
+                  ≡ count_ones w a + count_ones w b
+count_ones_or_add_and zero _ _ = refl
+count_ones_or_add_and (suc w) a b =
+    let ih = count_ones_or_add_and w a b in
+    let t_or = test_bit-bit_or a b w in
+    let t_and = test_bit-bit_and a b w in
+    let d_or = test_bit_def (bit_or a b) w in
+    let d_and = test_bit_def (bit_and a b) w in
+    let d_a = test_bit_def a w in
+    let d_b = test_bit_def b w in
+    let hbit : bit_or a b / 2 ^ w % 2 + bit_and a b / 2 ^ w % 2 ≡ a / 2 ^ w % 2 + b / 2 ^ w % 2 =
+        grind_qf only (t_or, t_and, d_or, d_and, d_a, d_b) in
+    omega only (ih, hbit)
+
+pub or_pop_bytes_add_and :
+    (ax bx : List ℕ) (n : ℕ)
+    → or_pop_bytes ax bx n + and_pop_bytes ax bx n ≡ pop_bytes ax n + pop_bytes bx n
+or_pop_bytes_add_and _ _ zero = refl
+or_pop_bytes_add_and ax bx (suc n) =
+    let ih = or_pop_bytes_add_and ax bx n in
+    let h = count_ones_or_add_and 8 (get_or ax n 0) (get_or bx n 0) in
+    omega only (ih, h)
+
+pub or_pop_bytes_eq_union :
+    (ax bx : List ℕ) (n : ℕ)
+    → or_pop_bytes ax bx n ≡ pop_bytes ax n + pop_bytes bx n - and_pop_bytes ax bx n
+or_pop_bytes_eq_union ax bx n = omega only (or_pop_bytes_add_and ax bx n)
+
+-- 2. Harley-Seal Carry-Save Adder bit-count conservation:
+--    `2 * pop(csa_hi a b c) + pop(csa_lo a b c) == pop(a) + pop(b) + pop(c)`.
+pub count_ones_csa :
+    (w a b c : ℕ)
+    → 2 * count_ones w (csa_hi a b c) + count_ones w (csa_lo a b c)
+      ≡ count_ones w a + count_ones w b + count_ones w c
+count_ones_csa zero _ _ _ = refl
+count_ones_csa (suc w) a b c =
+    let ih = count_ones_csa w a b c in
+    let u = bit_xor a b in
+    let ab = bit_and a b in
+    let uc = bit_and u c in
+    let t_u = test_bit-bit_xor a b w in
+    let t_ab = test_bit-bit_and a b w in
+    let t_uc = test_bit-bit_and u c w in
+    let t_hi = test_bit-bit_or ab uc w in
+    let t_lo = test_bit-bit_xor u c w in
+    let d_hi = test_bit_def (csa_hi a b c) w in
+    let d_lo = test_bit_def (csa_lo a b c) w in
+    let d_a = test_bit_def a w in
+    let d_b = test_bit_def b w in
+    let d_c = test_bit_def c w in
+    let hbit : 2 * (csa_hi a b c / 2 ^ w % 2) + csa_lo a b c / 2 ^ w % 2
+               ≡ a / 2 ^ w % 2 + b / 2 ^ w % 2 + c / 2 ^ w % 2 =
+        grind_qf only (t_u, t_ab, t_uc, t_hi, t_lo, d_hi, d_lo, d_a, d_b, d_c) in
+    omega only (ih, hbit)
+
+-- 3. Nibble LUT soundness for 4-bit nibbles and 8-bit bytes.
+pub nibble_lut_eq_count_ones4 :
+    (k : ℕ) → k < 16 → get_or NIBBLE_POP_LUT k 0 ≡ count_ones 4 k
+nibble_lut_eq_count_ones4 k hk =
+    fin16_cases
+        {P = λ i. get_or NIBBLE_POP_LUT i 0 ≡ count_ones 4 i}
+        refl refl refl refl refl refl refl refl
+        refl refl refl refl refl refl refl refl
+        k hk
+
+pub nibble_lut_le_4 : (k : ℕ) → k < 16 → get_or NIBBLE_POP_LUT k 0 ≤ 4
+nibble_lut_le_4 k hk =
+    fin16_cases
+        {P = λ i. get_or NIBBLE_POP_LUT i 0 ≤ 4}
+        omega omega omega omega omega omega omega omega
+        omega omega omega omega omega omega omega omega
+        k hk
+
+pub pop8_eq_nibble_lut :
+    (b : ℕ) → b < 256
+    → pop8 b ≡ get_or NIBBLE_POP_LUT (bit_and b 15) 0 + get_or NIBBLE_POP_LUT (b / 16) 0
+pop8_eq_nibble_lut b hb =
+    let hlo_mod : bit_and b 15 ≡ b % 16 = bit_and_two_pow_sub_one 4 b in
+    let lo_eq = nibble_lut_eq_count_ones4 (b % 16) omega in
+    let hi_eq = nibble_lut_eq_count_ones4 (b / 16) (omega only (hb)) in
+    let hb_lo : count_ones 4 (b % 16) ≡ b / 8 % 2 + (b / 4 % 2 + (b / 2 % 2 + (b / 1 % 2 + 0))) =
+        omega only (hb) in
+    let hb_hi : count_ones 4 (b / 16) ≡ b / 128 % 2 + (b / 64 % 2 + (b / 32 % 2 + (b / 16 % 2 + 0))) =
+        omega only (hb) in
+    let hpop : pop8 b ≡ count_ones 4 (b % 16) + count_ones 4 (b / 16) =
+        omega only (hb_lo, hb_hi) in
+    hpop
+    ∙ sym (ap (λ x. x + count_ones 4 (b / 16)) lo_eq)
+    ∙ sym (ap (λ y. get_or NIBBLE_POP_LUT (b % 16) 0 + y) hi_eq)
+    ∙ sym (ap (λ x. get_or NIBBLE_POP_LUT x 0 + get_or NIBBLE_POP_LUT (b / 16) 0) hlo_mod)
+
+-- 4. Lane summation & SIMD byte-popcount CSA / chunking lemmas.
+pub sum_lanes_congr :
+    (m : ℕ) (xs ys : List ℕ)
+    → ((l : ℕ) → l < m → get_or xs l 0 ≡ get_or ys l 0)
+    → sum_lanes m xs ≡ sum_lanes m ys
+sum_lanes_congr zero _ _ _ = refl
+sum_lanes_congr (suc m) xs ys h =
+    let ih = sum_lanes_congr m xs ys (λ l hl. h l omega) in
+    let hm = h m omega in
+    omega only (ih, hm)
+
+pub pop_lanes_congr :
+    (m : ℕ) (xs ys : List ℕ)
+    → ((l : ℕ) → l < m → get_or xs l 0 ≡ get_or ys l 0)
+    → pop_lanes m xs ≡ pop_lanes m ys
+pop_lanes_congr zero _ _ _ = refl
+pop_lanes_congr (suc m) xs ys h =
+    let ih = pop_lanes_congr m xs ys (λ l hl. h l omega) in
+    let hm = ap pop8 (h m omega) in
+    omega only (ih, hm)
+
+pub sum_lanes_add :
+    (m : ℕ) (acc v r : List ℕ)
+    → ((l : ℕ) → l < m → get_or r l 0 ≡ get_or acc l 0 + get_or v l 0)
+    → sum_lanes m r ≡ sum_lanes m acc + sum_lanes m v
+sum_lanes_add zero _ _ _ _ = refl
+sum_lanes_add (suc m) acc v r h =
+    let ih = sum_lanes_add m acc v r (λ l hl. h l omega) in
+    let hm = h m omega in
+    omega only (ih, hm)
+
+pub sum_lanes_eq_pop_lanes :
+    (m : ℕ) (p v : List ℕ)
+    → ((l : ℕ) → l < m → get_or p l 0 ≡ pop8 (get_or v l 0))
+    → sum_lanes m p ≡ pop_lanes m v
+sum_lanes_eq_pop_lanes zero _ _ _ = refl
+sum_lanes_eq_pop_lanes (suc m) p v h =
+    let ih = sum_lanes_eq_pop_lanes m p v (λ l hl. h l omega) in
+    let hm = h m omega in
+    omega only (ih, hm)
+
+pub pop_lanes_csa :
+    (m : ℕ) (a b c hi lo : List ℕ)
+    → ((l : ℕ) → l < m → get_or hi l 0 ≡ csa_hi (get_or a l 0) (get_or b l 0) (get_or c l 0))
+    → ((l : ℕ) → l < m → get_or lo l 0 ≡ csa_lo (get_or a l 0) (get_or b l 0) (get_or c l 0))
+    → 2 * pop_lanes m hi + pop_lanes m lo ≡ pop_lanes m a + pop_lanes m b + pop_lanes m c
+pop_lanes_csa zero _ _ _ _ _ _ _ = refl
+pop_lanes_csa (suc m) a b c hi lo hhi hlo =
+    let ih = pop_lanes_csa m a b c hi lo (λ l hl. hhi l omega) (λ l hl. hlo l omega) in
+    let h1 = ap pop8 (hhi m omega) in
+    let h2 = ap pop8 (hlo m omega) in
+    let hcsa = count_ones_csa 8 (get_or a m 0) (get_or b m 0) (get_or c m 0) in
+    omega only (ih, h1, h2, hcsa)
+
+pub pop_lanes_zero : (m : ℕ) (zs : List ℕ) → ((l : ℕ) → l < m → get_or zs l 0 ≡ 0) → pop_lanes m zs ≡ 0
+pop_lanes_zero zero _ _ = refl
+pop_lanes_zero (suc m) zs h =
+    let ih = pop_lanes_zero m zs (λ l hl. h l omega) in
+    let hm : pop8 (get_or zs m 0) ≡ 0 = ap pop8 (h m omega) in
+    omega only (ih, hm)
+
+pub sum_lanes_zero : (m : ℕ) (zs : List ℕ) → ((l : ℕ) → l < m → get_or zs l 0 ≡ 0) → sum_lanes m zs ≡ 0
+sum_lanes_zero zero _ _ = refl
+sum_lanes_zero (suc m) zs h =
+    let ih = sum_lanes_zero m zs (λ l hl. h l omega) in
+    let hm = h m omega in
+    omega only (ih, hm)
+
+pub hamming_bytes_chunk :
+    (ax bx : List ℕ) (off m : ℕ) (v : List ℕ)
+    → ((l : ℕ) → l < m → get_or v l 0 ≡ bit_xor (get_or ax (off + l) 0) (get_or bx (off + l) 0))
+    → hamming_bytes ax bx (off + m) ≡ hamming_bytes ax bx off + pop_lanes m v
+hamming_bytes_chunk ax bx off zero _ _ =
+    let h0 : off + 0 ≡ off = omega in
+    ap (hamming_bytes ax bx) h0 ∙ omega
+hamming_bytes_chunk ax bx off (suc m) v hv =
+    let ih = hamming_bytes_chunk ax bx off m v (λ l hl. hv l omega) in
+    let hs : off + suc m ≡ suc (off + m) = omega in
+    let hm = ap pop8 (hv m omega) in
+    ap (hamming_bytes ax bx) hs ∙ omega only (ih, hm)
+
+pub and_pop_bytes_chunk :
+    (ax bx : List ℕ) (off m : ℕ) (v : List ℕ)
+    → ((l : ℕ) → l < m → get_or v l 0 ≡ bit_and (get_or ax (off + l) 0) (get_or bx (off + l) 0))
+    → and_pop_bytes ax bx (off + m) ≡ and_pop_bytes ax bx off + pop_lanes m v
+and_pop_bytes_chunk ax bx off zero _ _ =
+    let h0 : off + 0 ≡ off = omega in
+    ap (and_pop_bytes ax bx) h0 ∙ omega
+and_pop_bytes_chunk ax bx off (suc m) v hv =
+    let ih = and_pop_bytes_chunk ax bx off m v (λ l hl. hv l omega) in
+    let hs : off + suc m ≡ suc (off + m) = omega in
+    let hm = ap pop8 (hv m omega) in
+    ap (and_pop_bytes ax bx) hs ∙ omega only (ih, hm)
+
+pub or_pop_bytes_chunk :
+    (ax bx : List ℕ) (off m : ℕ) (v : List ℕ)
+    → ((l : ℕ) → l < m → get_or v l 0 ≡ bit_or (get_or ax (off + l) 0) (get_or bx (off + l) 0))
+    → or_pop_bytes ax bx (off + m) ≡ or_pop_bytes ax bx off + pop_lanes m v
+or_pop_bytes_chunk ax bx off zero _ _ =
+    let h0 : off + 0 ≡ off = omega in
+    ap (or_pop_bytes ax bx) h0 ∙ omega
+or_pop_bytes_chunk ax bx off (suc m) v hv =
+    let ih = or_pop_bytes_chunk ax bx off m v (λ l hl. hv l omega) in
+    let hs : off + suc m ≡ suc (off + m) = omega in
+    let hm = ap pop8 (hv m omega) in
+    ap (or_pop_bytes ax bx) hs ∙ omega only (ih, hm)
+
+pub pop_lanes_bound : (m : ℕ) (xs : List ℕ) → pop_lanes m xs ≤ m * 8
+pop_lanes_bound zero _ = omega
+pop_lanes_bound (suc m) xs =
+    let ih = pop_lanes_bound m xs in
+    let h8 : pop8 (get_or xs m 0) ≤ 8 = omega in
+    omega only (ih, h8)
+
+-- 5. Bit-width splitting & contiguous LSB-first bit-range counting (`arrow` `CountSetBits`).
+pub count_ones_le : (w n : ℕ) → count_ones w n ≤ w
+count_ones_le zero _ = omega
+count_ones_le (suc w) n = omega (count_ones_le w n)
+
+pub count_ones_mod : (w k n : ℕ) → w ≤ k → count_ones w (n % 2 ^ k) ≡ count_ones w n
+count_ones_mod zero _ _ _ = refl
+count_ones_mod (suc w) k n h =
+    let ih = count_ones_mod w k n omega in
+    let tb = test_bit-mod-two-pow k n w in
+    let bit_eq : n % 2 ^ k / 2 ^ w % 2 ≡ n / 2 ^ w % 2 =
+      grind (tb, test_bit_def (n % 2 ^ k) w, test_bit_def n w) in
+    omega (ih, bit_eq)
+
+pub count_ones_split : (a b n : ℕ) → count_ones (a + b) n ≡ count_ones a n + count_ones b (n / 2 ^ a)
+count_ones_split a zero n =
+    let h : a + 0 ≡ a = omega in
+    let eq : count_ones (a + 0) n ≡ count_ones a n = ap (λ w. count_ones w n) h in
+    omega eq
+count_ones_split a (suc b) n =
+    let eq_idx : a + suc b ≡ suc (a + b) = omega in
+    let step : count_ones (a + suc b) n ≡ n / 2 ^ (a + b) % 2 + count_ones (a + b) n =
+      ap (λ w. count_ones w n) eq_idx in
+    let div_eq : n / 2 ^ (a + b) ≡ n / 2 ^ a / 2 ^ b =
+      ap (λ x. n / x) (pow-add 2 a b) ∙ sym (div-div-eq-div-mul n (2 ^ a) (2 ^ b)) in
+    omega (step, div_eq, count_ones_split a b n)
+
+pub count_ones_byte_cons :
+    (k b rest : ℕ) → b < 256 → count_ones (8 + k) (b + 256 * rest) ≡ count_ones 8 b + count_ones k rest
+count_ones_byte_cons k b rest hb =
+    let sp = count_ones_split 8 k (b + 256 * rest) in
+    let hi_eq : (b + 256 * rest) / 256 ≡ rest = omega in
+    let hi_c : count_ones k ((b + 256 * rest) / 2 ^ 8) ≡ count_ones k rest = ap (count_ones k) hi_eq in
+    let lo_eq : (b + 256 * rest) % 256 ≡ b = omega in
+    let c8 : count_ones 8 (b + 256 * rest) ≡ count_ones 8 b =
+      sym (count_ones_mod 8 8 (b + 256 * rest) omega) ∙ ap (count_ones 8) lo_eq in
+    omega (sp, hi_c, c8)
+
+pub count_ones_u64_bytes :
+    (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+    → b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256 → b4 < 256 → b5 < 256 → b6 < 256 → b7 < 256
+    → count_ones 64 (of_little_endian [ b0, b1, b2, b3, b4, b5, b6, b7 ])
+      ≡ count_bytes_ones [ b0, b1, b2, b3, b4, b5, b6, b7 ]
+count_ones_u64_bytes b0 b1 b2 b3 b4 b5 b6 b7 h0 h1 h2 h3 h4 h5 h6 h7 =
+    let s0 = count_ones_byte_cons 56 b0 (of_little_endian [ b1, b2, b3, b4, b5, b6, b7 ]) h0 in
+    let s1 = count_ones_byte_cons 48 b1 (of_little_endian [ b2, b3, b4, b5, b6, b7 ]) h1 in
+    let s2 = count_ones_byte_cons 40 b2 (of_little_endian [ b3, b4, b5, b6, b7 ]) h2 in
+    let s3 = count_ones_byte_cons 32 b3 (of_little_endian [ b4, b5, b6, b7 ]) h3 in
+    let s4 = count_ones_byte_cons 24 b4 (of_little_endian [ b5, b6, b7 ]) h4 in
+    let s5 = count_ones_byte_cons 16 b5 (of_little_endian [ b6, b7 ]) h5 in
+    let s6 = count_ones_byte_cons 8 b6 (of_little_endian [ b7 ]) h6 in
+    let s7 = count_ones_byte_cons 0 b7 0 h7 in
+    omega (s0, s1, s2, s3, s4, s5, s6, s7)
+
+pub count_bytes_ones_append :
+    (xs ys : List ℕ) → count_bytes_ones (xs ++ ys) ≡ count_bytes_ones xs + count_bytes_ones ys
+count_bytes_ones_append [] ys = omega
+count_bytes_ones_append (x ∷ xs) ys = omega (count_bytes_ones_append xs ys)
+
+pub count_bytes_ones_le : (xs : List ℕ) → count_bytes_ones xs ≤ 8 * length xs
+count_bytes_ones_le [] = omega
+count_bytes_ones_le (x ∷ xs) = omega (count_ones_le 8 x, count_bytes_ones_le xs)
+
+pub count_bits_range_add :
+    (buf : List ℕ) (start a b : ℕ)
+    → count_bits_range buf start (a + b)
+      ≡ count_bits_range buf start a + count_bits_range buf (start + a) b
+count_bits_range_add buf start zero b =
+    let h0 : 0 + b ≡ b = omega in
+    let hs : start + 0 ≡ start = omega in
+    let lhs : count_bits_range buf start (0 + b) ≡ count_bits_range buf start b =
+      ap (count_bits_range buf start) h0 in
+    let rhs : count_bits_range buf (start + 0) b ≡ count_bits_range buf start b =
+      ap (λ s. count_bits_range buf s b) hs in
+    omega (lhs, rhs)
+count_bits_range_add buf start (suc a) b =
+    let step : suc a + b ≡ suc (a + b) = omega in
+    let lhs : count_bits_range buf start (suc a + b)
+              ≡ bit_at_slice buf start + count_bits_range buf (suc start) (a + b) =
+      ap (count_bits_range buf start) step in
+    let ih = count_bits_range_add buf (suc start) a b in
+    let idx : suc start + a ≡ start + suc a = omega in
+    let adj : count_bits_range buf (suc start + a) b ≡ count_bits_range buf (start + suc a) b =
+      ap (λ s. count_bits_range buf s b) idx in
+    omega (lhs, ih, adj)
+
+pub count_bits_range_le : (buf : List ℕ) (start len : ℕ) → count_bits_range buf start len ≤ len
+count_bits_range_le _ _ zero = omega
+count_bits_range_le buf start (suc len) = omega (count_bits_range_le buf (suc start) len)
+
+pub bit_at_byte_off :
+    (buf : List ℕ) (idx r : ℕ) → r < 8
+    → bit_at_slice buf (8 * idx + r) ≡ get_or buf idx 0 / 2 ^ r % 2
+bit_at_byte_off buf idx r hr =
+    let hd : (8 * idx + r) / 8 ≡ idx = omega in
+    let hm : (8 * idx + r) % 8 ≡ r = omega in
+    grind only (hd, hm)
+
+pub count_bits_byte :
+    (buf : List ℕ) (idx : ℕ) → count_bits_range buf (8 * idx) 8 ≡ count_ones 8 (get_or buf idx 0)
+count_bits_byte buf idx =
+    let b0 = ap (bit_at_slice buf) (let z : 8 * idx ≡ 8 * idx + 0 = omega in z) ∙ bit_at_byte_off buf idx 0 omega in
+    let b1 = bit_at_byte_off buf idx 1 omega in
+    let b2 = bit_at_byte_off buf idx 2 omega in
+    let b3 = bit_at_byte_off buf idx 3 omega in
+    let b4 = bit_at_byte_off buf idx 4 omega in
+    let b5 = bit_at_byte_off buf idx 5 omega in
+    let b6 = bit_at_byte_off buf idx 6 omega in
+    let b7 = bit_at_byte_off buf idx 7 omega in
+    let k0 : suc (8 * idx) ≡ 8 * idx + 1 = omega in
+    let k1 : suc (suc (8 * idx)) ≡ 8 * idx + 2 = omega in
+    let k2 : suc (suc (suc (8 * idx))) ≡ 8 * idx + 3 = omega in
+    let k3 : suc (suc (suc (suc (8 * idx)))) ≡ 8 * idx + 4 = omega in
+    let k4 : suc (suc (suc (suc (suc (8 * idx))))) ≡ 8 * idx + 5 = omega in
+    let k5 : suc (suc (suc (suc (suc (suc (8 * idx)))))) ≡ 8 * idx + 6 = omega in
+    let k6 : suc (suc (suc (suc (suc (suc (suc (8 * idx))))))) ≡ 8 * idx + 7 = omega in
+    grind only (b0, b1, b2, b3, b4, b5, b6, b7, k0, k1, k2, k3, k4, k5, k6)
+
+take_suc_at_aux :
+    (xs : List ℕ) (n : ℕ) → n < length xs
+    → take (suc n) xs ≡ take n xs ++ [ get_or xs n 0 ]
+take_suc_at_aux [] _ h = absurd omega
+take_suc_at_aux (x ∷ xs) zero _ = refl
+take_suc_at_aux (x ∷ xs) (suc n) h =
+    ap (λ t. x ∷ t) (take_suc_at_aux xs n omega)
+
+take_drop_suc_aux :
+    (xs : List ℕ) (s n : ℕ) → s + n < length xs
+    → take (suc n) (drop s xs) ≡ take n (drop s xs) ++ [ get_or xs (s + n) 0 ]
+take_drop_suc_aux xs s n h =
+    take_suc_at_aux (drop s xs) n (omega lengths)
+    ∙ ap (λ v. take n (drop s xs) ++ [ v ]) (get_or-drop s xs n 0)
+
+pub count_bits_bytes :
+    (buf : List ℕ) (byte_start n : ℕ) → byte_start + n ≤ length buf
+    → count_bits_range buf (8 * byte_start) (8 * n)
+      ≡ count_bytes_ones (take n (drop byte_start buf))
+count_bits_bytes buf byte_start zero _ = refl
+count_bits_bytes buf byte_start (suc n) h =
+    let split_len : 8 * suc n ≡ 8 * n + 8 = omega in
+    let lhs = ap (count_bits_range buf (8 * byte_start)) split_len
+              ∙ count_bits_range_add buf (8 * byte_start) (8 * n) 8 in
+    let ih = count_bits_bytes buf byte_start n omega in
+    let tail_start : 8 * byte_start + 8 * n ≡ 8 * (byte_start + n) = omega in
+    let tail = ap (λ s. count_bits_range buf s 8) tail_start
+               ∙ count_bits_byte buf (byte_start + n) in
+    let td = take_drop_suc_aux buf byte_start n omega in
+    let rhs = ap count_bytes_ones td
+              ∙ count_bytes_ones_append (take n (drop byte_start buf)) [ get_or buf (byte_start + n) 0 ] in
+    omega (lhs, ih, tail, rhs)
