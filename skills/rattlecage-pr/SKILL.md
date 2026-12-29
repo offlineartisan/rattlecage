@@ -59,12 +59,12 @@ Lead with what the user of the software gets. Fill in the project's template if 
 ## Testing
 > **Parity scope:** "bit-exact", "0 ULP", "0 LSB" and similar wording here means our tests found no differences on <machines>, with the compilers and flags we used. We have not tested other architectures.
 
-<Suites, sanitizers, parity checks and the commands to rerun them. List the configurations covered, and mark each target as run, compiled only or not tested. For a fix, show the test failing without it. If any output changed, say how many, by how much, and whether each moved closer to the independent reference.>
+<Suites, sanitizers, parity checks and the commands to rerun them. List the configurations covered, and mark each target as run, compiled only or not tested. For a fix, show the test failing without it. Summarize at least one native planted-bug check (the mutation made to the patch and the failing cases/mismatches it triggered) so reviewers see the PR's own tests catch regressions without Rattle. If any output changed, say how many, by how much, and whether each moved closer to the independent reference.>
 
 ## Proof
 > **Proof scope:** the proofs cover our separate Rattle kernels, not this patch.
 
-<Which kernel, the property proved in plain words, the axiom count, the command that checks it, and a link pinned to a commit.>
+<Compact summary of the separate Rattle kernel: the universal property proved across the input domain (and any boundary cases it derived for the native tests), the axiom count, and either a pinned commit link + check command on the published `rattle-opt` branch, or a plain statement that the proof is unpublished and no Rattle/Bazel files are in this PR.>
 ```
 
 **Disclosures** keep this exact wording in every PR and issue. Change a line only where it would be false:
@@ -74,7 +74,11 @@ Lead with what the user of the software gets. Fill in the project's template if 
 - **Proof scope:** always present. For Rattle source, write "the proofs cover the Rattle kernels listed here, not any C, C++ or Rust port." If nothing was proved, write "no Rattle proof covers this change." and drop the rest of the section.
 - **Provenance (required for Rattle source PRs targeting `rattlecage` / `proofs/dsp_core/`):** state where every added kernel, spec, lemma, and test vector came from (original math / textbook / IEEE-754 / permissive source with license) and confirm that no copyleft code, constants, comments, or translated `rattle_opt/` files were copied into the diff (see [rattlecage-copyleft](../rattlecage-copyleft/SKILL.md)).
 
-**Proof information** comes from the ledger and `rattle_opt/`. Take the verdict from a check run on the linked commit. Open the link logged out: `curl -sIL -o /dev/null -w '%{http_code}' <url>` must print `200`. Most `rattle-opt` branches exist only on this machine. If the link fails on a permissive repo, ask the user whether to push that branch to the fork. On a copyleft repo, follow [rattlecage-copyleft](../rattlecage-copyleft/SKILL.md): keep `rattle-opt` private by default, **never** push `rattle-opt` for `GPL-2.0-only`, and state plainly in the body that the proof is not published.
+**Proof information** comes from the ledger and `rattle_opt/`. Keep `## Proof` compact and clear about what it adds beyond `## Testing`: the proof checks a universal property over the full input domain on the separate Rattle model (and derives boundary inputs for the native tests), whereas the native suite tests the actual patch directly. Handle published vs. unpublished proofs distinctly:
+
+- **Published `rattle-opt` (permissive repos, when approved):** take the verdict from a check run on the linked commit, verify the URL logged out (`curl -sIL -o /dev/null -w '%{http_code}' <url>` must print `200`), include the `bazel test` command, and state explicitly that those Bazel targets live on `<fork>/tree/<sha>/rattle_opt` rather than in the PR branch.
+- **Unpublished `rattle-opt` (copyleft repos, or local-only by choice):** summarize the proved property, universal bound, and axiom count in plain prose, **omit** local `bazel test //...` target commands (reviewers and verification harnesses try commands printed in the body against the PR tree), and state plainly that the proof is unpublished and the PR branch contains no Rattle or Bazel files.
+- **Asking to publish:** most `rattle-opt` branches exist only on this machine. On a permissive repo, ask the user before staging or sending whether to push `rattle-opt` to the fork so reviewers can inspect the proof. On a copyleft repo, follow [rattlecage-copyleft](../rattlecage-copyleft/SKILL.md): keep `rattle-opt` private by default, **never** push `rattle-opt` for `GPL-2.0-only`, and state plainly that the proof is not published.
 
 **Claims** stay inside what was measured. Keep exactness and "formally verified" out of titles, and reserve "verified" for Rattle kernels. Check every number against the ledger, then put the measurement and its setup in the PR itself. Ledgers are private working notes, so public text never links to or cites one. Announcements, READMEs and web pages link their claims to a public PR.
 
@@ -116,7 +120,7 @@ Fix problems on the topic branch and read the diff again.
 
 ## 5. Get approval, then send
 
-Show the user the fork PR link, the final title and body, the target repo and base, any project rule asking for an issue first, and anything you could not check. **Send only after an explicit yes for this PR.** A request to prepare a PR covers staging and stops here.
+Show the user the fork PR link, the final title and body, the target repo and base, any project rule asking for an issue first, whether `rattle-opt` should be pushed on a permissive repo (when still local), and anything you could not check. **Send only after an explicit yes for this PR.** A request to prepare a PR covers staging and stops here.
 
 After the yes, confirm that the head and base have not moved since staging. If the base moved, rebase, rerun the checks, and ask again with what changed. Restore the references from backticks, then open the PR where the user directed with `gh pr create --repo <target> --base <base> --head <us>:<topic>`. Check that its diff matches the staged diff, close the fork PR (unless the fork was the target), and add upstream PRs to `docs/announcement/UPSTREAM.md` in the rattlecage checkout.
 
