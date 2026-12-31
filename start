@@ -89,7 +89,7 @@ link_state() {
 # Never remove another checkout's links, indirect links, or user files.
 retire_old_links() {
     local name
-    for name in rattle-dsp-scout rattle-dsp-flow rattle-gedk rattlecage-bounties; do
+    for name in rattle-dsp-scout rattle-dsp-flow rattle-gedk; do
         if [[ $(link_state "$name") == linked ]]; then
             rm "$folder/$name"
             printf 'Removed  %s\n' "$folder/$name"

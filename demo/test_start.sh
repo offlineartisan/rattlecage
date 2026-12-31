@@ -79,11 +79,10 @@ echo 'PASS  custom path, indirect links and changed targets'
 # may no longer exist after a pull.
 mkdir upgrade
 ln -s "$root/skills/rattle-dsp-flow" upgrade/rattle-dsp-flow
-ln -s "$root/skills/rattlecage-bounties" upgrade/rattlecage-bounties
 ln -s "$tmp/other/skills/rattle-dsp-scout" upgrade/rattle-dsp-scout
 printf 'private' > upgrade/rattle-gedk
 start install --skills-dir upgrade >/dev/null
-[[ ! -L upgrade/rattle-dsp-flow && ! -L upgrade/rattlecage-bounties && -f upgrade/rattlecage/SKILL.md ]] || fail 'upgrade'
+[[ ! -L upgrade/rattle-dsp-flow && -f upgrade/rattlecage/SKILL.md ]] || fail 'upgrade'
 [[ -L upgrade/rattle-dsp-scout && $(<upgrade/rattle-gedk) == private ]] || fail 'foreign old names'
 ln -s "$root/skills/rattle-gedk" upgrade/rattle-dsp-flow
 ln -s "$root/skills/rattle-dsp-scout" upgrade/old
