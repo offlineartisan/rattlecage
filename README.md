@@ -26,7 +26,7 @@ Optional but recommended [Jev scoring](docs/dsp/JEV_PROOF_MATCH.md)
 | “Open a rattlecage PR for this fix.” | [`rattlecage-pr`](skills/rattlecage-pr/SKILL.md) | Draft a PR that leads with the user benefit, discloses AI use and proof scope, and review it on your fork before it goes upstream. |
 | “Use rattlecage to scout bounties.” | [`rattlecage-bounties`](skills/rattlecage-bounties/SKILL.md) | Shortlist bug-bounty engagements with native code in scope, check their rules, and keep every finding private until its owner agrees to publish. |
 | “Catch me up.” | [`rattlecage-catch-up`](skills/rattlecage-catch-up/SKILL.md) | Pick up parked `dsp_core` proofs: check they are still needed, re-prove them on the current base, and get a 15-second summary with one next step. |
-| `/rattlecage-video` *(only when you type it)* | [`rattlecage-video`](skills/rattlecage-video/SKILL.md) | Make a narrated film about a PR, a proof or overall progress, in the style of the [demo film](demo/README.md), and attach it inline when a PR or issue is referenced. |
+| `/rattlecage-video` *(only when you type it)* | [`rattlecage-video`](skills/rattlecage-video/SKILL.md) | Make a narrated film about a PR, a proof or overall progress, in the style of the [demo film](demo/README.md), and post it to a PR or issue when you ask. |
 | *(Triggered automatically on copyleft repos)* | [`rattlecage-copyleft`](skills/rattlecage-copyleft/SKILL.md) | Enforce MIT vs GPL/LGPL/AGPL/MPL boundaries when scouting, proving, porting, or contributing proofs. |
 
 For a first look, try the scout in a local checkout. It needs no compiler. Profile the suggested loop before optimizing it. If your agent requires explicit invocation, select the skill by its name in the table.

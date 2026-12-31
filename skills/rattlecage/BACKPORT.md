@@ -107,6 +107,17 @@ Run the **default configuration first**. It is what users get, and its result is
 
 Check parity in every cell. An arm that loses in any cell is a regression to fix or to state in the PR. Our `libfixmath` `log` patch was benchmarked only with caches off. In the default build it bypassed a cache and took 189 ns instead of 111 ns on repeated inputs.
 
+### Is each part worth keeping?
+
+A correct, faster kernel can still be a poor trade for the project. Before calling the patch ready:
+
+1. **Argue for the shipped code.** For each significant optimization, write the strongest technical case for leaving the original alone, then the evidence that would overturn it. If we lack that evidence, get it or drop the change.
+2. **Time each component by itself.** When a patch combines several ideas, build variants that differ in one component, on matched inputs and every compiler in the matrix. Compare each with the best simpler alternative, such as plain unrolling under the same flags. Drop a part that adds state, branches or target-specific code without a clear gain of its own. On `gsplines_cpp`, isolating one substitution showed that it helped GCC and hurt Clang.
+3. **Test what you time.** Run the correctness checks in the same execution mode, dispatch path, compiler and flags as the benchmark, and confirm that both reach the new code. On `colour`, our correctness checks ran eagerly while the benchmark ran under JIT, and an outside reviewer found the discrepancy.
+4. **Measure the share of real work.** Profile a representative application or workload and record how much of its time the kernel takes. If the kernel is a small share, say so and claim only the kernel gain. On `RaBitQ`, a faster kernel gave no measurable gain in search throughput.
+
+Save the result of each check in `FLOW_LEDGER.md`, including the variants you dropped and why. Keep their proofs if they are reusable.
+
 ### Complete cost
 
 Measure on every target the change reaches, before and after, with the library's release flags:

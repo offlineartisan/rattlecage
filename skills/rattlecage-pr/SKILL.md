@@ -5,7 +5,7 @@ description: Rattlecage pull requests. Use before drafting, opening, updating or
 
 # rattlecage-pr
 
-Every rattlecage PR is **staged**: opened on our own fork first, read there as a diff, and sent to the real repo only after the user approves it. Pass this skill to any agent that drafts one for you.
+Every rattlecage PR is **assessed** privately, then **staged**: opened on our own fork, read there as a diff, and sent to the real repo only after the user approves it. Pass this skill to any agent that drafts one for you.
 
 In December 2026 we sent 84 issues and PRs to 44 projects at once, mostly before reading their rules and with no AI disclosure. Several were closed for that, and maintainers disproved two bit-exact claims. The steps below exist to prevent a repeat.
 
@@ -19,7 +19,7 @@ If the defect came from a bug-bounty engagement, stop here and follow [rattlecag
 | **Downstream** | A `nixpkgs` bump, or an app that vendors `wavelib` | Users of that package, measured in its own build | Our separate Rattle kernel. Link the merged upstream PR |
 | **Rattle source** | `.rt` files in `rattlecage` or another repo | People who call the kernel | The `.rt` kernels in the diff |
 
-A repo we own needs no fork. Open its PR as a draft, use it as the staged diff in step 4, and ask before merging.
+A repo we own needs no fork. Open its PR as a draft, use it as the staged diff in step 5, and ask before merging.
 
 ## 1. Read the project's rules
 
@@ -41,17 +41,43 @@ Then choose what may be sent:
 
 **Done when** all six items are in the ledger and this PR is allowed under them (or the user has explicitly decided how to handle an issue-first rule).
 
-## 2. Write the body
+## 2. Assess it before the first push
 
-Lead with what the user of the software gets. Fill in the project's template if it has one, and fit these parts into it. Otherwise use:
+A public fork exposes the patch, and deleting the fork may not remove its commits. Finish this step before pushing any of our changes. It decides whether to ask for someone's review time, so our interest in collecting a proof does not count as a reason to send.
+
+Write a short assessment in `~/.local/share/rattlecage/assessments/<owner>-<repo>/`. Keep it out of every repository, PR and ledger that gets pushed. Give a dated source for each answer, and write "unknown" where the evidence is thin:
+
+- **Need:** who runs this code, on what hardware and workload, and what shows that its speed or correctness matters to them. An upstream issue asking for it is the strongest evidence.
+- **Cost to the project:** the code, branches, tests and platform support they would inherit, and which costs they have accepted or declined before.
+- **Reviewer:** who will probably review it, and how they handled comparable outside work, especially work with disclosed AI authorship. Describe what they did. Do not guess at motives or predict their next message.
+- **Our open proposals:** search every repo that person reviews. Keep one unsolicited proposal per reviewer open at a time, unless they invited more. Seven long PRs opened together on `rubato` made its maintainer expect a huge review job, although all six bug reports were right.
+- **Case for the shipped code:** the strongest argument from [`BACKPORT.md`](../rattlecage/BACKPORT.md) §4, and the evidence that answers it.
+
+Then recommend one:
+
+| Recommendation | When |
+|---|---|
+| **Contribute** | The need is real, the technical work is ready and there is evidence the project welcomes work like this |
+| **Revise** | A named check or change would remove the obstacle |
+| **Deferred** | The work is ready but the timing is wrong, such as another proposal of ours waiting on the same reviewer |
+| **Hold** | The user has to judge it |
+| **Keep private** | Project policy, a credible risk of abuse, or no plausible benefit to the project |
+
+A reasoned decline of earlier work is not a mark against a project. A reviewer who tested our work before declining it is a good person to approach again, within any limits they set.
+
+**Done when** the assessment is saved and its recommendation is **Contribute**, or the user has seen another recommendation and chosen to go ahead.
+
+## 3. Write the body
+
+Lead with an operation someone actually runs, and what the user of the software gets from it. Fill in the project's template if it has one, and fit these parts into it. Otherwise use:
 
 ```markdown
 > **AI disclosure:** AI agents wrote this patch, its tests and this description, working under my direction.
 
-<One or two sentences: who is affected, what gets better for them, and the measured result on a named workload.>
+<One or two sentences: the operation someone runs, who is affected, what gets better for them, and the measured result on a named workload.>
 
 ## What users get
-<Before and after for real workloads, against the code as shipped. Name the backend, compiler, flags and CPU. Give the default configuration first, then any option or input pattern where the result differs, including losses. Then say who sees no change, and the cost in linked code size, stack, runtime helpers and added code.>
+<Before and after for real workloads, against the code as shipped. Name the backend, compiler, flags and CPU. Give the default configuration first, then any option or input pattern where the result differs. Include a realistic case where the gain disappears or reverses, or state the range you checked without finding one. Then say who sees no change, and the cost in linked code size, stack, runtime helpers and added code.>
 
 ## What changed
 <By file. Name the callers that reach this code. If only tests call it, say so.>
@@ -82,17 +108,19 @@ Lead with what the user of the software gets. Fill in the project's template if 
 
 **Claims** stay inside what was measured. Keep exactness and "formally verified" out of titles, and reserve "verified" for Rattle kernels. Check every number against the ledger, then put the measurement and its setup in the PR itself. Ledgers are private working notes, so public text never links to or cites one. Announcements, READMEs and web pages link their claims to a public PR.
 
-**Done when** a reader who stops after the first two sentences knows who benefits and by how much, all applicable disclosures are present, and every number and link has been checked.
+Account for every significant change in the diff, and cut anything the reviewer does not need to decide or to check the claim. Then compare the body with the ledger: include any result we already have that answers an obvious question.
 
-## 3. Untificate the text
+**Done when** a reader who stops after the first two sentences knows who benefits and by how much, the body names where the gain ends, all applicable disclosures are present, and every number and link has been checked.
+
+## 4. Untificate the text
 
 Read `get_writing_rules` (mode `strict`). Score the title and body with `lint_prose` in mode `strict` (passing `previous_per100w` on each pass), and check the title with `lint_pr_text` for the 20-word cap, marketing adjectives, and contractions (since `lint_pr_text` scores body prose in `flavored` mode, use `lint_prose` with `mode: "strict"` for the strict verdict). Rewrite what the findings name and score again until `next_step` says stop and the `lint_pr_text` title checks are clean. Leave the disclosures, the project's template text, code and quoted material as they are. If the untificate tools are unavailable, use the `untificate` skill in `strict` mode. If that is missing too, tell the user this step was skipped.
 
-Then compare the text with the step 2 checks, because a rewrite can drop a condition that made a claim true.
+Then compare the text with the step 3 checks, because a rewrite can drop a condition that made a claim true.
 
 **Done when** `lint_prose` (mode `strict`) says stop, the `lint_pr_text` title checks are clean, and the claims still match the ledger.
 
-## 4. Stage it on the fork
+## 5. Stage it on the fork
 
 In a fork, `gh pr create` targets the parent project by default. Always pass `--repo`.
 
@@ -118,9 +146,9 @@ Fix problems on the topic branch and read the diff again.
 
 **Done when** every hunk is accounted for and the staged head is the commit that was tested.
 
-## 5. Get approval, then send
+## 6. Get approval, then send
 
-Show the user the fork PR link, the final title and body, the target repo and base, any project rule asking for an issue first, whether `rattle-opt` should be pushed on a permissive repo (when still local), and anything you could not check. **Send only after an explicit yes for this PR.** A request to prepare a PR covers staging and stops here.
+Show the user the assessment's recommendation, the fork PR link, the final title and body, the target repo and base, any project rule asking for an issue first, whether `rattle-opt` should be pushed on a permissive repo (when still local), and anything you could not check. **Send only after an explicit yes for this PR.** A request to prepare a PR covers staging and stops here.
 
 After the yes, confirm that the head and base have not moved since staging. If the base moved, rebase, rerun the checks, and ask again with what changed. Restore the references from backticks, then open the PR where the user directed with `gh pr create --repo <target> --base <base> --head <us>:<topic>`. Check that its diff matches the staged diff, close the fork PR (unless the fork was the target), and add upstream PRs to `docs/announcement/UPSTREAM.md` in the rattlecage checkout.
 
@@ -128,6 +156,27 @@ After the yes, confirm that the head and base have not moved since staging. If t
 
 ## Updating a PR that is already open
 
-A push to `<topic>` now changes the real PR at once. Commit follow-ups to `<topic>-next`, stage that branch on the fork against `<topic>`, and push it to `<topic>` after approval. Steps 2 to 5 apply to the changed parts.
+A push to `<topic>` now changes the real PR at once. Commit follow-ups to `<topic>-next`, stage that branch on the fork against `<topic>`, and push it to `<topic>` after approval. Steps 3 to 6 apply to the changed parts.
 
-Maintainers want to talk to a person, so give the user each reply as a draft and post it only once they approve the text. If a maintainer disproves a claim, correct the title and body as well as replying.
+## Replying to a review
+
+Maintainers want to talk to a person, so give the user each reply as a draft and post it only once they approve the text.
+
+**Check first for a request that a person write or do something:** a description in the contributor's own words, a human author, or a question about who is behind the work and why. Stop there. Quote the request to the user and leave the thread to them. Draft nothing for it, because an agent's rewrite cannot meet it. On `refactoring.nvim` we answered the profiling and code requests in full, missed this one, and it was the only reason the reviewer gave when asked why the PR was closed.
+
+Otherwise, list every condition in the review before drafting:
+
+| Condition (quoted) | Raised by | Kind | What would satisfy it | Our evidence | Met? |
+|---|---|---|---|---|---|
+
+- **Kind** is technical, practical need, project rule or personal request. Mark which are requirements and which are suggestions or questions.
+- **Answering is not the same as satisfying.** "No production bottleneck prompted this" answers "what is the use case?" honestly and still leaves the need unmet. Mark it unmet.
+- **Wait for something concrete.** Send an interim reply only when a clarification would save real work.
+- **Make it quick to check:** the exact commit, the shortest command that reproduces the result, the numbers, and what is still open.
+- If a maintainer disproves a claim, correct the title and body as well as replying.
+
+Give the user the table with the draft, unmet conditions first.
+
+**After a decision, stop.** Post no unsolicited video, thank-you campaign, further argument or renewed offer. If they named a condition for reopening, record it, and ask the user before acting on it. After a hostile rejection, save the findings and make no further contact.
+
+**Done when** every condition is marked met or is named as unmet in the draft, and the user has the draft and the table.

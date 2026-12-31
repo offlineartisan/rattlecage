@@ -104,6 +104,7 @@ Read [`BACKPORT.md`](BACKPORT.md) and [`TARGET_SHEET.md`](TARGET_SHEET.md):
    - **Direct FFI parity:** native backport vs `lib<slug>_rattle.so` (`base` and `opt`) at `-ffp-contract=off` (`0 ULP` under Regime B).
    - **Two references:** compare every output with the previous implementation (compatibility) and the independent reference (accuracy), and list the worst individual differences.
    - **Pinned CPU-0 multi-arm benchmark:** unmodified upstream (`shipped`) vs native backport vs `rattle-base` FFI vs `rattle-opt` FFI vs alternate backends (e.g. LAPACK/OpenBLAS/Accelerate). Cover the configuration and input matrix, default first.
+   - **Worth keeping:** the case for the shipped code, each component timed alone, tests run in the benchmarked mode, and the kernel's share of a real workload ([`BACKPORT.md`](BACKPORT.md) §4).
    - **Complete cost:** linked code size, runtime helpers and maintenance on every target the change reaches.
    - **All upstream build backends & test suites:** run full unit/regression tests on **every** enabled backend (e.g. both `-DMRTK_USE_LAPACK=ON` and `-DMRTK_USE_LAPACK=OFF`), compiler warning gates, ASan/UBSan, and formatters (`clang-format`, `cargo fmt`, etc.).
    - **Stack frame budget audit:** run `gcc -O3 -fstack-usage` diff vs baseline across every touched file; resolve any over-budget frames before proceeding.
@@ -111,7 +112,7 @@ Read [`BACKPORT.md`](BACKPORT.md) and [`TARGET_SHEET.md`](TARGET_SHEET.md):
    - **Embedded ABIs:** when the library supports a 16-bit `int` or MCU target, run its tests on that ABI per [`TARGET_SHEET.md`](TARGET_SHEET.md) §5.
    - **Linked real hardware verification (T3 Connect):** call `t3_environment_links`; if a Mac (Apple Silicon / Apple Clang / Accelerate) or ARM board (Raspberry Pi) is reachable and the target sheet includes ARM/macOS, delegate a clean verification & real-hardware benchmark run via `delegate_task` (`target.environmentId` + `target.projectId`) per [`TARGET_SHEET.md`](TARGET_SHEET.md) §4.
 
-**Done when:** every backend's test suite, sanitizer/warning/formatter gate, stack-frame audit, cross-arch and target-ABI check, linked hardware check (if reachable), and multi-arm benchmark passes in every configuration, every fix has a recorded _red_ run, every planted bug was caught, no cell of the benchmark matrix regressed without a recorded decision, and all of it is in `rattle_opt/FLOW_LEDGER.md`.
+**Done when:** every backend's test suite, sanitizer/warning/formatter gate, stack-frame audit, cross-arch and target-ABI check, linked hardware check (if reachable), and multi-arm benchmark passes in every configuration, every fix has a recorded _red_ run, every planted bug was caught, every component kept has its own measured gain, no cell of the benchmark matrix regressed without a recorded decision, and all of it is in `rattle_opt/FLOW_LEDGER.md`.
 
 ### 5. Reproducible check script & handoff
 

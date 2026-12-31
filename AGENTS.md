@@ -19,6 +19,7 @@ This is `rattlecage`, a set of agent skills, tools and portable proofs (`proofs/
 
 ## Rules
 
+- **Contribution decisions:** Before publishing a patch or replying to a review, follow [skills/rattlecage-pr/SKILL.md](skills/rattlecage-pr/SKILL.md). Contribution assessments stay in `~/.local/share/rattlecage/`, never in a repository.
 - **Portable proofs:** Shared, generally reusable DSP proofs live in the standalone Bazel module [`proofs/`](proofs/README.md) (`@rattle_dsp_proofs//dsp_core`). Library-specific proofs stay in each library's direct fork under `~/code/rattle-scratchpad/<FORK>/rattle_opt/` on branch `rattle-opt`, never merged into upstream PR branches.
 - **Copyleft & licensing:** `rattlecage` and `proofs/dsp_core/` are MIT (`skills/rattle/`, `skills/antt/`, and `toolchain/avx512-evex.patch` remain Apache-2.0 per [NOTICE](NOTICE)). Never copy code, specs, constants, comments, or test vectors from a copyleft repo into `proofs/dsp_core/` or edit `proofs/dsp_core/` from a session that read copyleft source. Follow [docs/dsp/LICENSING.md](docs/dsp/LICENSING.md) and [skills/rattlecage-copyleft/SKILL.md](skills/rattlecage-copyleft/SKILL.md).
 - **No automatic push to `main`:** Stage verified additions to `proofs/dsp_core/` locally for review; never push to `main` without explicit user approval.
