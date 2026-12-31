@@ -9,7 +9,7 @@ Every rattlecage PR is **assessed** privately, then **staged**: opened on our ow
 
 In December 2026 we sent 84 issues and PRs to 44 projects at once, mostly before reading their rules and with no AI disclosure. Several were closed for that, and maintainers disproved two bit-exact claims. The steps below exist to prevent a repeat.
 
-If the defect came from a bug-bounty engagement, stop here and follow [rattlecage-bounties](../rattlecage-bounties/SKILL.md). Staging it on a public fork would disclose it.
+If the defect came from a bug-bounty engagement, stop here. Staging it on a public fork would disclose it. Keep the fix and every mention of it out of public repos until the program's owner has given written permission and the user tells you so.
 
 ## Which PR is this?
 
