@@ -90,6 +90,7 @@ Measure on a pinned CPU core (`taskset -c 0` on Linux; quiet wall-clock/monotoni
 |---|---|
 | `upstream-shipped` (pre-patch) | Unmodified upstream code built with its default flags on the target backend (e.g. internal LU, or LAPACK/Accelerate/OpenBLAS when comparing default builds) |
 | `native-backport` | Your clean native-language patch built with identical compiler & flags |
+| Isolated and combined native variants | For [two objectives](../rattlecage-profile/SEARCH.md), run the public change alone, kernel change alone and their actual combination when compatible. Use the same shipped baseline on both drivers. The selected backport may be one of these builds. |
 | `rattle-base` (FFI, x86-64 Linux) | Proved scalar Rattle kernels called via `lib<slug>_rattle.so` |
 | `rattle-opt` (FFI, x86-64 Linux) | Proved AVX2/SIMD Rattle kernels called via `lib<slug>_rattle.so` (reference ceiling) |
 | `alt-backend` (if applicable) | Alternate shipped backend (e.g., `LAPACK=ON` / Apple Accelerate / OpenBLAS) so end-to-end vs backend-specific impact is transparent |
@@ -106,6 +107,8 @@ Run the **default configuration first**. It is what users get, and its result is
 | Compiler | GCC and Clang, at the library's default flags |
 
 Check parity in every cell. An arm that loses in any cell is a regression to fix or to state in the PR. Our `libfixmath` `log` patch was benchmarked only with caches off. In the default build it bypassed a cache and took 189 ns instead of 111 ns on repeated inputs.
+
+For optimization, [compare isolated and combined changes](../rattlecage-profile/RUNS.md#compare-isolated-and-combined-changes) on both objectives. Test separate regression controls, including sizes outside the fast path. Accept a combination only when it preserves both standalone gains within measured uncertainty and passes parity and controls. If a simpler build preserves all gains, prefer it. Report the public result separately even when only the kernel improves.
 
 ### Is each part worth keeping?
 

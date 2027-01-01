@@ -58,7 +58,7 @@ Track all decisions, target-sheet facts, golden fixture hashes, contract regimes
 
 ### 3. Extract and prove baseline Rattle kernels (`stage: rattle-base`)
 
-1. Use [rattlecage-profile](../rattlecage-profile/SKILL.md) on the fixed Step 2 workload to rank hot kernels and identify proof gaps. Keep the original engine and shipped upstream profiles separate. Design coarse-grained slice/array boundaries at the recorded call shape.
+1. Follow [candidate search](../rattlecage-profile/SEARCH.md) before viewing samples. Fix the Step 2 render and an independently selected reusable kernel as separate objectives. Use [rattlecage-profile](../rattlecage-profile/SKILL.md) to rank measured render costs and identify proof gaps. Keep the original engine and shipped upstream profiles separate. Design coarse-grained slice/array boundaries at the recorded call shape.
 2. Scaffold a portable Rattle Bazel module (`rattle_opt/` in the workspace or fork scratchpad) consuming `@rattle` and `@rattle_dsp_proofs//dsp_core` per [`../rattlecage/FFI.md`](../rattlecage/FFI.md), with `#![total]` crates, `rattle_exports`, `cc_binary(linkshared = True, linkopts = ["-fuse-ld=bfd"])`, and `rattle_join(o3 = True, whole_program = True)`.
 3. Check `$RATTLE_DSP/proofs/dsp_core/` first via `python3 "$RATTLE_DSP/docs/dsp/tools/jev_proof_match.py" match <file> --source "<library, language, flags>"`. Reuse `@rattle_dsp_proofs//dsp_core` rather than copying lemmas; keep library-specific proofs local.
 4. Wire an optional `rattle` Cargo feature in the GEDK crate:
@@ -85,7 +85,7 @@ Use [`BACKPORT.md`](BACKPORT.md) for the procedure. For original synths, omit th
    - `gedk-rust-orig`
    - `gedk-rattle-opt`
    - `gedk-rust-backport`
-4. Repeat the original engine profile on the backport. Record the before and after run IDs, independent render timings and any remaining bottleneck in `FLOW_LEDGER.md`.
+4. Alongside the port benchmark, [compare isolated and combined Rust changes](../rattlecage-profile/SEARCH.md#decide-with-measurements) against the frozen engine on both objectives. Preserve the Step 2 baseline rules. Repeat the original render profile on the backport. Record the run IDs, render and kernel timings, controls and remaining bottleneck in `FLOW_LEDGER.md`.
 5. If the Rust crate also targets macOS/Apple Silicon, run `cargo test --release` (and hardware timing) on a linked Mac via `t3_environment_links` per [`../rattlecage/TARGET_SHEET.md`](../rattlecage/TARGET_SHEET.md) §4 when reachable.
 
 ### 6. Final verification, cleanup, and handoff

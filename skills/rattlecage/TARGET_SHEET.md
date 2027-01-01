@@ -23,7 +23,7 @@ Every target claim, exactness claim, and benchmark must trace directly to a buil
 4. **Shipped-build impact truth table**
    - Name exactly which targets execute each file you plan to touch, and which targets bypass it. Never claim end-to-end gains on a backend that bypasses your code.
    - For optimization, identify the representative workload, input version and shape, affinity, threads, warm-up, user metric and [profile run](../rattlecage-profile/RUNS.md) for each measured path. Mark paths inferred from source only.
-   - Fix the operation and timed region in [the workload objective](../rattlecage-profile/SEARCH.md) before nominating leads. Record the contract and structural leads before CPU review. Add the sample-driven lead, a test on another stage, isolated results, combined result where applicable and remaining costs. Check every retained change against the same objective.
+   - Freeze [two objectives](../rattlecage-profile/SEARCH.md) before sampling. Record the public operation and independently selected kernel, real callers, build, inputs, timing boundaries, observables, units, direction, noise limits and controls. Explain any missing objective. Link the contract and structural proposals, then the CPU lead, to the ledger. Include isolated and combined results on both objectives and any remaining costs.
 5. **Numerical & cross-backend API contract**
    - The two references of [`BACKPORT.md`](BACKPORT.md) §3: the previous implementation (compatibility) and the independent one (accuracy), with how each is computed.
    - Regime A / B / C, plus any cross-backend API differences (e.g. `matinv` returning positive `info` under LAPACK vs `-1` internally; `m <= 0` edge cases).

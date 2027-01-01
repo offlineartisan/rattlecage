@@ -2,6 +2,7 @@
 """Collect local CPU samples, review proof fit and compare matched workloads."""
 
 import argparse
+import csv
 import json
 import math
 import os
@@ -13,11 +14,13 @@ import tempfile
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import median
 
 CONTEXT = ("workload", "backend", "compiler", "flags", "cpu", "sampler")
 METADATA = ("revision", *CONTEXT, "command")
 FITS = ("reuse", "partial", "gap", "systems", "unreviewed", "unresolved")
 OBJECTIVE_FIELDS = ("operation", "inputs", "boundary", "observable", "unit", "direction")
+OBJECTIVES = ("objective", "kernel_objective")
 
 
 def folded_stacks(lines):
@@ -128,16 +131,26 @@ def capture(args):
     return stacks, counters
 
 
-def validate_objective(value):
+def validate_objective(value, name):
     """A declared workload boundary, separate from implementation proposals."""
     if not isinstance(value, dict) or set(value) != set(OBJECTIVE_FIELDS):
-        raise ValueError("objective needs exactly " + ", ".join(OBJECTIVE_FIELDS))
+        raise ValueError(f"{name} needs exactly " + ", ".join(OBJECTIVE_FIELDS))
     for field in OBJECTIVE_FIELDS:
         if not isinstance(value[field], str) or not value[field].strip():
-            raise ValueError(f"expected nonempty text for objective.{field}")
+            raise ValueError(f"expected nonempty text for {name}.{field}")
     if value["direction"] not in ("lower", "higher"):
-        raise ValueError("objective.direction must be lower or higher")
-    return value
+        raise ValueError(f"{name}.direction must be lower or higher")
+
+
+def validate_objectives(data):
+    for name in OBJECTIVES:
+        if name in data:
+            validate_objective(data[name], name)
+    if "kernel_objective" in data:
+        if "objective" not in data:
+            raise ValueError("--kernel-objective requires a public --objective")
+        if data["kernel_objective"] == data["objective"]:
+            raise ValueError("kernel_objective duplicates the public objective")
 
 
 def read_leads(path):
@@ -161,7 +174,12 @@ def collect(args):
         value = getattr(args, field, None)
         if isinstance(value, str) and not value.strip():
             raise ValueError(f"empty {field}")
-    objective = validate_objective(json.loads(args.objective.read_text())) if args.objective else None
+    objectives = {}
+    for name in OBJECTIVES:
+        path = getattr(args, name)
+        if path:
+            objectives[name] = json.loads(path.read_text())
+    validate_objectives(objectives)
     leads = read_leads(args.leads) if args.leads else None
     if args.action == "capture":
         stacks, counters = capture(args)
@@ -173,8 +191,7 @@ def collect(args):
     profile = dict(
         context, version=1, created=datetime.now(timezone.utc).isoformat(), stacks=stacks
     )
-    if objective is not None:
-        profile["objective"] = objective
+    profile.update(objectives)
     args.out.mkdir(mode=0o700, parents=True)
     (args.out / "profile.json").write_text(json.dumps(profile, indent=2) + "\n")
     (args.out / "review.json").write_text("{}\n")
@@ -236,8 +253,7 @@ class Run:
             self.review = {}
         else:
             self.data = json.loads((path / "profile.json").read_text())
-            if "objective" in self.data:
-                validate_objective(self.data["objective"])
+            validate_objectives(self.data)
             self.review = json.loads((path / "review.json").read_text())
             if (
                 self.data["version"] != 1
@@ -282,9 +298,11 @@ class Run:
             return
         for key in METADATA:
             print(f"  {key}  {self.data[key]}")
-        if "objective" in self.data:
+        for name in OBJECTIVES:
+            if name not in self.data:
+                continue
             for key in OBJECTIVE_FIELDS:
-                print(f"  objective.{key}  {self.data['objective'][key]}")
+                print(f"  {name}.{key}  {self.data[name][key]}")
 
 
 def report(run, top):
@@ -312,17 +330,41 @@ def report(run, top):
             )
 
 
+def speed_ratio(before, after, direction):
+    return before / after if direction == "lower" else after / before
+
+
+def metric_line(label, metric, objective):
+    direction, unit, before, after = metric
+    if objective and (direction, unit) != (objective["direction"], objective["unit"]):
+        raise ValueError(f"{label} metric direction or unit differs from the fixed objective")
+    if direction not in ("lower", "higher"):
+        raise ValueError("metric direction must be lower or higher")
+    x, y = positive(float(before)), positive(float(after))
+    ratio = speed_ratio(x, y, direction)
+    return (
+        f"{label} unprofiled A/B  {before} -> {after} {unit} ({direction} is better), "
+        f"ratio {ratio:.3f}x"
+    )
+
+
 def compare(args):
     a, b = Run(args.before), Run(args.after)
     mismatch = [key for key in CONTEXT if a.data[key] != b.data[key]]
-    objective = a.data.get("objective")
-    if objective != b.data.get("objective"):
-        mismatch.append("objective")
+    mismatch.extend(key for key in OBJECTIVES if a.data.get(key) != b.data.get(key))
     if mismatch:
         raise ValueError("unmatched profiles: " + ", ".join(mismatch))
-    if objective and args.metric:
-        if args.metric[:2] != [objective["direction"], objective["unit"]]:
-            raise ValueError("metric direction or unit differs from the fixed objective")
+    kernel = a.data.get("kernel_objective")
+    if args.kernel_metric and not kernel:
+        raise ValueError("--kernel-metric needs a recorded kernel objective")
+    if kernel and bool(args.metric) != bool(args.kernel_metric):
+        raise ValueError("supply both --metric and --kernel-metric or omit both for profiles only")
+    metrics = []
+    if args.metric:
+        label = "Public" if kernel else "Supplied"
+        metrics.append(metric_line(label, args.metric, a.data.get("objective")))
+    if args.kernel_metric:
+        metrics.append(metric_line("Kernel", args.kernel_metric, kernel))
     if a.data["command"] != b.data["command"] and not args.allow_command_change:
         raise ValueError(
             "commands differ. Check inputs and use --allow-command-change "
@@ -336,18 +378,59 @@ def compare(args):
     for leaf in sorted(leaves, key=lambda k: (-max(a.share(k), b.share(k)), k))[: args.top]:
         x, y = a.share(leaf), b.share(leaf)
         print(f"{x:9.2%} {y:9.2%} {100 * (y - x):+9.2f}  {leaf}")
-    if args.metric:
-        direction, unit, before, after = args.metric
-        if direction not in ("lower", "higher"):
-            raise ValueError("metric direction must be lower or higher")
-        x, y = positive(float(before)), positive(float(after))
-        ratio = x / y if direction == "lower" else y / x
-        print(
-            f"Supplied unprofiled A/B  {before} -> {after} {unit} ({direction} is better), "
-            f"ratio {ratio:.3f}x"
-        )
+    if metrics:
+        print(*metrics, sep="\n")
+    elif kernel:
+        print("No unprofiled A/B supplied. Public and kernel effects unknown.")
     else:
         print("No unprofiled A/B supplied. End-to-end effect unknown.")
+
+
+def matrix(run, trials):
+    """Summarize a complete paired experiment without pooling the two metrics."""
+    if "kernel_objective" not in run.data:
+        raise ValueError("matrix requires both public and kernel objectives")
+    arms = ("stock", "public", "kernel", "combined")
+    objectives = {"public": run.data["objective"], "kernel": run.data["kernel_objective"]}
+    columns = [
+        "round", "arm", "public", "public_unit", "kernel", "kernel_unit", "parity", "controls"
+    ]
+    rounds = defaultdict(dict)
+    with trials.open(newline="") as stream:
+        rows = csv.DictReader(stream, strict=True)
+        if rows.fieldnames != columns:
+            raise ValueError("invalid matrix CSV header (see RUNS.md)")
+        for row in rows:
+            number, arm = int(row["round"]), row["arm"]
+            if None in row or number < 1 or arm not in arms or arm in rounds[number]:
+                raise ValueError(f"invalid or duplicate arm at line {rows.line_num}")
+            if row["parity"] != "pass" or row["controls"] != "pass":
+                raise ValueError(f"parity or controls did not pass for {arm} in round {number}")
+            for name, obj in objectives.items():
+                if row[name + "_unit"] != obj["unit"]:
+                    raise ValueError(f"{name} unit differs from the fixed objective")
+                row[name] = positive(float(row[name]))
+            rounds[number][arm] = row
+    if set(rounds) != set(range(1, len(rounds) + 1)) or any(
+        len(r) != len(arms) for r in rounds.values()
+    ):
+        raise ValueError("expected consecutive rounds from 1 with all four arms")
+    if len(rounds) < 20:
+        raise ValueError("need at least 20 complete rounds after warm-up")
+    for name, obj in objectives.items():
+        direction = obj["direction"]
+        print(f"{name}: {obj['operation']} ({obj['unit']}, {direction} is better)")
+        med = {arm: median(r[arm][name] for r in rounds.values()) for arm in arms}
+        print("  medians  " + "  ".join(f"{arm} {value:g}" for arm, value in med.items()))
+        for arm in arms[1:]:
+            references = arms[:3] if arm == "combined" else ("stock",)
+            for ref in references:
+                ratio = speed_ratio(med[ref], med[arm], direction)
+                wins = sum(
+                    speed_ratio(r[ref][name], r[arm][name], direction) > 1
+                    for r in rounds.values()
+                )
+                print(f"  {arm} vs {ref}  {ratio:.3f}x  faster in {wins}/{len(rounds)} rounds")
 
 
 def gaps(paths):
@@ -397,6 +480,10 @@ def main():
             help="record a fixed operation, inputs, timing boundary, observable, unit and direction",
         )
         p.add_argument(
+            "--kernel-objective", type=Path,
+            help="also record an independently benchmarked kernel alongside --objective",
+        )
+        p.add_argument(
             "--leads", type=Path,
             help="snapshot contract and structural candidates from JSON before reading samples",
         )
@@ -411,10 +498,17 @@ def main():
         help="confirm that different commands exercise the same workload",
     )
     diff.add_argument("--metric", nargs=4, metavar=("lower|higher", "UNIT", "BEFORE", "AFTER"))
+    diff.add_argument(
+        "--kernel-metric", nargs=4, metavar=("lower|higher", "UNIT", "BEFORE", "AFTER"),
+        help="direct kernel measurements paired with --metric for the public operation",
+    )
     for p in (live, offline, show, diff):
         p.add_argument("--top", type=int, default=15, help="number of leaves to display")
     missing = actions.add_parser("gaps", help="group recurring proof gaps across selected runs")
     missing.add_argument("runs", nargs="+", type=Path)
+    table = actions.add_parser("matrix", help="compare isolated and combined changes on both objectives")
+    table.add_argument("baseline", type=Path, help="saved run with both objectives")
+    table.add_argument("trials", type=Path, help="paired unprofiled CSV from RUNS.md")
     args = parser.parse_args()
     if getattr(args, "top", 1) < 1:
         parser.error("--top must be positive")
@@ -425,9 +519,11 @@ def main():
             compare(args)
         elif args.action == "gaps":
             gaps(args.runs)
+        elif args.action == "matrix":
+            matrix(Run(args.baseline), args.trials)
         else:
             collect(args)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, csv.Error, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{args.action} failed: {error}\n")
 
 

@@ -31,7 +31,7 @@ Optional but recommended [Jev scoring](docs/dsp/JEV_PROOF_MATCH.md)
 
 For a first look, try the scout in a local checkout. It needs no compiler. If you have a representative workload, start with the profiler. It uses Python 3.9+ and Linux `perf` for live sampling, or Python alone to [import folded stacks](skills/rattlecage-profile/RUNS.md). It keeps local evidence under `~/.local/share/rattlecage/profiles/` by default. A profile-only request stops at recommendations.
 
-For optimization, [fix the operation and search for three candidate changes](skills/rattlecage-profile/SEARCH.md). Record the public operation, inputs, timing boundary, outputs and metric with `--objective` for both profiles. Before reviewing CPU samples, use the operation's contract to find a cheaper implementation and trace the data flow for work you can remove. Save both proposals with `--leads`. Add a third from the profile, test viable changes separately and together, and select by the original workload's result.
+For optimization, [choose two objectives](skills/rattlecage-profile/SEARCH.md). Profile the public operation people run and independently look for a reusable kernel by tracing its contract and callers. Freeze both benchmarks before inspecting CPU samples. Test each change alone on both workloads. When both win, [benchmark the combination](skills/rattlecage-profile/RUNS.md#compare-isolated-and-combined-changes) against stock and each change alone. Keep both changes together only if the gains survive and correctness and regression checks pass. Report the two results separately.
 
 Run `./start install` again after pulling a new skill. If your agent requires explicit invocation, select the skill by its name in the table.
 

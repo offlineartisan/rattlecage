@@ -63,6 +63,7 @@ class ProfileTest(unittest.TestCase):
         fail=False,
         leads=None,
         objective=None,
+        kernel=None,
     ):
         (self.root / "audio.folded").write_text(stacks)
         return self.cli(
@@ -82,15 +83,18 @@ class ProfileTest(unittest.TestCase):
             "audio.folded",
             *(("--leads", leads) if leads else ()),
             *(("--objective", objective) if objective else ()),
+            *(("--kernel-objective", kernel) if kernel else ()),
             fail=fail,
         )
 
-    def example(self, key):
+    def example(self, key, index=0):
         doc = CLI.parents[1] / "SEARCH.md"
         for block in doc.read_text().split("```json\n")[1:]:
             example = json.loads(block.split("```")[0])
             if key in example:
-                return example
+                if not index:
+                    return example
+                index -= 1
         self.fail(f"missing example for {key}")
 
     def test_fixed_operation_comparison(self):
@@ -114,6 +118,76 @@ class ProfileTest(unittest.TestCase):
             self.assertIn("objective", error)
         saved = json.loads((self.root / "before/profile.json").read_text())
         self.assertEqual(saved["objective"], obj)
+
+    def objectives(self):
+        public = self.root / "objective.json"
+        kernel = self.root / "kernel.json"
+        public.write_text(json.dumps(self.example("operation")))
+        kernel.write_text(json.dumps(self.example("operation", 1)))
+        return public, kernel
+
+    def test_paired_objectives_and_separate_directions(self):
+        public, kernel = self.objectives()
+        for run in ("before", "after"):
+            self.load(run, objective=public, kernel=kernel)
+        compare = ("compare", "before", "after")
+        elapsed = ("--metric", "lower", "us/block", "100", "80")
+        rate = ("--kernel-metric", "higher", "samples/s", "100", "90")
+        self.assertIn("effects unknown", self.cli(*compare))
+        result = self.cli(*compare, *elapsed, *rate)
+        self.assertIn("kernel_objective.operation", result)
+        self.assertIn("ratio 1.250x", result)
+        self.assertIn("ratio 0.900x", result)
+        for args in (elapsed, rate, (*elapsed, "--kernel-metric", "lower", "samples/s", "1", "2"),
+                     (*elapsed, "--kernel-metric", "higher", "Hz", "1", "2"),
+                     (*elapsed, "--kernel-metric", "higher", "samples/s", "1", "nan")):
+            self.cli(*compare, *args, fail=True)
+        self.load("single", objective=public)
+        self.cli("compare", "single", "single", *elapsed, *rate, fail=True)
+        changed = dict(self.example("operation", 1), inputs="different call shape")
+        kernel.write_text(json.dumps(changed))
+        self.load("changed", objective=public, kernel=kernel)
+        for other in ("changed", "single"):
+            err = self.cli("compare", "before", other, "--allow-command-change", fail=True)
+            self.assertIn("kernel_objective", err)
+
+    def test_kernel_requires_a_distinct_pair_before_capture(self):
+        public, kernel = self.objectives()
+        self.load("baseline", kernel=kernel, fail=True)
+        for bad in ({}, self.example("operation"), dict(self.example("operation", 1), unit="")):
+            kernel.write_text(json.dumps(bad))
+            err = self.cli("capture", *BUILD, "--out", "reject", "--workload", "w",
+                           "--objective", public, "--kernel-objective", kernel,
+                           "--", "must-not-run", fail=True)
+            self.assertIn("kernel_objective", err)
+            self.assertFalse((self.root / "reject").exists())
+
+    def test_matrix_checks_both_objectives_and_exposes_lost_gains(self):
+        public, kernel = self.objectives()
+        self.load("before", objective=public, kernel=kernel)
+        self.load("single", objective=public)
+        doc = (CLI.parents[1] / "RUNS.md").read_text()
+        header, *rows = doc.split("```csv\n")[1].split("```")[0].splitlines()
+        trials = self.root / "trials.csv"
+        data = [header] + [str(i) + row[1:] for i in range(1, 25) for row in rows]
+        trials.write_text("\n".join(data))
+        self.cli("matrix", "single", trials, fail=True)
+        cmd = ("matrix", "before", trials)
+        result = self.cli(*cmd)
+        self.assertIn("combined vs stock  1.250x  faster in 24/24", result)
+        self.assertIn("combined vs stock  1.500x  faster in 24/24", result)
+        self.assertEqual(result.count("1.000x  faster in 0/24"), 4)
+        raw = trials.read_text()
+        trials.write_text(raw.replace("combined,80", "combined,90"))
+        self.assertIn("combined vs public  0.889x  faster in 0/24", self.cli(*cmd))
+        for bad in ("\n".join(data[:-1]), "\n".join(data[:5]), raw + "\n" + rows[0],
+                    raw.replace("2,stock", "2,other"), raw.replace("24,", "25,"),
+                    raw.replace("pass,pass", "fail,pass", 1),
+                    raw.replace("pass,pass", "pass,unknown", 1),
+                    raw.replace("samples/s", "Hz", 1), raw.replace("us/block", "ms", 1),
+                    raw.replace("combined,80", "combined,inf", 1)):
+            trials.write_text(bad)
+            self.cli(*cmd, fail=True)
 
     def test_bad_objective_stops_before_collection(self):
         path = self.root / "objective.json"
