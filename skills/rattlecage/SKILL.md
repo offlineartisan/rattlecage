@@ -8,6 +8,7 @@ description: Use when asked to “put this repo in a rattlecage” or use rattle
 Treat “put this repo in a rattlecage” as a request to use this workflow on the current repository. The rest of the sentence sets the scope. Resolve this skill directory's symlink before following sibling references.
 
 - For discovery, a review, or a request with no specific action, follow [rattlecage-scout](../rattlecage-scout/SKILL.md) in read-only local mode. Stop at the recommendations unless implementation was requested.
+- For CPU profiles, slowdown investigations or profile comparisons, use [rattlecage-profile](../rattlecage-profile/SKILL.md). Profile-only requests end with findings.
 - For a new synth or an explicit pure-Rust GEDK port, follow [rattlecage-synth](../rattlecage-synth/SKILL.md). An existing Rust library can use the native workflow below.
 - For a concrete task such as “Put this repo in a rattlecage and speed up the resampler,” trace the shipped backend, use Rattle to prove the kernel, and test the native change. Limit the steps to the request. Benchmark-only work ends with measurements. Publishing requires a separate request.
 
@@ -61,6 +62,7 @@ Track all decisions, target-sheet gates, golden digests, proved crate verdicts, 
    - **Regime B:** Bit-exact IEEE-754 (`0 ULP`), explicitly scoped to builds **without FP contraction** (`-ffp-contract=off`), while auditing contracted ARM64 behavior separately.
    - **Regime C:** Algebraic equivalence over `ℤ`/`ℚ` + `IsFinite`/`NotNan` + explicit error/stability bound (`≤ ε`).
 5. **Measure the _shipped_ baseline** on pinned CPU-0 across every relevant backend (e.g., both internal and LAPACK/SIMD-dispatched builds) at the real call shape, default configuration first.
+6. **Search independently before ranking** for optimization work. Fix the requested operation, inputs, timed region, observable output and metric before selecting targets. Use the same `--objective` for both profiles and keep changes that improve the fixed workload. Follow [candidate search](../rattlecage-profile/SEARCH.md) to propose a kernel change from its contract and a way to eliminate work before inspecting CPU samples. Use [rattlecage-profile](../rattlecage-profile/SKILL.md) to identify a third candidate from measured costs in the shipped workload. Record the baseline, contract or proof gap, competing predictions, tests and decisions in `FLOW_LEDGER.md`. If profiling is unavailable, document the gap and limit claims to measured evidence.
 
 **Done when:** `rattle_opt/TARGET_SHEET.md` and `rattle_opt/FLOW_LEDGER.md` are on disk, upstream rules, real backends, configuration options and overlapping PRs are recorded, oracle fixtures/digests are frozen, and shipped baseline timings are measured.
 
@@ -105,6 +107,7 @@ Read [`BACKPORT.md`](BACKPORT.md) and [`TARGET_SHEET.md`](TARGET_SHEET.md):
    - **Two references:** compare every output with the previous implementation (compatibility) and the independent reference (accuracy), and list the worst individual differences.
    - **Pinned CPU-0 multi-arm benchmark:** unmodified upstream (`shipped`) vs native backport vs `rattle-base` FFI vs `rattle-opt` FFI vs alternate backends (e.g. LAPACK/OpenBLAS/Accelerate). Cover the configuration and input matrix, default first.
    - **Worth keeping:** the case for the shipped code, each component timed alone, tests run in the benchmarked mode, and the kernel's share of a real workload ([`BACKPORT.md`](BACKPORT.md) §4).
+   - **Reprofile:** repeat the Step 1 workload on the candidate. Compare with the baseline, record the unprofiled application result against the prediction, and explain remaining or displaced cost.
    - **Complete cost:** linked code size, runtime helpers and maintenance on every target the change reaches.
    - **All upstream build backends & test suites:** run full unit/regression tests on **every** enabled backend (e.g. both `-DMRTK_USE_LAPACK=ON` and `-DMRTK_USE_LAPACK=OFF`), compiler warning gates, ASan/UBSan, and formatters (`clang-format`, `cargo fmt`, etc.).
    - **Stack frame budget audit:** run `gcc -O3 -fstack-usage` diff vs baseline across every touched file; resolve any over-budget frames before proceeding.

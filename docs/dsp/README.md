@@ -10,6 +10,7 @@ Music and audio synthesis (`prototypes/p01`–`p10`, `router_floor`, `synth_lab`
 
 | Document | What It Covers |
 |---|---|
+| [`rattlecage-profile`](../../skills/rattlecage-profile/SKILL.md) | Use CPU samples to prioritize proof reuse and investigate gaps, then compare against the application's own metric. [Local commands and evidence format](../../skills/rattlecage-profile/RUNS.md). |
 | **[`APPROACH.md`](APPROACH.md)** | **The core methodology**: why Rattle + AnTT is uniquely effective at uncovering DSP proofs, the Two-Floor Proof Ladder (exact algebra $\to$ machine numerics $\to$ ISA), the 5-stage proof-driven optimization loop, the 3 explicit trust tiers, and honest boundaries of what formal proofs do and do not guarantee. |
 | **[`PROOF_PATTERNS.md`](PROOF_PATTERNS.md)** | **Reusable proof & engineering catalog**: the 10 mechanized DSP proof patterns already proven in this repository (with direct source links), plus hard-won microarchitectural and numerical lessons learned along the way. |
 | **[`DSP_CORE.md`](DSP_CORE.md)** | **Shared proofs**: the standalone portable [`proofs/dsp_core`](../../proofs/README.md) module (`@rattle_dsp_proofs//dsp_core`) that external forks depend on instead of reproving complex multiplies, SIMD lane facts, canonicalization and the ℤ → ℚ embedding; how to use it, and the duplicate scan ([`tools/dup_scan.py`](tools/dup_scan.py)) that ranks what to move next. |

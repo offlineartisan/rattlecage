@@ -143,9 +143,9 @@ Adapter rules:
 
 ### Gate P: Profile and predict
 
-Run the dependent's workload unmodified under `perf record -g`:
+Run the dependent's workload unmodified. Use [rattlecage-profile](../../skills/rattlecage-profile/SKILL.md) to retain the sample denominator, call paths and build context for both gates. Its default event estimates user CPU time. For a cycle-based prediction use a cycle profile and label the event explicitly.
 
-- Measure `f`, the share of cycles spent in the symbols we replace.
+- Measure `f`, the share of CPU time or cycles spent in the symbols we replace. Count each sample once and keep unresolved samples in the denominator.
 - Take `s`, the Gate R kernel speedup against upstream-as-shipped.
 - Write the Amdahl prediction `1 / ((1 - f) + f / s)` into the demo README **before** measuring.
 - Proceed if the predicted gain is at least 1.10×, or if the dependent cares about tail latency (ruckig, uf_ahrs and MoveIt Servo-style loops), where p99 per-call latency is the metric instead.
@@ -159,7 +159,7 @@ Writing the prediction down before measuring keeps the demos honest, and it expl
 - **Counters:** `perf stat -e cycles,instructions,…`, to show where the time went.
 - **Correctness:** the dependent's test suite passes on B, and an output diff against A is within tolerance.
 - **Metric:** the dependent's own figure of merit (MB/s compressed, MS/s through a flowgraph, fbank frames/s, solves/s, trigger-run wall time, p99 `update()` latency), not ours.
-- **Prediction check:** compare against the Gate P prediction and explain any gap.
+- **Prediction check:** compare against the Gate P prediction and explain any gap. Repeat the profile to locate remaining costs. Changes in relative sample shares alone cannot establish an application speedup.
 
 ### Layout
 

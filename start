@@ -25,7 +25,7 @@ while [[ -L $script ]]; do
     script=$target
 done
 root=$(cd -P "${script%/*}" && pwd -P)
-skills=(rattlecage-scout rattlecage rattlecage-synth rattlecage-pr rattlecage-copyleft rattlecage-catch-up rattlecage-video)
+skills=(rattlecage-scout rattlecage-profile rattlecage rattlecage-synth rattlecage-pr rattlecage-copyleft rattlecage-catch-up rattlecage-video)
 
 demo() {
     local data="$root/demo/envelope.csv" before after first_bad first_good
@@ -126,6 +126,7 @@ install_skills() {
     printf '%s\n' '' 'Keep this checkout in place. Start a new agent session in your project.' \
         'Try one of these requests' '' \
         '  Use rattlecage to scout for improvements.' \
+        '  Use rattlecage to profile the default benchmark and check proof coverage.' \
         '  Put this repo in a rattlecage and speed up the resampler.' \
         '  Create a rattlecage synth with a warm bass and a filter sweep.'
 }
@@ -166,7 +167,9 @@ doctor() {
     esac
     printf '\nC++ replay      ./demo/run.sh --quick\n'
     tools_report bash git "${CXX:-c++}"
-    printf '  Requires GitHub access and C++20. Only command locations checked.\n\nOptional proofs\n'
+    printf '  Requires GitHub access and C++20. Only command locations checked.\n\nOptional CPU profiling\n'
+    tools_report python3 perf
+    printf '  Python 3.9+ for folded stacks. Live capture also needs Linux perf and sampling access.\n\nOptional proofs\n'
     host=$(uname -s)
     arch=$(uname -m)
     printf '  Host                 %s %s\n' "$host" "$arch"

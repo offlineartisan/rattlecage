@@ -21,6 +21,7 @@ Optional but recommended [Jev scoring](docs/dsp/JEV_PROOF_MATCH.md)
 | Command | Skill | What happens |
 |---|---|---|
 | “Use rattlecage to scout for improvements.” | [`rattlecage-scout`](skills/rattlecage-scout/SKILL.md) | Read-only local review. Get a candidate loop, which builds run it, a possible proof match and a regression test. |
+| “Profile the default benchmark with rattlecage. Where does CPU time go, and which proofs can we reuse?” | [`rattlecage-profile`](skills/rattlecage-profile/SKILL.md) | Collect or import CPU samples, rank hotspots, identify proof gaps and compare runs. |
 | “Put this repo in a rattlecage and speed up the resampler.” | [`rattlecage`](skills/rattlecage/SKILL.md) | Prove an optimized kernel with [Rattle](#building-the-toolchain) and test a patch in the library’s own language in a direct fork. |
 | “Create a rattlecage synth with a warm bass and a filter sweep.” | [`rattlecage-synth`](skills/rattlecage-synth/SKILL.md) | Build a playable instrument or port DSP to pure Rust with [GEDK](https://github.com/offlineartisan/gedk). |
 | “Open a rattlecage PR for this fix.” | [`rattlecage-pr`](skills/rattlecage-pr/SKILL.md) | Draft a PR that leads with the user benefit, discloses AI use and proof scope, and review it on your fork before it goes upstream. |
@@ -28,7 +29,11 @@ Optional but recommended [Jev scoring](docs/dsp/JEV_PROOF_MATCH.md)
 | `/rattlecage-video` *(only when you type it)* | [`rattlecage-video`](skills/rattlecage-video/SKILL.md) | Make a narrated film about a PR, a proof or overall progress, in the style of the [demo film](demo/README.md), and post it to a PR or issue when you ask. |
 | *(Triggered automatically on copyleft repos)* | [`rattlecage-copyleft`](skills/rattlecage-copyleft/SKILL.md) | Enforce MIT vs GPL/LGPL/AGPL/MPL boundaries when scouting, proving, porting, or contributing proofs. |
 
-For a first look, try the scout in a local checkout. It needs no compiler. Profile the suggested loop before optimizing it. If your agent requires explicit invocation, select the skill by its name in the table.
+For a first look, try the scout in a local checkout. It needs no compiler. If you have a representative workload, start with the profiler. It uses Python 3.9+ and Linux `perf` for live sampling, or Python alone to [import folded stacks](skills/rattlecage-profile/RUNS.md). It keeps local evidence under `~/.local/share/rattlecage/profiles/` by default. A profile-only request stops at recommendations.
+
+For optimization, [fix the operation and search for three candidate changes](skills/rattlecage-profile/SEARCH.md). Record the public operation, inputs, timing boundary, outputs and metric with `--objective` for both profiles. Before reviewing CPU samples, use the operation's contract to find a cheaper implementation and trace the data flow for work you can remove. Save both proposals with `--leads`. Add a third from the profile, test viable changes separately and together, and select by the original workload's result.
+
+Run `./start install` again after pulling a new skill. If your agent requires explicit invocation, select the skill by its name in the table.
 
 <details>
 <summary>Custom paths, troubleshooting and removal</summary>

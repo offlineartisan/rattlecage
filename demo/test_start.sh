@@ -12,7 +12,7 @@ for tool in bash ln mkdir readlink rm uname; do
 done
 cd "$HOME"
 skills=$HOME/.agents/skills
-names=(rattlecage-scout rattlecage rattlecage-synth rattlecage-pr rattlecage-copyleft rattlecage-catch-up rattlecage-video)
+names=(rattlecage-scout rattlecage-profile rattlecage rattlecage-synth rattlecage-pr rattlecage-copyleft rattlecage-catch-up rattlecage-video)
 start() { PATH="$tmp/bin" "$root/start" "$@"; }
 fail() { printf 'FAIL  %s\n' "$*" >&2; exit 1; }
 reject() {
@@ -25,6 +25,7 @@ for value in rattlecage 3.771219 0.492248 7.54x 'sample 47' '60/60 samples in ra
 done
 [[ $(start demo) == "$out" ]] || fail 'default demo'
 [[ $(start doctor) == *'Optional proofs'* && ! -e $skills ]] || fail 'read-only doctor'
+[[ $(start doctor) == *'Optional CPU profiling'* && ! -e $skills ]] || fail 'optional profiler'
 reject demo extra
 reject install --skills-dir
 echo 'PASS  offline demo, doctor and option checks'
@@ -90,7 +91,7 @@ start uninstall --skills-dir upgrade >/dev/null
 [[ -L upgrade/rattle-dsp-scout && -L upgrade/rattle-dsp-flow && -L upgrade/old ]] || fail 'foreign links'
 echo 'PASS  upgrade and preservation of unrelated legacy entries'
 
-# Force an error on the second link to check rollback on a partial install.
+# Force an error after the scout and profiler to check rollback on a partial install.
 ln_bin=$(command -v ln)
 rm "$tmp/bin/ln"
 printf '%s\n' '#!/usr/bin/env bash' "[[ \$2 != */rattlecage ]] || exit 1" \
@@ -100,5 +101,5 @@ mkdir partial
 ln -s "$root/skills/rattle-dsp-flow" partial/rattle-dsp-flow
 reject install --skills-dir partial
 [[ -L partial/rattle-dsp-flow ]] || fail 'old link lost on failure'
-[[ ! -L partial/rattlecage-scout ]] || fail 'partial install'
+[[ ! -L partial/rattlecage-scout && ! -L partial/rattlecage-profile ]] || fail 'partial install'
 echo 'PASS  installer rollback'

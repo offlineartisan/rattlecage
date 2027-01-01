@@ -10,6 +10,7 @@ This is `rattlecage`, a set of agent skills, tools and portable proofs (`proofs/
 | To do | Read |
 |---|---|
 | Find DSP kernels that existing proofs already cover | [skills/rattlecage-scout/SKILL.md](skills/rattlecage-scout/SKILL.md) |
+| Profile a workload, investigate a slowdown or compare CPU profiles and proof coverage | [skills/rattlecage-profile/SKILL.md](skills/rattlecage-profile/SKILL.md) |
 | Prove, optimize and backport a DSP library in its **own native language** (C, C++, Rust, Python) inside a direct fork (`~/code/rattle-scratchpad/<FORK>`) | [skills/rattlecage/SKILL.md](skills/rattlecage/SKILL.md) |
 | Create a synth or port a DSP library to a pure-Rust `gedk` workspace | [skills/rattlecage-synth/SKILL.md](skills/rattlecage-synth/SKILL.md) |
 | Draft, open, update or reply on a PR or issue for Rattle-backed work, upstream or downstream | [skills/rattlecage-pr/SKILL.md](skills/rattlecage-pr/SKILL.md) |
