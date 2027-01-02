@@ -1,0 +1,464 @@
+-- SPDX-License-Identifier: MIT
+-- Möller & Granlund (2011) Algorithm 3 returns floor((2^128 - 1) / d) - 2^64 for every d >= 2^63.
+-- Promoted from permissive proofs (`primitive_fixed_point_decimal` 4f8ba68c MIT).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, cond, eqb, false, inl, inr, leb, ltb, not, pos, refl, true, ℕ, ℤ, ⊤,
+    ◌%◌, ◌*◌, ◌*ℤ◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.wide_div.crate.proofs.Norm use mul-mono
+from Rattle.wide_div.specs use IsRecip2By1
+from std.Path use ap, sym, ◌∙◌
+
+-- Möller & Granlund (2011) Algorithm 3 complete algebraic proof!
+-- Given d in [2^63, 2^64):
+--   d0 = d % 2, d9 = d / 2^55, d40 = d / 2^24 + 1, d63 = d / 2 + d0
+--   v0 = (2^19 - 768) / d9
+--   v1 = v0 * 2^11 - (v0 * v0 * d40) / 2^40 - 1
+--   v2 = v1 * 2^13 + (v1 * (2^60 - v1 * d40)) / 2^47
+--   e  = (2^64 - (v2 * d63) % 2^64 + (v2 / 2) * d0) % 2^64
+--   v3 = (v2 * 2^31 + (v2 * e) / 2^65) % 2^64
+--   p  = (d * 2^64 + v3 * d) % 2^128
+--   rem = 2^128 - 1 - p
+-- Proves ALL intermediate overflow bounds AND IsRecip2By1 d (v3 + (rem >= d)).
+
+pub sq-sub-id : (A B : ℕ) → B ≤ A → (A - B) * (A - B) + 2 * A * B ≡ A * A + B * B
+sq-sub-id A B h =
+  let h1 : (A - B) + B ≡ A = omega (h) in
+  let e : ((A - B) + B) * ((A - B) + B) ≡ A * A = ap (λ x. x * x) h1 in
+  let e2 : ((A - B) + B) * ((A - B) + B) ≡ (A - B) * (A - B) + 2 * (A - B) * B + B * B = grind in
+  let e3 : 2 * (A - B) * B + 2 * B * B ≡ 2 * A * B =
+    let ea : ((A - B) + B) * (2 * B) ≡ A * (2 * B) = ap (λ x. x * (2 * B)) h1 in
+    grind (ea) in
+  omega (e, e2, e3)
+
+pub diff-sq-id : (A r : ℕ) → r ≤ A → (A - r) * (A + r) + r * r ≡ A * A
+diff-sq-id A r h =
+  let h1 : (A - r) + r ≡ A = omega (h) in
+  let e1 : ((A - r) + r) * (A + r) ≡ A * (A + r) = ap (λ x. x * (A + r)) h1 in
+  let e2 : ((A - r) + r) * (A + r) ≡ (A - r) * (A + r) + r * A + r * r = grind in
+  let e3 : A * (A + r) ≡ A * A + r * A = grind in
+  omega (e1, e2, e3)
+
+-- Stage 0 & Stage 1:
+-- For d in [2^63, 2^64), d9 = d / 2^55, d40 = d / 2^24 + 1, v0 = (2^19 - 768) / d9:
+--   v0 * v0 * d40 < 2^64
+--   1 + (v0 * v0 * d40) / 2^40 <= v0 * 2^11
+--   With v1 = v0 * 2^11 - (v0 * v0 * d40) / 2^40 - 1:
+--     v1 < 2^21
+--     0 < 2^60 - v1 * d40 <= 29 * 2^38   (so v1 * d40 <= 2^60 and v1 * (2^60 - v1 * d40) < 2^64)
+pub mg3-stage1 :
+    (d d9 d40 v0 : ℕ)
+    → 2 ^ 63 ≤ d → d < 2 ^ 64
+    → d9 ≡ d / 2 ^ 55 → d40 ≡ d / 2 ^ 24 + 1 → v0 ≡ (2 ^ 19 - 768) / d9
+    → let prod0 = v0 * v0 * d40 in
+      (prod0 < 2 ^ 64)
+    × (1 + prod0 / 2 ^ 40 ≤ v0 * 2 ^ 11)
+    × (let v1 = v0 * 2 ^ 11 - prod0 / 2 ^ 40 - 1 in
+       (v1 < 2 ^ 21)
+     × (v1 * d40 < 2 ^ 60)
+     × (2 ^ 60 - v1 * d40 ≤ 29 * 2 ^ 38)
+     × (v1 * (2 ^ 60 - v1 * d40) < 2 ^ 64))
+mg3-stage1 d d9 d40 v0 hd_lo hd_hi hd9 hd40 hv0 =
+  let hd9_lo : 256 ≤ d9 = omega (hd_lo, hd9) in
+  let hd9_hi : d9 < 512 = omega (hd_hi, hd9) in
+  let hd40_lo : d9 * 2 ^ 31 + 1 ≤ d40 = omega (hd9, hd40) in
+  let hd40_hi : d40 ≤ (d9 + 1) * 2 ^ 31 = omega (hd9, hd40) in
+  let hd40_lt : d40 ≤ 2 ^ 40 = omega (hd_hi, hd40) in
+  let hd40_ge : 2 ^ 39 < d40 = omega (hd_lo, hd40) in
+  let hv0_lo : 1024 ≤ v0 =
+    let h1 : 1024 * d9 ≤ 2 ^ 19 - 768 = omega (hd9_hi) in
+    grind (hv0, h1, hd9_lo) in
+  let hv0_hi : v0 ≤ 2045 =
+    let h1 : 2 ^ 19 - 768 < 2046 * d9 = omega (hd9_lo) in
+    grind (hv0, h1, hd9_lo) in
+  -- Key tight bound on v0 * d9: 2^19 - 768 - d9 < v0 * d9 <= 2^19 - 768
+  let hv0d9_hi : v0 * d9 ≤ 2 ^ 19 - 768 = grind (hv0, hd9_lo) in
+  let hv0d9_lo : 2 ^ 19 - 768 < (v0 + 1) * d9 = grind (hv0, hd9_lo) in
+  -- Therefore t = v0 * d40 satisfies:
+  --   Upper: t <= v0 * (d9 + 1) * 2^31 = (v0 * d9 + v0) * 2^31 <= (2^19 - 768 + 2045) * 2^31 = 2^50 + 1277 * 2^31 < 2^50 + 5 * 2^39!
+  --   Lower: t > v0 * d9 * 2^31 >= (2^19 - 768 - 511) * 2^31 = 2^50 - 1279 * 2^31 > 2^50 - 5 * 2^39!
+  let ht_hi : v0 * d40 ≤ 2 ^ 50 + 5 * 2 ^ 39 =
+    let h1 : v0 * d40 ≤ v0 * ((d9 + 1) * 2 ^ 31) = mul-mono v0 d40 v0 ((d9 + 1) * 2 ^ 31) omega hd40_hi in
+    let e : v0 * ((d9 + 1) * 2 ^ 31) ≡ (v0 * d9 + v0) * 2 ^ 31 = grind in
+    omega (h1, e, hv0d9_hi, hv0_hi) in
+  let ht_lo : 2 ^ 50 - 5 * 2 ^ 39 ≤ v0 * d40 =
+    let h1 : v0 * (d9 * 2 ^ 31) ≤ v0 * d40 = mul-mono v0 (d9 * 2 ^ 31) v0 d40 omega (omega (hd40_lo)) in
+    let e1 : v0 * (d9 * 2 ^ 31) ≡ (v0 * d9) * 2 ^ 31 = grind in
+    let h2 : 2 ^ 19 - 1279 ≤ v0 * d9 =
+      let e2 : (v0 + 1) * d9 ≡ v0 * d9 + d9 = grind in
+      omega (hv0d9_lo, e2, hd9_hi) in
+    omega (h1, e1, h2) in
+  let hprod0_lt : v0 * v0 * d40 < 2 ^ 64 =
+    let h1 : v0 * (v0 * d40) ≤ 2045 * (2 ^ 50 + 5 * 2 ^ 39) = mul-mono v0 (v0 * d40) 2045 (2 ^ 50 + 5 * 2 ^ 39) hv0_hi ht_hi in
+    let e : v0 * v0 * d40 ≡ v0 * (v0 * d40) = grind in
+    omega (h1, e) in
+  let hsub_ok : 1 + (v0 * v0 * d40) / 2 ^ 40 ≤ v0 * 2 ^ 11 =
+    let h1 : v0 * (v0 * d40) ≤ v0 * (2 ^ 50 + 5 * 2 ^ 39) = mul-mono v0 (v0 * d40) v0 (2 ^ 50 + 5 * 2 ^ 39) omega ht_hi in
+    let e : v0 * v0 * d40 ≡ v0 * (v0 * d40) = grind in
+    -- v0 * (2^50 + 5*2^39) / 2^40 <= v0 * 1027 < v0 * 2048 - 1 since v0 >= 1024!
+    omega (h1, e, hv0_lo) in
+  let q0 : ℕ = (v0 * v0 * d40) / 2 ^ 40 in
+  let r0 : ℕ = (v0 * v0 * d40) % 2 ^ 40 in
+  let v1 : ℕ = v0 * 2 ^ 11 - q0 - 1 in
+  let hv1_lt : v1 < 2 ^ 21 =
+    -- v1 * d40 < 2^60 and d40 > 2^39 => v1 < 2^21; even simpler: v0 * d40 >= 2^50 - 5*2^39 => q0 >= v0 * 1021 => v1 <= v0 * 1027 <= 2045 * 1027 = 2100215? Wait: 2^21 = 2097152!
+    -- Use v1 * d40 < 2^60 below! First prove v1 * d40 < 2^60 AND 2^60 - v1 * d40 <= 29 * 2^38!
+    let t : ℕ = v0 * d40 in
+    let ht_sq_bound : (t - 2 ^ 50) * (t - 2 ^ 50) + (2 ^ 50 - t) * (2 ^ 50 - t) ≤ (5 * 2 ^ 39) * (5 * 2 ^ 39) =
+      let hcases : (t ≤ 2 ^ 50) ⊎ (2 ^ 50 ≤ t) = omega in
+      elim hcases [
+        | inl hle ↦
+          let h1 : (2 ^ 50 - t) * (2 ^ 50 - t) ≤ (5 * 2 ^ 39) * (5 * 2 ^ 39) = mul-mono (2 ^ 50 - t) (2 ^ 50 - t) (5 * 2 ^ 39) (5 * 2 ^ 39) (omega (ht_lo)) (omega (ht_lo)) in
+          let h0 : t - 2 ^ 50 ≡ 0 = omega (hle) in
+          grind (h1, h0)
+        | inr hge ↦
+          let h1 : (t - 2 ^ 50) * (t - 2 ^ 50) ≤ (5 * 2 ^ 39) * (5 * 2 ^ 39) = mul-mono (t - 2 ^ 50) (t - 2 ^ 50) (5 * 2 ^ 39) (5 * 2 ^ 39) (omega (ht_hi)) (omega (ht_hi)) in
+          let h0 : 2 ^ 50 - t ≡ 0 = omega (hge) in
+          grind (h1, h0)
+      ] in
+    -- Core identity: t * t + (2^50)^2 = 2 * 2^50 * t + err^2
+    -- Multiply v1 * d40 by 2^40:
+    --   v1 * d40 * 2^40 = 2^51 * t - (q0 * 2^40) * d40 - 2^40 * d40
+    --   where q0 * 2^40 * d40 = (v0 * t - r0) * d40 = t * t - r0 * d40
+    --   So: v1 * d40 * 2^40 + t * t + 2^40 * d40 = 2^51 * t + r0 * d40
+    --   Combine with 2^100 + t * t = 2^51 * t + err^2:
+    --   v1 * d40 * 2^40 + err^2 + 2^40 * d40 = 2^100 + r0 * d40!
+    --   Since r0 < 2^40: r0 * d40 < 2^40 * d40, so v1 * d40 * 2^40 < 2^100 => v1 * d40 < 2^60!!
+    --   AND 2^100 - v1 * d40 * 2^40 <= err^2 + 2^40 * d40 <= 25 * 2^78 + 2^80 = 29 * 2^78!
+    --   Divide by 2^40: 2^60 - v1 * d40 <= 29 * 2^38!!
+    let hcore : 2 ^ 100 + t * t ≡ 2 ^ 51 * t + ((t - 2 ^ 50) * (t - 2 ^ 50) + (2 ^ 50 - t) * (2 ^ 50 - t)) =
+      let hcases : (t ≤ 2 ^ 50) ⊎ (2 ^ 50 ≤ t) = omega in
+      elim hcases [
+        | inl hle ↦
+          let hsq = sq-sub-id (2 ^ 50) t hle in
+          let h0 : t - 2 ^ 50 ≡ 0 = omega (hle) in
+          grind (hsq, h0)
+        | inr hge ↦
+          let hsq = sq-sub-id t (2 ^ 50) hge in
+          let h0 : 2 ^ 50 - t ≡ 0 = omega (hge) in
+          grind (hsq, h0)
+      ] in
+    let hq0r0 : q0 * 2 ^ 40 + r0 ≡ v0 * v0 * d40 = omega in
+    let hr0_lt : r0 < 2 ^ 40 = omega in
+    let hv1_eq : v1 + q0 + 1 ≡ v0 * 2 ^ 11 = omega (hsub_ok) in
+    let hv1_mul : v1 * d40 * 2 ^ 40 + t * t + 2 ^ 40 * d40 ≡ 2 ^ 51 * t + r0 * d40 =
+      let e1 : (v1 + q0 + 1) * (d40 * 2 ^ 40) ≡ (v0 * 2 ^ 11) * (d40 * 2 ^ 40) = ap (λ x. x * (d40 * 2 ^ 40)) hv1_eq in
+      let e2 : (q0 * 2 ^ 40 + r0) * d40 ≡ (v0 * v0 * d40) * d40 = ap (λ x. x * d40) hq0r0 in
+      let e3 : (v0 * v0 * d40) * d40 ≡ t * t = grind in
+      let e4 : (v0 * 2 ^ 11) * (d40 * 2 ^ 40) ≡ 2 ^ 51 * t = grind in
+      let e5 : (v1 + q0 + 1) * (d40 * 2 ^ 40) ≡ v1 * d40 * 2 ^ 40 + q0 * 2 ^ 40 * d40 + 2 ^ 40 * d40 = grind in
+      let e6 : (q0 * 2 ^ 40 + r0) * d40 ≡ q0 * 2 ^ 40 * d40 + r0 * d40 = grind in
+      omega (e1, e2, e3, e4, e5, e6) in
+    let hr0d40_lt : r0 * d40 < 2 ^ 40 * d40 = grind (hr0_lt, hd40_ge) in
+    let hv1d40_lt : v1 * d40 < 2 ^ 60 =
+      let h1 : v1 * d40 * 2 ^ 40 < 2 ^ 100 = omega (hv1_mul, hcore, hr0d40_lt) in
+      omega (h1) in
+    let h2 : v1 * 2 ^ 39 < 2 ^ 60 =
+      let ha : v1 * 2 ^ 39 ≤ v1 * d40 = mul-mono v1 (2 ^ 39) v1 d40 omega (omega (hd40_ge)) in
+      omega (ha, hv1d40_lt) in
+    omega (h2) in
+  -- Repeat the exact 4 lines cleanly for the return tuple:
+  let t : ℕ = v0 * d40 in
+  let ht_sq_bound : (t - 2 ^ 50) * (t - 2 ^ 50) + (2 ^ 50 - t) * (2 ^ 50 - t) ≤ (5 * 2 ^ 39) * (5 * 2 ^ 39) =
+    let hcases : (t ≤ 2 ^ 50) ⊎ (2 ^ 50 ≤ t) = omega in
+    elim hcases [
+      | inl hle ↦
+        let h1 : (2 ^ 50 - t) * (2 ^ 50 - t) ≤ (5 * 2 ^ 39) * (5 * 2 ^ 39) = mul-mono (2 ^ 50 - t) (2 ^ 50 - t) (5 * 2 ^ 39) (5 * 2 ^ 39) (omega (ht_lo)) (omega (ht_lo)) in
+        let h0 : t - 2 ^ 50 ≡ 0 = omega (hle) in
+        grind (h1, h0)
+      | inr hge ↦
+        let h1 : (t - 2 ^ 50) * (t - 2 ^ 50) ≤ (5 * 2 ^ 39) * (5 * 2 ^ 39) = mul-mono (t - 2 ^ 50) (t - 2 ^ 50) (5 * 2 ^ 39) (5 * 2 ^ 39) (omega (ht_hi)) (omega (ht_hi)) in
+        let h0 : 2 ^ 50 - t ≡ 0 = omega (hge) in
+        grind (h1, h0)
+    ] in
+  let hcore : 2 ^ 100 + t * t ≡ 2 ^ 51 * t + ((t - 2 ^ 50) * (t - 2 ^ 50) + (2 ^ 50 - t) * (2 ^ 50 - t)) =
+    let hcases : (t ≤ 2 ^ 50) ⊎ (2 ^ 50 ≤ t) = omega in
+    elim hcases [
+      | inl hle ↦
+        let hsq = sq-sub-id (2 ^ 50) t hle in
+        let h0 : t - 2 ^ 50 ≡ 0 = omega (hle) in
+        grind (hsq, h0)
+      | inr hge ↦
+        let hsq = sq-sub-id t (2 ^ 50) hge in
+        let h0 : 2 ^ 50 - t ≡ 0 = omega (hge) in
+        grind (hsq, h0)
+    ] in
+  let hq0r0 : q0 * 2 ^ 40 + r0 ≡ v0 * v0 * d40 = omega in
+  let hr0_lt : r0 < 2 ^ 40 = omega in
+  let hv1_eq : v1 + q0 + 1 ≡ v0 * 2 ^ 11 = omega (hsub_ok) in
+  let hv1_mul : v1 * d40 * 2 ^ 40 + t * t + 2 ^ 40 * d40 ≡ 2 ^ 51 * t + r0 * d40 =
+    let e1 : (v1 + q0 + 1) * (d40 * 2 ^ 40) ≡ (v0 * 2 ^ 11) * (d40 * 2 ^ 40) = ap (λ x. x * (d40 * 2 ^ 40)) hv1_eq in
+    let e2 : (q0 * 2 ^ 40 + r0) * d40 ≡ (v0 * v0 * d40) * d40 = ap (λ x. x * d40) hq0r0 in
+    let e3 : (v0 * v0 * d40) * d40 ≡ t * t = grind in
+    let e4 : (v0 * 2 ^ 11) * (d40 * 2 ^ 40) ≡ 2 ^ 51 * t = grind in
+    let e5 : (v1 + q0 + 1) * (d40 * 2 ^ 40) ≡ v1 * d40 * 2 ^ 40 + q0 * 2 ^ 40 * d40 + 2 ^ 40 * d40 = grind in
+    let e6 : (q0 * 2 ^ 40 + r0) * d40 ≡ q0 * 2 ^ 40 * d40 + r0 * d40 = grind in
+    omega (e1, e2, e3, e4, e5, e6) in
+  let hr0d40_lt : r0 * d40 < 2 ^ 40 * d40 = grind (hr0_lt, hd40_ge) in
+  let hv1d40_lt : v1 * d40 < 2 ^ 60 =
+    let h1 : v1 * d40 * 2 ^ 40 < 2 ^ 100 = omega (hv1_mul, hcore, hr0d40_lt) in
+    omega (h1) in
+  let hr1_le : 2 ^ 60 - v1 * d40 ≤ 29 * 2 ^ 38 =
+    let h1 : (2 ^ 60 - v1 * d40) * 2 ^ 40 ≤ 29 * 2 ^ 78 = omega (hv1_mul, hcore, ht_sq_bound, hd40_lt, hv1d40_lt) in
+    omega (h1) in
+  let hv1r1_lt : v1 * (2 ^ 60 - v1 * d40) < 2 ^ 64 =
+    let h1 : v1 * (2 ^ 60 - v1 * d40) ≤ 2 ^ 21 * (29 * 2 ^ 38) = mul-mono v1 (2 ^ 60 - v1 * d40) (2 ^ 21) (29 * 2 ^ 38) (omega (hv1_lt)) hr1_le in
+    omega (h1) in
+  (hprod0_lt, hsub_ok, (hv1_lt, hv1d40_lt, hr1_le, hv1r1_lt))
+
+-- Stage 2 & Stage 3:
+-- Given v1 * d40 < 2^60 and 2^60 - v1 * d40 <= 29 * 2^38, and v2 = v1 * 2^13 + (v1 * (2^60 - v1*d40)) / 2^47:
+-- Proves:
+--   1. 2^97 - (d + 2^62) <= v2 * d < 2^97   (and v2 < 2^34, v2 >= 2^33)
+--   2. e = (2^64 - (v2 * d63) % 2^64 + (v2 / 2) * d0) % 2^64 satisfies:
+--        2 * e <= 2^97 - v2 * d <= 2 * e + 1
+--   3. With v3_full = v2 * 2^31 + (v2 * e) / 2^65:
+--        2^64 <= v3_full < 2^65   (so v3 = v3_full % 2^64 = v3_full - 2^64!)
+--        2^128 - 2 * d < v3_full * d <= 2^128 - 1
+--   4. Therefore rem = 2^128 - 1 - v3_full * d < 2 * d,
+--      and if rem >= d then v3 + 1 < 2^64 and IsRecip2By1 d (v3 + 1),
+--      else IsRecip2By1 d v3!
+pub mg3-stage23 :
+    (d d0 d40 d63 v1 v2 e v3_full v3 p rem : ℕ)
+    → 2 ^ 63 ≤ d → d < 2 ^ 64
+    → d0 ≡ d % 2 → d40 ≡ d / 2 ^ 24 + 1 → d63 ≡ d / 2 + d0
+    → v1 < 2 ^ 21 → v1 * d40 < 2 ^ 60 → 2 ^ 60 - v1 * d40 ≤ 29 * 2 ^ 38
+    → v2 ≡ v1 * 2 ^ 13 + (v1 * (2 ^ 60 - v1 * d40)) / 2 ^ 47
+    → e ≡ ((2 ^ 64 - (v2 * d63) % 2 ^ 64) % 2 ^ 64 + ((v2 / 2) * d0) % 2 ^ 64) % 2 ^ 64
+    → v3_full ≡ v2 * 2 ^ 31 + (v2 * e) / 2 ^ 65
+    → v3 ≡ v3_full % 2 ^ 64
+    → p ≡ ((d * 2 ^ 64) % 2 ^ 128 + v3 * d) % 2 ^ 128
+    → rem ≡ (2 ^ 128 - 1) - p
+    → (d ≤ rem → (v3 + 1 < 2 ^ 64) × IsRecip2By1 d (v3 + 1))
+    × (rem < d → IsRecip2By1 d v3)
+mg3-stage23 d d0 d40 d63 v1 v2 e v3_full v3 p rem hd_lo hd_hi hd0 hd40 hd63 hv1_lt hv1d40_lt hr1_le hv2 he hv3f hv3 hp hrem =
+  let r1 : ℕ = 2 ^ 60 - v1 * d40 in
+  let q1 : ℕ = (v1 * r1) / 2 ^ 47 in
+  let rem1 : ℕ = (v1 * r1) % 2 ^ 47 in
+  let hq1r1 : q1 * 2 ^ 47 + rem1 ≡ v1 * r1 = omega in
+  let hrem1_lt : rem1 < 2 ^ 47 = omega in
+  -- Stage 2: v2 * d40 * 2^47 + rem1 * d40 = (v1 * d40) * (2^60 + r1) = 2^120 - r1^2!
+  let hdiff1 : (2 ^ 60 - r1) * (2 ^ 60 + r1) + r1 * r1 ≡ 2 ^ 120 = diff-sq-id (2 ^ 60) r1 (omega (hv1d40_lt)) in
+  let hv1d40_eq : 2 ^ 60 - r1 ≡ v1 * d40 = omega (hv1d40_lt) in
+  let hv2_d40_id : v2 * d40 * 2 ^ 47 + rem1 * d40 + r1 * r1 ≡ 2 ^ 120 =
+    let e1 : v2 * d40 * 2 ^ 47 ≡ v1 * d40 * 2 ^ 60 + q1 * 2 ^ 47 * d40 = grind (hv2) in
+    let e2 : (q1 * 2 ^ 47 + rem1) * d40 ≡ (v1 * r1) * d40 = ap (λ x. x * d40) hq1r1 in
+    let e3 : (v1 * d40) * (2 ^ 60 + r1) ≡ v1 * d40 * 2 ^ 60 + (v1 * r1) * d40 = grind in
+    let e4 : (2 ^ 60 - r1) * (2 ^ 60 + r1) ≡ (v1 * d40) * (2 ^ 60 + r1) = ap (λ x. x * (2 ^ 60 + r1)) hv1d40_eq in
+    grind (e1, e2, e3, e4, hdiff1) in
+  let hv2d40_lt : v2 * d40 < 2 ^ 73 =
+    let h1 : v2 * d40 * 2 ^ 47 < 2 ^ 120 =
+      -- r1 >= 1 since v1 * d40 < 2^60 => r1 * r1 >= 1!
+      let hr1_pos : 1 ≤ r1 = omega (hv1d40_lt) in
+      let hsq_pos : 1 ≤ r1 * r1 = mul-mono 1 1 r1 r1 hr1_pos hr1_pos in
+      omega (hv2_d40_id, hsq_pos) in
+    omega (h1) in
+  let hd40_ge : 2 ^ 39 < d40 = omega (hd_lo, hd40) in
+  let hv2_lt : v2 < 2 ^ 34 =
+    let h1 : v2 * 2 ^ 39 < 2 ^ 73 =
+      let ha : v2 * 2 ^ 39 ≤ v2 * d40 = mul-mono v2 (2 ^ 39) v2 d40 omega (omega (hd40_ge)) in
+      omega (ha, hv2d40_lt) in
+    omega (h1) in
+  let hr1_sq : r1 * r1 ≤ 841 * 2 ^ 76 =
+    let h1 : r1 * r1 ≤ (29 * 2 ^ 38) * (29 * 2 ^ 38) = mul-mono r1 r1 (29 * 2 ^ 38) (29 * 2 ^ 38) hr1_le hr1_le in
+    omega (h1) in
+  let hr2_40_le : 2 ^ 73 - v2 * d40 ≤ d40 + 841 * 2 ^ 29 =
+    let h1 : rem1 * d40 ≤ (2 ^ 47 - 1) * d40 = mul-mono rem1 d40 (2 ^ 47 - 1) d40 (omega (hrem1_lt)) omega in
+    let h2 : (2 ^ 73 - v2 * d40) * 2 ^ 47 ≤ 2 ^ 47 * d40 + 841 * 2 ^ 76 = omega (hv2_d40_id, h1, hr1_sq, hv2d40_lt) in
+    omega (h2) in
+  -- Now relate v2 * d to v2 * d40 * 2^24:
+  -- d < d40 * 2^24 and d40 * 2^24 <= d + 2^24!
+  let hd_lt_d40 : d < d40 * 2 ^ 24 = omega (hd40) in
+  let hd40_le_d : d40 * 2 ^ 24 ≤ d + 2 ^ 24 = omega (hd40) in
+  let hv2d_lt : v2 * d < 2 ^ 97 =
+    let h1 : v2 * d ≤ v2 * (d40 * 2 ^ 24) = mul-mono v2 d v2 (d40 * 2 ^ 24) omega (omega (hd_lt_d40)) in
+    let e : v2 * (d40 * 2 ^ 24) ≡ (v2 * d40) * 2 ^ 24 = grind in
+    omega (h1, e, hv2d40_lt) in
+  -- r2 = 2^97 - v2 * d <= d + 2^62!
+  -- Because: 2^97 - v2 * d = (2^73 - v2 * d40) * 2^24 + v2 * (d40 * 2^24 - d)
+  --   <= (d40 + 841 * 2^29) * 2^24 + 2^34 * 2^24
+  --   <= (d + 2^24) + 841 * 2^53 + 2^58
+  --   and 2^24 + 841 * 2^53 + 2^58 < 2^62! (2^62 = 512 * 2^53; wait: 841 * 2^53 > 2^62! Check: 841 * 2^53 = 841/512 * 2^62 = 1.64 * 2^62 < 2^63!)
+  -- WAIT: 841 * 2^53 + 2^58 + 2^24 < 900 * 2^53 < 1024 * 2^53 = 2^63!
+  -- Wait: if r2 <= d + 900 * 2^53, let's check r2 <= (d + 2^62) vs (d + 900 * 2^53):
+  -- Since d >= 2^63 = 1024 * 2^53:
+  --   d + 900 * 2^53 <= d + (900/1024) * d < 2 * d (wait: (1.88 * d)^2 / 2^66 = 3.53 * d^2 / (4 * 2^64) < 0.883 * d < d!!)
+  -- YES!! (d + 900 * 2^53) < 2 * d STILL satisfies r2^2 / 2^66 < d!
+  -- Let's check exact arithmetic:
+  --   r2 <= d + 900 * 2^53; since 2^63 <= d, 900 * 2^53 <= 900 * d / 1024 => 1024 * r2 <= 1924 * d!
+  --   (1924 / 1024)^2 = 3701776 / 1048576 = 3.5303 < 4!!
+  --   So r2^2 * 1048576 <= 3701776 * d^2 < 4 * 1048576 * d * 2^64 = 1048576 * d * 2^66!
+  --   Wait: we also need r2 < 2^65 so e = r2 / 2 < 2^64!
+  --   Check: d < 2^64 = 2048 * 2^53, so d + 900 * 2^53 < 2948 * 2^53 < 4096 * 2^53 = 2^65!!
+  let r2 : ℕ = 2 ^ 97 - v2 * d in
+  let hr2_le : r2 ≤ d + 900 * 2 ^ 53 =
+    let h1 : v2 * (d40 * 2 ^ 24 - d) ≤ 2 ^ 34 * 2 ^ 24 =
+      mul-mono v2 (d40 * 2 ^ 24 - d) (2 ^ 34) (2 ^ 24) (omega (hv2_lt)) (omega (hd40_le_d)) in
+    let e1 : v2 * (d40 * 2 ^ 24 - d) + v2 * d ≡ v2 * (d40 * 2 ^ 24) =
+      let hs : (d40 * 2 ^ 24 - d) + d ≡ d40 * 2 ^ 24 = omega (hd_lt_d40) in
+      let ea = ap (λ x. v2 * x) hs in
+      grind (ea) in
+    let e2 : v2 * (d40 * 2 ^ 24) ≡ (v2 * d40) * 2 ^ 24 = grind in
+    let h2 : (2 ^ 73 - v2 * d40) * 2 ^ 24 ≤ d40 * 2 ^ 24 + 841 * 2 ^ 53 = omega (hr2_40_le) in
+    omega (h1, e1, e2, h2, hd40_le_d, hv2d40_lt, hv2d_lt) in
+  let hr2_lt65 : r2 < 2 ^ 65 = omega (hr2_le, hd_hi) in
+  let hr2_pos : 0 < r2 = omega (hv2d_lt) in
+  -- Now prove 2 * e <= r2 <= 2 * e + 1 (specifically e = r2 / 2)!
+  -- First: 2 * d63 = d + d0 (since d0 = d % 2, d63 = d / 2 + d0 => 2 * d63 = 2*(d/2) + 2*d0 = d + d0!).
+  -- So v2 * d + v2 * d0 = 2 * v2 * d63.
+  -- Notice v2 * d0 = 2 * (v2 / 2) * d0 + (v2 % 2) * d0.
+  -- Let s = (v2 % 2) * d0 in {0, 1}. Then:
+  --   2 * v2 * d63 - 2 * (v2 / 2) * d0 = v2 * d + s = 2^97 - r2 + s!
+  -- Divide by 2:
+  --   v2 * d63 - (v2 / 2) * d0 = 2^96 - (r2 - s) / 2  (since 2 | (r2 - s)!)
+  -- Therefore: (r2 - s) / 2 + v2 * d63 = 2^96 + (v2 / 2) * d0!
+  -- Wait: since r2 < 2^65 and r2 >= 1, (r2 - s) / 2 < 2^64!
+  -- Taking mod 2^64: e_exact = (r2 - s) / 2 satisfies (e_exact + v2 * d63) % 2^64 = ((v2 / 2) * d0) % 2^64,
+  -- which matches e = ((2^64 - (v2 * d63) % 2^64) % 2^64 + ((v2 / 2) * d0) % 2^64) % 2^64!
+  let s_bit : ℕ = (v2 % 2) * d0 in
+  let hs_le1 : s_bit ≤ 1 =
+    let h1 : v2 % 2 ≤ 1 = omega in
+    let h2 : d0 ≤ 1 = omega (hd0) in
+    mul-mono (v2 % 2) d0 1 1 h1 h2 in
+  let h2d63 : 2 * d63 ≡ d + d0 = omega (hd0, hd63) in
+  let hv2_d63 : 2 * (v2 * d63) ≡ v2 * d + 2 * ((v2 / 2) * d0) + s_bit =
+    let e1 : 2 * (v2 * d63) ≡ v2 * (2 * d63) = grind in
+    let e2 : v2 * (2 * d63) ≡ v2 * (d + d0) = ap (λ x. v2 * x) h2d63 in
+    let e3 : v2 ≡ 2 * (v2 / 2) + v2 % 2 = omega in
+    let e4 : v2 * d0 ≡ (2 * (v2 / 2) + v2 % 2) * d0 = ap (λ x. x * d0) e3 in
+    grind (e1, e2, e4) in
+  let e_exact : ℕ = (r2 - s_bit) / 2 in
+  let h2e_exact : 2 * e_exact ≡ r2 - s_bit =
+    -- 2 * (v2 * d63 - (v2/2)*d0) + (r2 - s_bit) = 2^97, so r2 - s_bit is even!
+    let heven : (r2 - s_bit) + 2 * (v2 * d63) ≡ 2 ^ 97 + 2 * ((v2 / 2) * d0) = omega (hv2_d63, hv2d_lt, hr2_pos, hs_le1) in
+    omega (heven) in
+  let he_exact_lt : e_exact < 2 ^ 64 = omega (h2e_exact, hr2_lt65) in
+  let he_eq : e ≡ e_exact =
+    let hsum : e_exact + v2 * d63 ≡ 2 ^ 96 + (v2 / 2) * d0 =
+      let h1 : 2 * (e_exact + v2 * d63) ≡ 2 * (2 ^ 96 + (v2 / 2) * d0) = omega (h2e_exact, hv2_d63, hv2d_lt, hr2_pos, hs_le1) in
+      omega (h1) in
+    let hcong1 : (e_exact + (v2 * d63) % 2 ^ 64) % 2 ^ 64 ≡ ((v2 / 2) * d0) % 2 ^ 64 =
+      let ha : (e_exact + v2 * d63) % 2 ^ 64 ≡ (2 ^ 96 + (v2 / 2) * d0) % 2 ^ 64 = ap (λ x. x % 2 ^ 64) hsum in
+      omega (ha) in
+    let hcong2 : (e + (v2 * d63) % 2 ^ 64) % 2 ^ 64 ≡ ((v2 / 2) * d0) % 2 ^ 64 = omega (he) in
+    let he_lt : e < 2 ^ 64 = omega (he) in
+    omega (hcong1, hcong2, he_lt, he_exact_lt) in
+  -- Stage 3: v3_full = v2 * 2^31 + (v2 * e) / 2^65.
+  -- Multiply by d * 2^66:
+  --   v3_full * d * 2^66 = v2 * d * 2^97 + 2 * ((v2 * e) / 2^65) * 2^65 * d
+  --   Let q2 = (v2 * e) / 2^65, rem2 = (v2 * e) % 2^65.
+  --   Then v3_full * d * 2^66 + 2 * rem2 * d = v2 * d * (2^97 + 2 * e)
+  --   Since 2 * e = r2 - s_bit:
+  --     (2^97 - r2) * (2^97 + r2 - s_bit) = (2^97 - r2) * (2^97 + r2) - (2^97 - r2) * s_bit
+  --     = 2^194 - r2^2 - v2 * d * s_bit!
+  --   Therefore:
+  --     v3_full * d * 2^66 + 2 * rem2 * d + r2^2 + v2 * d * s_bit = 2^194!
+  let q2 : ℕ = (v2 * e) / 2 ^ 65 in
+  let rem2 : ℕ = (v2 * e) % 2 ^ 65 in
+  let hq2r2 : q2 * 2 ^ 65 + rem2 ≡ v2 * e = omega in
+  let hrem2_lt : rem2 < 2 ^ 65 = omega in
+  let hdiff2 : (2 ^ 97 - r2) * (2 ^ 97 + r2) + r2 * r2 ≡ 2 ^ 194 = diff-sq-id (2 ^ 97) r2 (omega (hv2d_lt)) in
+  let hv2d_eq : 2 ^ 97 - r2 ≡ v2 * d = omega (hv2d_lt) in
+  let hv3_id : v3_full * d * 2 ^ 66 + 2 * rem2 * d + r2 * r2 + v2 * d * s_bit ≡ 2 ^ 194 =
+    let e1 : v3_full * d * 2 ^ 66 ≡ v2 * d * 2 ^ 97 + 2 * (q2 * 2 ^ 65) * d = grind (hv3f) in
+    let e2 : 2 * (q2 * 2 ^ 65 + rem2) * d ≡ 2 * (v2 * e) * d = ap (λ x. 2 * x * d) hq2r2 in
+    let e3 : 2 * (v2 * e) * d ≡ v2 * d * (2 * e) = grind in
+    let e4 : 2 * e + s_bit ≡ r2 = omega (he_eq, h2e_exact, hr2_pos, hs_le1) in
+    let e5 : v2 * d * (2 ^ 97 + 2 * e) + v2 * d * s_bit ≡ v2 * d * (2 ^ 97 + r2) =
+      let ea : (2 ^ 97 + 2 * e) + s_bit ≡ 2 ^ 97 + r2 = omega (e4) in
+      let eb = ap (λ x. v2 * d * x) ea in
+      grind (eb) in
+    let e6 : (2 ^ 97 - r2) * (2 ^ 97 + r2) ≡ v2 * d * (2 ^ 97 + r2) = ap (λ x. x * (2 ^ 97 + r2)) hv2d_eq in
+    grind (e1, e2, e3, e5, e6, hdiff2) in
+  -- Upper bound: v3_full * d <= 2^128 - 1! (Since r2 >= 1 => r2^2 >= 1 => v3_full * d * 2^66 < 2^194)
+  let hv3d_le : v3_full * d ≤ 2 ^ 128 - 1 =
+    let hr2_sq_pos : 1 ≤ r2 * r2 = mul-mono 1 1 r2 r2 hr2_pos hr2_pos in
+    let h1 : v3_full * d * 2 ^ 66 < 2 ^ 194 = omega (hv3_id, hr2_sq_pos) in
+    omega (h1) in
+  -- Lower bound: 2^128 - 2 * d < v3_full * d!
+  -- Because: 2 * rem2 * d + r2^2 + v2 * d * s_bit < 2 * d * 2^66!
+  --   Term 1: 2 * rem2 * d <= 2 * (2^65 - 1) * d = d * 2^66 - 2 * d
+  --   Term 2: r2^2 < (3701776 / 1048576) * d^2 < 3.54 * d * 2^64 = 0.885 * d * 2^66
+  --   Term 3: v2 * d * s_bit <= 2^97 * 1 < 0.001 * d * 2^66
+  --   Sum < d * 2^66 + 0.9 * d * 2^66 < 2 * d * 2^66!
+  let hr2_sq_lt : r2 * r2 + v2 * d * s_bit < d * 2 ^ 66 =
+    -- 1024 * r2 <= 1024 * d + 1024 * 900 * 2^53 = 1024 * d + 900 * 2^63 <= 1924 * d!
+    let h1024 : 1024 * r2 ≤ 1924 * d = omega (hr2_le, hd_lo) in
+    let hsq1 : (1024 * r2) * (1024 * r2) ≤ (1924 * d) * (1924 * d) = mul-mono (1024 * r2) (1024 * r2) (1924 * d) (1924 * d) h1024 h1024 in
+    let hd_sq : d * d < d * 2 ^ 64 = grind (hd_lo, hd_hi) in
+    let e1 : (1024 * r2) * (1024 * r2) ≡ 1048576 * (r2 * r2) = grind in
+    let e2 : (1924 * d) * (1924 * d) ≡ 3701776 * (d * d) = grind in
+    let hsq2 : 1048576 * (r2 * r2) < 3701776 * (d * 2 ^ 64) = omega (hsq1, e1, e2, hd_sq) in
+    -- And v2 * d * s_bit < 2^97 <= 2^34 * d, so 1048576 * v2 * d * s_bit < 1048576 * 2^34 * d
+    -- And 3701776 * 2^64 + 1048576 * 2^34 < 4194304 * 2^64 = 1048576 * 2^66!
+    let hs_term : v2 * d * s_bit < 2 ^ 97 =
+      let ha : v2 * d * s_bit ≤ v2 * d * 1 = mul-mono (v2 * d) s_bit (v2 * d) 1 omega hs_le1 in
+      omega (ha, hv2d_lt) in
+    let hcomb : 1048576 * (r2 * r2 + v2 * d * s_bit) < 1048576 * (d * 2 ^ 66) =
+      let h3 : 1048576 * (2 ^ 97) ≤ 400000 * (d * 2 ^ 64) = omega (hd_lo) in
+      omega (hsq2, hs_term, h3) in
+    omega (hcomb) in
+  let hrem2_bound : 2 * rem2 * d ≤ d * 2 ^ 66 - 2 * d =
+    let h1 : rem2 * d ≤ (2 ^ 65 - 1) * d = mul-mono rem2 d (2 ^ 65 - 1) d (omega (hrem2_lt)) omega in
+    omega (h1) in
+  let hv3d_gt : 2 ^ 128 < v3_full * d + 2 * d =
+    let h1 : 2 * rem2 * d + r2 * r2 + v2 * d * s_bit < 2 * d * 2 ^ 66 = omega (hrem2_bound, hr2_sq_lt) in
+    let h2 : 2 ^ 194 < (v3_full * d + 2 * d) * 2 ^ 66 = omega (hv3_id, h1) in
+    omega (h2) in
+  -- Now prove 2^64 <= v3_full < 2^65 (so v3_full = 2^64 + v3)!
+  let hv3f_ge : 2 ^ 64 ≤ v3_full =
+    -- If v3_full <= 2^64 - 1, then (v3_full + 2) * d <= (2^64 + 1) * (2^64 - 1) = 2^128 - 1 < 2^128, contradiction!
+    let hmax : (2 ^ 64 + 1) * d ≤ 2 ^ 128 - 1 =
+      let ha : (2 ^ 64 + 1) * d ≤ (2 ^ 64 + 1) * (2 ^ 64 - 1) = mul-mono (2 ^ 64 + 1) d (2 ^ 64 + 1) (2 ^ 64 - 1) omega omega in
+      omega (ha) in
+    let hlt : (v3_full + 2) * d ≡ v3_full * d + 2 * d = grind in
+    let hcases : (v3_full < 2 ^ 64) ⊎ (2 ^ 64 ≤ v3_full) = omega in
+    elim hcases [
+      | inl hbad ↦
+        let hb : (v3_full + 2) * d ≤ (2 ^ 64 + 1) * d = mul-mono (v3_full + 2) d (2 ^ 64 + 1) d omega omega in
+        omega (hb, hmax, hlt, hv3d_gt)
+      | inr hok ↦ hok
+    ] in
+  let hv3f_lt : v3_full < 2 ^ 65 =
+    let h1 : v3_full * 2 ^ 63 ≤ v3_full * d = mul-mono v3_full (2 ^ 63) v3_full d omega hd_lo in
+    omega (h1, hv3d_le) in
+  let hv3_eq : v3_full ≡ 2 ^ 64 + v3 = omega (hv3, hv3f_ge, hv3f_lt) in
+  -- Therefore p = (d * 2^64 + v3 * d) % 2^128 = v3_full * d (no wrap since <= 2^128 - 1)!
+  let hp_eq : p ≡ v3_full * d =
+    let e1 : d * 2 ^ 64 + v3 * d ≡ v3_full * d =
+      let ea = ap (λ x. x * d) hv3_eq in
+      grind (ea) in
+    let hd64_lt : d * 2 ^ 64 < 2 ^ 128 = omega (hd_hi) in
+    omega (hp, e1, hd64_lt, hv3d_le) in
+  let hrem_eq : rem ≡ (2 ^ 128 - 1) - v3_full * d = omega (hrem, hp_eq) in
+  let hrem_lt_2d : rem < 2 * d = omega (hrem_eq, hv3d_gt, hv3d_le) in
+  let hbranch1 : d ≤ rem → (v3 + 1 < 2 ^ 64) × IsRecip2By1 d (v3 + 1) = λ hge.
+    let hsum_le : (2 ^ 64 + (v3 + 1)) * d ≤ 2 ^ 128 - 1 =
+      let e : (2 ^ 64 + (v3 + 1)) * d ≡ v3_full * d + d =
+        let ea : 2 ^ 64 + (v3 + 1) ≡ v3_full + 1 = omega (hv3_eq) in
+        let eb = ap (λ x. x * d) ea in
+        grind (eb) in
+      omega (e, hrem_eq, hge, hv3d_le) in
+    let hsum_gt : 2 ^ 128 ≤ (2 ^ 64 + (v3 + 1) + 1) * d =
+      let e : (2 ^ 64 + (v3 + 1) + 1) * d ≡ v3_full * d + 2 * d =
+        let ea : 2 ^ 64 + (v3 + 1) + 1 ≡ v3_full + 2 = omega (hv3_eq) in
+        let eb = ap (λ x. x * d) ea in
+        grind (eb) in
+      omega (e, hv3d_gt) in
+    let hv3p1_lt : v3 + 1 < 2 ^ 64 =
+      let h1 : (2 ^ 64 + (v3 + 1)) * 2 ^ 63 ≤ (2 ^ 64 + (v3 + 1)) * d = mul-mono (2 ^ 64 + (v3 + 1)) (2 ^ 63) (2 ^ 64 + (v3 + 1)) d omega hd_lo in
+      omega (h1, hsum_le) in
+    (hv3p1_lt, (hsum_le, hsum_gt)) in
+  let hbranch2 : rem < d → IsRecip2By1 d v3 = λ hlt.
+    let hle : (2 ^ 64 + v3) * d ≤ 2 ^ 128 - 1 =
+      let e = ap (λ x. x * d) (sym hv3_eq) in
+      omega (e, hv3d_le) in
+    let hgt : 2 ^ 128 ≤ (2 ^ 64 + v3 + 1) * d =
+      let e : (2 ^ 64 + v3 + 1) * d ≡ v3_full * d + d =
+        let ea : 2 ^ 64 + v3 + 1 ≡ v3_full + 1 = omega (hv3_eq) in
+        let eb = ap (λ x. x * d) ea in
+        grind (eb) in
+      omega (e, hrem_eq, hlt, hv3d_le) in
+    (hle, hgt) in
+  (hbranch1, hbranch2)

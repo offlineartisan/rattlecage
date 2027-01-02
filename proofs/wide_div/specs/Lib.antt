@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: MIT
+-- Contracts for exact wide division, its reciprocal and its rounding modes.
+-- Promoted from permissive proofs (`primitive_fixed_point_decimal` 4f8ba68c MIT).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, cond, eqb, false, leb, ltb, not, refl, true, ℕ, ⊤,
+    ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+from Rattle.wide_div.types use Rounding, TowardsZero, AwayFromZero, Floor, Ceiling, Round
+
+abbrev pub IsRecip2By1 : ℕ → ℕ → Type 0
+IsRecip2By1 d v = ((2 ^ 64 + v) * d ≤ 2 ^ 128 - 1) × (2 ^ 128 ≤ (2 ^ 64 + v + 1) * d)
+
+abbrev pub DivRemSpec : ℕ → ℕ → ℕ → ℕ → Type 0
+DivRemSpec num d q r = (q * d + r ≡ num) × (r < d)
+
+abbrev pub round_inc : ℕ → ℕ → Bool → Rounding → Bool
+round_inc r d neg mode = elim mode [
+  | TowardsZero ↦ false
+  | AwayFromZero ↦ true
+  | Floor ↦ neg
+  | Ceiling ↦ not neg
+  | Round ↦ leb d (2 * r)
+]
+
+abbrev pub RoundedSpec : ℕ → ℕ → ℕ → Bool → Rounding → Option ℕ → Type 0
+RoundedSpec hi lo d neg mode res =
+  elim res [
+    | None ↦ (d ≤ hi) ⊎ ((hi < d) × (let n = hi * 2 ^ 128 + lo in let q = n / d in let r = n % d in (0 < r) × (round_inc r d neg mode ≡ true) × (q ≡ 2 ^ 128 - 1)))
+    | Some out ↦ (hi < d) × (let n = hi * 2 ^ 128 + lo in let q = n / d in let r = n % d in
+        out ≡ q + cond (eqb r 0) 0 (cond (round_inc r d neg mode) 1 0))
+  ]

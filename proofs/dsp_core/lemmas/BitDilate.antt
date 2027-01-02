@@ -1,0 +1,549 @@
+-- SPDX-License-Identifier: MIT
+-- Every bit of a dilation, a compaction and a Morton interleave, for all inputs. The
+-- magic-mask encoders and decoders are proved against these, and decode inverts encode.
+-- Promoted from permissive proofs (`mortonlib` 84dd50b1 MIT, `libmorton` 06ed352c MIT). The
+-- links to the `Morton` encoders and the round trips were added here.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.dsp_core.specs.BitDilate use
+    compact2, compact2_magic64, compact3, compact3_magic32, compact3_magic64, compact_rung, dilate2,
+    dilate3, interleave2, interleave3
+from Rattle.dsp_core.specs.BitOps use bool_eq
+from Rattle.dsp_core.specs.Lemmas.BitOps use bool_eq_sound
+from Rattle.dsp_core.specs.Morton use expand2_u32, expand2_u64, morton64_spec, shl32, shl64
+from native.Bits use
+    bit_or-lt-two-pow, digit_laws, eq_of_test_bit-eq, mul-two-pow-lt-two-pow, test_bit,
+    test_bit-bit_and, test_bit-bit_or, test_bit-bit_xor, test_bit-div-two, test_bit-div-two-pow, test_bit-mod-two-pow, test_bit-mul-two,
+    test_bit-mul-two-pow, test_bit_of_lt-two-pow, two-pow-lt-two-pow, zero-test_bit
+from native.Bool use eqb, leb, ltb
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Bit-level characterization of dilate2.
+pub test_bit_dilate2 : (k n i : ℕ) → test_bit (dilate2 k n) i ≡ (eqb (i % 2) 0 && ltb (i / 2) k && test_bit n (i / 2))
+test_bit_dilate2 zero n i = grind (zero-test_bit)
+test_bit_dilate2 (suc k) n i =
+  let step : test_bit (bit_or (n % 2) (dilate2 k (n / 2) * 2 ^ 2)) i ≡
+             ((ltb i 1 && test_bit n i) || (leb 2 i && test_bit (dilate2 k (n / 2)) (i - 2))) =
+    grind only (digit_laws)
+  in let ih = test_bit_dilate2 k (n / 2) (i - 2)
+  in grind (step, ih, test_bit-div-two)
+
+-- Bit-level characterization of dilate3.
+pub test_bit_dilate3 : (k n i : ℕ) → test_bit (dilate3 k n) i ≡ (eqb (i % 3) 0 && ltb (i / 3) k && test_bit n (i / 3))
+test_bit_dilate3 zero n i = grind (zero-test_bit)
+test_bit_dilate3 (suc k) n i =
+  let step : test_bit (bit_or (n % 2) (dilate3 k (n / 2) * 2 ^ 3)) i ≡
+             ((ltb i 1 && test_bit n i) || (leb 3 i && test_bit (dilate3 k (n / 2)) (i - 3))) =
+    grind only (digit_laws)
+  in let ih = test_bit_dilate3 k (n / 2) (i - 3)
+  in grind (step, ih, test_bit-div-two)
+
+pub test_bit_compact3 : (n m i : ℕ) →
+    test_bit (compact3 n m) i ≡ (ltb i n && test_bit m (3 * i))
+test_bit_compact3 zero m i = grind digit_laws
+test_bit_compact3 (suc k) m i = grind (digit_laws, test_bit_compact3 k m i)
+
+pub test_bit_compact2 : (n m i : ℕ) →
+    test_bit (compact2 n m) i ≡ (ltb i n && test_bit m (2 * i))
+test_bit_compact2 zero m i = grind digit_laws
+test_bit_compact2 (suc k) m i = grind (digit_laws, test_bit_compact2 k m i)
+
+pub test_bit_interleave2 : (x y b : ℕ) →
+  test_bit (interleave2 x y) b ≡ (ltb b 64 && cond (eqb (b % 2) 0) (test_bit y (b / 2)) (test_bit x (b / 2)))
+test_bit_interleave2 x y b =
+  let step : test_bit (interleave2 x y) b ≡ ((leb 1 b && test_bit (dilate2 32 x) (b - 1)) || test_bit (dilate2 32 y) b) =
+    grind only (test_bit-bit_or, test_bit-mul-two)
+  in grind only (step, test_bit_dilate2 32 x (b - 1), test_bit_dilate2 32 y b)
+
+pub test_bit_interleave3 : (x y z b : ℕ) →
+  test_bit (interleave3 x y z) b ≡
+  (ltb b 64 && cond (eqb (b % 3) 0) (test_bit z (b / 3)) (cond (eqb (b % 3) 1) (test_bit y (b / 3)) (test_bit x (b / 3))))
+test_bit_interleave3 x y z b =
+  let step : test_bit (interleave3 x y z) b ≡
+    (((leb 2 b && test_bit (dilate3 21 x) (b - 2)) || (leb 1 b && test_bit (dilate3 21 y) (b - 1))) || test_bit (dilate3 22 z) b) =
+    grind only (test_bit-bit_or, test_bit-mul-two-pow 2 (dilate3 21 x) b, test_bit-mul-two)
+  in grind only (step, test_bit_dilate3 21 x (b - 2), test_bit_dilate3 21 y (b - 1), test_bit_dilate3 22 z b)
+
+-- Upper bounds on dilate2 and dilate3 (so entries fit in u32 / u64 without overflow).
+pub dilate2_lt : (k n : ℕ) → dilate2 k n < 2 ^ (2 * k)
+dilate2_lt zero n = omega
+dilate2_lt (suc k) n =
+  let ih = dilate2_lt k (n / 2)
+  in let h1 : n % 2 < 2 ^ (2 * suc k) = grind (two-pow-lt-two-pow 1 (2 * suc k) omega)
+  in let h2 : dilate2 k (n / 2) * 2 ^ 2 < 2 ^ (2 * suc k) =
+    mul-two-pow-lt-two-pow (2 * k) 2 (2 * suc k) (dilate2 k (n / 2)) ih omega
+  in bit_or-lt-two-pow (2 * suc k) (n % 2) (dilate2 k (n / 2) * 4) h1 h2
+
+pub dilate3_lt : (k n : ℕ) → dilate3 k n < 2 ^ (3 * k)
+dilate3_lt zero n = omega
+dilate3_lt (suc k) n =
+  let ih = dilate3_lt k (n / 2)
+  in let h1 : n % 2 < 2 ^ (3 * suc k) = grind (two-pow-lt-two-pow 1 (3 * suc k) omega)
+  in let h2 : dilate3 k (n / 2) * 2 ^ 3 < 2 ^ (3 * suc k) =
+    mul-two-pow-lt-two-pow (3 * k) 3 (3 * suc k) (dilate3 k (n / 2)) ih omega
+  in bit_or-lt-two-pow (3 * suc k) (n % 2) (dilate3 k (n / 2) * 8) h1 h2
+
+check_mask_lt : (mask : ℕ) (f : ℕ → Bool) (n : ℕ) →
+    ((k : ℕ) → k < n → test_bit mask k ≡ f k) →
+    ((k : ℕ) → n ≤ k → f k ≡ false) →
+    mask < 2 ^ n →
+    (i : ℕ) → test_bit mask i ≡ f i
+check_mask_lt mask f n hlt hge hbound i =
+    let cases : (i < n) ⊎ (n ≤ i) = omega in
+    elim cases [
+      inl lt ↦ hlt i lt
+    | inr ge ↦ grind (test_bit_of_lt-two-pow n mask i hbound ge, hge i ge)
+    ]
+
+abbrev pub all_lt : (ℕ → Bool) → ℕ → Bool
+all_lt _ zero = true
+all_lt p (suc n) = p n && all_lt p n
+
+pub all_lt_sound : (p : ℕ → Bool) (n k : ℕ) → all_lt p n ≡ true → k < n → p k ≡ true
+all_lt_sound _ zero _ _ hk = absurd omega
+all_lt_sound p (suc n) k hall hk =
+    let cases : (k < n) ⊎ (k ≡ n) = omega in
+    elim cases [
+      inl lt ↦ all_lt_sound p n k (grind hall) lt
+    | inr eq ↦ grind (hall, eq)
+    ]
+
+-- Read off every bit of a literal mask: a closed check up to n, and nothing above it.
+pub mask_bits_of_check : (mask : ℕ) (f : ℕ → Bool) (n : ℕ) →
+    all_lt (λ k. bool_eq (test_bit mask k) (f k)) n ≡ true →
+    ((k : ℕ) → n ≤ k → f k ≡ false) →
+    mask < 2 ^ n →
+    (i : ℕ) → test_bit mask i ≡ f i
+mask_bits_of_check mask f n hcheck hge hbound i =
+    check_mask_lt mask f n
+      (λ k hk. bool_eq_sound _ _ (all_lt_sound (λ j. bool_eq (test_bit mask j) (f j)) n k hcheck hk))
+      hge hbound i
+
+-- ============================================================
+-- 64-bit 3D magicbits compaction (c3_64) — 6 staged lemmas
+-- ============================================================
+abbrev f_c3_64_m5 : ℕ → Bool
+f_c3_64_m5 i = ltb i 63 && eqb (i % 3) 0
+
+abbrev f_c3_64_m4 : ℕ → Bool
+f_c3_64_m4 i = ltb i 61 && ltb (i % 6) 2
+
+abbrev f_c3_64_m3 : ℕ → Bool
+f_c3_64_m3 i = ltb i 61 && ltb (i % 12) 4
+
+abbrev f_c3_64_m2 : ℕ → Bool
+f_c3_64_m2 i = ltb i 53 && ltb (i % 24) 8
+
+abbrev f_c3_64_m1 : ℕ → Bool
+f_c3_64_m1 i = (ltb i 16) || ((ltb 47 i) && (ltb i 53))
+
+abbrev f_c3_64_m0 : ℕ → Bool
+f_c3_64_m0 i = ltb i 21
+
+c3_64_m5_bit : (i : ℕ) → test_bit 0x1249249249249249 i ≡ f_c3_64_m5 i
+unfolding test_bit
+c3_64_m5_bit = mask_bits_of_check 0x1249249249249249 f_c3_64_m5 63 refl (λ k hk. grind) omega
+
+c3_64_m4_bit : (i : ℕ) → test_bit 0x10c30c30c30c30c3 i ≡ f_c3_64_m4 i
+unfolding test_bit
+c3_64_m4_bit = mask_bits_of_check 0x10c30c30c30c30c3 f_c3_64_m4 61 refl (λ k hk. grind) omega
+
+c3_64_m3_bit : (i : ℕ) → test_bit 0x100f00f00f00f00f i ≡ f_c3_64_m3 i
+unfolding test_bit
+c3_64_m3_bit = mask_bits_of_check 0x100f00f00f00f00f f_c3_64_m3 61 refl (λ k hk. grind) omega
+
+c3_64_m2_bit : (i : ℕ) → test_bit 0x001f0000ff0000ff i ≡ f_c3_64_m2 i
+unfolding test_bit
+c3_64_m2_bit = mask_bits_of_check 0x001f0000ff0000ff f_c3_64_m2 53 refl (λ k hk. grind) omega
+
+c3_64_m1_bit : (i : ℕ) → test_bit 0x001f00000000ffff i ≡ f_c3_64_m1 i
+unfolding test_bit
+c3_64_m1_bit = mask_bits_of_check 0x001f00000000ffff f_c3_64_m1 53 refl (λ k hk. grind) omega
+
+c3_64_m0_bit : (i : ℕ) → test_bit 0x00000000001fffff i ≡ f_c3_64_m0 i
+unfolding test_bit
+c3_64_m0_bit = mask_bits_of_check 0x00000000001fffff f_c3_64_m0 21 refl (λ k hk. grind) omega
+
+abbrev c3_64_s0 : ℕ → ℕ
+c3_64_s0 m = bit_and m 0x1249249249249249
+
+abbrev c3_64_s1 : ℕ → ℕ
+c3_64_s1 m = compact_rung 2 0x10c30c30c30c30c3 (c3_64_s0 m)
+
+abbrev c3_64_s2 : ℕ → ℕ
+c3_64_s2 m = compact_rung 4 0x100f00f00f00f00f (c3_64_s1 m)
+
+abbrev c3_64_s3 : ℕ → ℕ
+c3_64_s3 m = compact_rung 8 0x001f0000ff0000ff (c3_64_s2 m)
+
+abbrev c3_64_s4 : ℕ → ℕ
+c3_64_s4 m = compact_rung 16 0x001f00000000ffff (c3_64_s3 m)
+
+abbrev c3_64_s5 : ℕ → ℕ
+c3_64_s5 m = compact_rung 32 0x00000000001fffff (c3_64_s4 m)
+
+c3_64_s0_bit : (m i : ℕ) → test_bit (c3_64_s0 m) i ≡ (f_c3_64_m5 i && test_bit m i)
+c3_64_s0_bit m i = grind (digit_laws, c3_64_m5_bit i)
+
+c3_64_s1_bit : (m i : ℕ) → test_bit (c3_64_s1 m) i ≡ (f_c3_64_m4 i && test_bit m (6 * (i / 6) + 3 * (i % 6)))
+c3_64_s1_bit m i = grind (digit_laws, c3_64_m4_bit i, c3_64_s0_bit m i, c3_64_s0_bit m (2 + i))
+
+c3_64_s2_bit : (m i : ℕ) → test_bit (c3_64_s2 m) i ≡ (f_c3_64_m3 i && test_bit m (12 * (i / 12) + 3 * (i % 12)))
+c3_64_s2_bit m i = grind (digit_laws, c3_64_m3_bit i, c3_64_s1_bit m i, c3_64_s1_bit m (4 + i))
+
+c3_64_s3_bit : (m i : ℕ) → test_bit (c3_64_s3 m) i ≡ (f_c3_64_m2 i && test_bit m (24 * (i / 24) + 3 * (i % 24)))
+c3_64_s3_bit m i = grind (digit_laws, c3_64_m2_bit i, c3_64_s2_bit m i, c3_64_s2_bit m (8 + i))
+
+c3_64_s4_bit : (m i : ℕ) → test_bit (c3_64_s4 m) i ≡ (f_c3_64_m1 i && test_bit m (cond (ltb i 16) (3 * i) (48 + 3 * (i - 48))))
+c3_64_s4_bit m i = grind (digit_laws, c3_64_m1_bit i, c3_64_s3_bit m i, c3_64_s3_bit m (16 + i))
+
+c3_64_s5_bit : (m i : ℕ) → test_bit (c3_64_s5 m) i ≡ (ltb i 21 && test_bit m (3 * i))
+c3_64_s5_bit m i = grind only (digit_laws, c3_64_m0_bit i, c3_64_s4_bit m i, c3_64_s4_bit m (32 + i))
+
+pub compact3_magic64_eq : (m : ℕ) → compact3_magic64 m ≡ compact3 21 m
+compact3_magic64_eq m = eq_of_test_bit-eq _ _ (λ i. c3_64_s5_bit m i ∙ sym (test_bit_compact3 21 m i))
+
+-- ============================================================
+-- 32-bit 3D magicbits compaction (c3_32) — 5 staged lemmas
+-- ============================================================
+abbrev f_c3_32_m4 : ℕ → Bool
+f_c3_32_m4 i = ltb i 30 && eqb (i % 3) 0
+
+abbrev f_c3_32_m3 : ℕ → Bool
+f_c3_32_m3 i = ltb i 26 && ltb (i % 6) 2
+
+abbrev f_c3_32_m2 : ℕ → Bool
+f_c3_32_m2 i = ltb i 26 && ltb (i % 12) 4
+
+abbrev f_c3_32_m1 : ℕ → Bool
+f_c3_32_m1 i = (ltb i 8) || ((ltb 23 i) && (ltb i 26))
+
+abbrev f_c3_32_m0 : ℕ → Bool
+f_c3_32_m0 i = ltb i 10
+
+c3_32_m4_bit : (i : ℕ) → test_bit 0x09249249 i ≡ f_c3_32_m4 i
+unfolding test_bit
+c3_32_m4_bit = mask_bits_of_check 0x09249249 f_c3_32_m4 30 refl (λ k hk. grind) omega
+
+c3_32_m3_bit : (i : ℕ) → test_bit 0x030c30c3 i ≡ f_c3_32_m3 i
+unfolding test_bit
+c3_32_m3_bit = mask_bits_of_check 0x030c30c3 f_c3_32_m3 26 refl (λ k hk. grind) omega
+
+c3_32_m2_bit : (i : ℕ) → test_bit 0x0300f00f i ≡ f_c3_32_m2 i
+unfolding test_bit
+c3_32_m2_bit = mask_bits_of_check 0x0300f00f f_c3_32_m2 26 refl (λ k hk. grind) omega
+
+c3_32_m1_bit : (i : ℕ) → test_bit 0x030000ff i ≡ f_c3_32_m1 i
+unfolding test_bit
+c3_32_m1_bit = mask_bits_of_check 0x030000ff f_c3_32_m1 26 refl (λ k hk. grind) omega
+
+c3_32_m0_bit : (i : ℕ) → test_bit 0x000003ff i ≡ f_c3_32_m0 i
+unfolding test_bit
+c3_32_m0_bit = mask_bits_of_check 0x000003ff f_c3_32_m0 10 refl (λ k hk. grind) omega
+
+abbrev c3_32_s0 : ℕ → ℕ
+c3_32_s0 m = bit_and m 0x09249249
+
+abbrev c3_32_s1 : ℕ → ℕ
+c3_32_s1 m = compact_rung 2 0x030c30c3 (c3_32_s0 m)
+
+abbrev c3_32_s2 : ℕ → ℕ
+c3_32_s2 m = compact_rung 4 0x0300f00f (c3_32_s1 m)
+
+abbrev c3_32_s3 : ℕ → ℕ
+c3_32_s3 m = compact_rung 8 0x030000ff (c3_32_s2 m)
+
+abbrev c3_32_s4 : ℕ → ℕ
+c3_32_s4 m = compact_rung 16 0x000003ff (c3_32_s3 m)
+
+c3_32_s0_bit : (m i : ℕ) → test_bit (c3_32_s0 m) i ≡ (f_c3_32_m4 i && test_bit m i)
+c3_32_s0_bit m i = grind (digit_laws, c3_32_m4_bit i)
+
+c3_32_s1_bit : (m i : ℕ) → test_bit (c3_32_s1 m) i ≡ (f_c3_32_m3 i && test_bit m (6 * (i / 6) + 3 * (i % 6)))
+c3_32_s1_bit m i = grind (digit_laws, c3_32_m3_bit i, c3_32_s0_bit m i, c3_32_s0_bit m (2 + i))
+
+c3_32_s2_bit : (m i : ℕ) → test_bit (c3_32_s2 m) i ≡ (f_c3_32_m2 i && test_bit m (12 * (i / 12) + 3 * (i % 12)))
+c3_32_s2_bit m i = grind (digit_laws, c3_32_m2_bit i, c3_32_s1_bit m i, c3_32_s1_bit m (4 + i))
+
+c3_32_s3_bit : (m i : ℕ) → test_bit (c3_32_s3 m) i ≡ (f_c3_32_m1 i && test_bit m (cond (ltb i 8) (3 * i) (24 + 3 * (i - 24))))
+c3_32_s3_bit m i = grind (digit_laws, c3_32_m1_bit i, c3_32_s2_bit m i, c3_32_s2_bit m (8 + i))
+
+c3_32_s4_bit : (m i : ℕ) → test_bit (c3_32_s4 m) i ≡ (ltb i 10 && test_bit m (3 * i))
+c3_32_s4_bit m i = grind only (digit_laws, c3_32_m0_bit i, c3_32_s3_bit m i, c3_32_s3_bit m (16 + i))
+
+pub compact3_magic32_eq : (m : ℕ) → compact3_magic32 m ≡ compact3 10 m
+compact3_magic32_eq m = eq_of_test_bit-eq _ _ (λ i. c3_32_s4_bit m i ∙ sym (test_bit_compact3 10 m i))
+
+-- ============================================================
+-- 64-bit 2D magicbits compaction (c2_64) — 6 staged lemmas
+-- ============================================================
+abbrev f_c2_64_m5 : ℕ → Bool
+f_c2_64_m5 i = ltb i 64 && eqb (i % 2) 0
+
+abbrev f_c2_64_m4 : ℕ → Bool
+f_c2_64_m4 i = ltb i 64 && ltb (i % 4) 2
+
+abbrev f_c2_64_m3 : ℕ → Bool
+f_c2_64_m3 i = ltb i 64 && ltb (i % 8) 4
+
+abbrev f_c2_64_m2 : ℕ → Bool
+f_c2_64_m2 i = ltb i 64 && ltb (i % 16) 8
+
+abbrev f_c2_64_m1 : ℕ → Bool
+f_c2_64_m1 i = ltb i 64 && ltb (i % 32) 16
+
+abbrev f_c2_64_m0 : ℕ → Bool
+f_c2_64_m0 i = ltb i 32
+
+c2_64_m5_bit : (i : ℕ) → test_bit 0x5555555555555555 i ≡ f_c2_64_m5 i
+unfolding test_bit
+c2_64_m5_bit = mask_bits_of_check 0x5555555555555555 f_c2_64_m5 64 refl (λ k hk. grind) omega
+
+c2_64_m4_bit : (i : ℕ) → test_bit 0x3333333333333333 i ≡ f_c2_64_m4 i
+unfolding test_bit
+c2_64_m4_bit = mask_bits_of_check 0x3333333333333333 f_c2_64_m4 64 refl (λ k hk. grind) omega
+
+c2_64_m3_bit : (i : ℕ) → test_bit 0x0f0f0f0f0f0f0f0f i ≡ f_c2_64_m3 i
+unfolding test_bit
+c2_64_m3_bit = mask_bits_of_check 0x0f0f0f0f0f0f0f0f f_c2_64_m3 64 refl (λ k hk. grind) omega
+
+c2_64_m2_bit : (i : ℕ) → test_bit 0x00ff00ff00ff00ff i ≡ f_c2_64_m2 i
+unfolding test_bit
+c2_64_m2_bit = mask_bits_of_check 0x00ff00ff00ff00ff f_c2_64_m2 64 refl (λ k hk. grind) omega
+
+c2_64_m1_bit : (i : ℕ) → test_bit 0x0000ffff0000ffff i ≡ f_c2_64_m1 i
+unfolding test_bit
+c2_64_m1_bit = mask_bits_of_check 0x0000ffff0000ffff f_c2_64_m1 64 refl (λ k hk. grind) omega
+
+c2_64_m0_bit : (i : ℕ) → test_bit 0x00000000ffffffff i ≡ f_c2_64_m0 i
+unfolding test_bit
+c2_64_m0_bit = mask_bits_of_check 0x00000000ffffffff f_c2_64_m0 32 refl (λ k hk. grind) omega
+
+abbrev c2_64_s0 : ℕ → ℕ
+c2_64_s0 m = bit_and m 0x5555555555555555
+
+abbrev c2_64_s1 : ℕ → ℕ
+c2_64_s1 m = compact_rung 1 0x3333333333333333 (c2_64_s0 m)
+
+abbrev c2_64_s2 : ℕ → ℕ
+c2_64_s2 m = compact_rung 2 0x0f0f0f0f0f0f0f0f (c2_64_s1 m)
+
+abbrev c2_64_s3 : ℕ → ℕ
+c2_64_s3 m = compact_rung 4 0x00ff00ff00ff00ff (c2_64_s2 m)
+
+abbrev c2_64_s4 : ℕ → ℕ
+c2_64_s4 m = compact_rung 8 0x0000ffff0000ffff (c2_64_s3 m)
+
+abbrev c2_64_s5 : ℕ → ℕ
+c2_64_s5 m = compact_rung 16 0x00000000ffffffff (c2_64_s4 m)
+
+c2_64_s0_bit : (m i : ℕ) → test_bit (c2_64_s0 m) i ≡ (f_c2_64_m5 i && test_bit m i)
+c2_64_s0_bit m i = grind (digit_laws, c2_64_m5_bit i)
+
+c2_64_s1_bit : (m i : ℕ) → test_bit (c2_64_s1 m) i ≡ (f_c2_64_m4 i && test_bit m (4 * (i / 4) + 2 * (i % 4)))
+c2_64_s1_bit m i = grind (digit_laws, c2_64_m4_bit i, c2_64_s0_bit m i, c2_64_s0_bit m (1 + i))
+
+c2_64_s2_bit : (m i : ℕ) → test_bit (c2_64_s2 m) i ≡ (f_c2_64_m3 i && test_bit m (8 * (i / 8) + 2 * (i % 8)))
+c2_64_s2_bit m i = grind (digit_laws, c2_64_m3_bit i, c2_64_s1_bit m i, c2_64_s1_bit m (2 + i))
+
+c2_64_s3_bit : (m i : ℕ) → test_bit (c2_64_s3 m) i ≡ (f_c2_64_m2 i && test_bit m (16 * (i / 16) + 2 * (i % 16)))
+c2_64_s3_bit m i = grind (digit_laws, c2_64_m2_bit i, c2_64_s2_bit m i, c2_64_s2_bit m (4 + i))
+
+c2_64_s4_bit : (m i : ℕ) → test_bit (c2_64_s4 m) i ≡ (f_c2_64_m1 i && test_bit m (32 * (i / 32) + 2 * (i % 32)))
+c2_64_s4_bit m i = grind (digit_laws, c2_64_m1_bit i, c2_64_s3_bit m i, c2_64_s3_bit m (8 + i))
+
+c2_64_s5_bit : (m i : ℕ) → test_bit (c2_64_s5 m) i ≡ (ltb i 32 && test_bit m (2 * i))
+c2_64_s5_bit m i = grind only (digit_laws, c2_64_m0_bit i, c2_64_s4_bit m i, c2_64_s4_bit m (16 + i))
+
+pub compact2_magic64_eq : (m : ℕ) → compact2_magic64 m ≡ compact2 32 m
+compact2_magic64_eq m = eq_of_test_bit-eq _ _ (λ i. c2_64_s5_bit m i ∙ sym (test_bit_compact2 32 m i))
+
+-- ============================================================
+-- The `Morton` encoders are dilations: same masks, climbed the other way.
+-- ============================================================
+m32_hi_bit : (i : ℕ) → test_bit 0xff0000ff i ≡ (ltb i 32 && (ltb i 8 || ltb 23 i))
+unfolding test_bit
+m32_hi_bit = mask_bits_of_check 0xff0000ff (λ i. ltb i 32 && (ltb i 8 || ltb 23 i)) 32 refl (λ k hk. grind) omega
+
+-- One rung of each encoder ladder: bit i comes from bit i or from bit i - k.
+rung_or64 : (k mask x i : ℕ)
+    → test_bit (bit_and (bit_or x (shl64 x k)) mask) i
+      ≡ ((test_bit x i || (ltb i 64 && (leb k i && test_bit x (i - k)))) && test_bit mask i)
+rung_or64 k mask x i =
+    grind only (test_bit-bit_and, test_bit-bit_or, test_bit-mod-two-pow 64 (x * 2 ^ k) i, test_bit-mul-two-pow k x i)
+
+rung_xor32 : (k mask x i : ℕ)
+    → test_bit (bit_and (bit_xor x (shl32 x k)) mask) i
+      ≡ (cond (test_bit x i) (not (ltb i 32 && (leb k i && test_bit x (i - k))))
+           (ltb i 32 && (leb k i && test_bit x (i - k))) && test_bit mask i)
+rung_xor32 k mask x i =
+    grind only (test_bit-bit_and, test_bit-bit_xor, test_bit-mod-two-pow 32 (x * 2 ^ k) i, test_bit-mul-two-pow k x i)
+
+abbrev e64_s0 : ℕ → ℕ
+e64_s0 v = bit_and v 0x1fffff
+
+abbrev e64_s1 : ℕ → ℕ
+e64_s1 v = bit_and (bit_or (e64_s0 v) (shl64 (e64_s0 v) 32)) 0x001f00000000ffff
+
+abbrev e64_s2 : ℕ → ℕ
+e64_s2 v = bit_and (bit_or (e64_s1 v) (shl64 (e64_s1 v) 16)) 0x001f0000ff0000ff
+
+abbrev e64_s3 : ℕ → ℕ
+e64_s3 v = bit_and (bit_or (e64_s2 v) (shl64 (e64_s2 v) 8)) 0x100f00f00f00f00f
+
+abbrev e64_s4 : ℕ → ℕ
+e64_s4 v = bit_and (bit_or (e64_s3 v) (shl64 (e64_s3 v) 4)) 0x10c30c30c30c30c3
+
+abbrev e64_s5 : ℕ → ℕ
+e64_s5 v = bit_and (bit_or (e64_s4 v) (shl64 (e64_s4 v) 2)) 0x1249249249249249
+
+e64_s0_bit : (v i : ℕ) → test_bit (e64_s0 v) i ≡ (ltb i 21 && test_bit v i)
+e64_s0_bit v i = grind (digit_laws, c3_64_m0_bit i)
+
+e64_s1_bit : (v i : ℕ) → test_bit (e64_s1 v) i ≡ (f_c3_64_m1 i && test_bit v (cond (ltb i 16) i (i - 32)))
+e64_s1_bit v i =
+    grind (rung_or64 32 0x001f00000000ffff (e64_s0 v) i, c3_64_m1_bit i, e64_s0_bit v i, e64_s0_bit v (i - 32))
+
+e64_s2_bit : (v i : ℕ) → test_bit (e64_s2 v) i ≡ (f_c3_64_m2 i && test_bit v (i / 24 * 8 + i % 24))
+e64_s2_bit v i =
+    grind (rung_or64 16 0x001f0000ff0000ff (e64_s1 v) i, c3_64_m2_bit i, e64_s1_bit v i, e64_s1_bit v (i - 16))
+
+e64_s3_bit : (v i : ℕ) → test_bit (e64_s3 v) i ≡ (f_c3_64_m3 i && test_bit v (i / 12 * 4 + i % 12))
+e64_s3_bit v i =
+    grind (rung_or64 8 0x100f00f00f00f00f (e64_s2 v) i, c3_64_m3_bit i, e64_s2_bit v i, e64_s2_bit v (i - 8))
+
+e64_s4_bit : (v i : ℕ) → test_bit (e64_s4 v) i ≡ (f_c3_64_m4 i && test_bit v (i / 6 * 2 + i % 6))
+e64_s4_bit v i =
+    grind (rung_or64 4 0x10c30c30c30c30c3 (e64_s3 v) i, c3_64_m4_bit i, e64_s3_bit v i, e64_s3_bit v (i - 4))
+
+e64_s5_bit : (v i : ℕ) → test_bit (e64_s5 v) i ≡ (f_c3_64_m5 i && test_bit v (i / 3))
+e64_s5_bit v i =
+    grind (rung_or64 2 0x1249249249249249 (e64_s4 v) i, c3_64_m5_bit i, e64_s4_bit v i, e64_s4_bit v (i - 2))
+
+pub expand2_u64_eq_dilate3 : (v : ℕ) → expand2_u64 v ≡ dilate3 21 v
+expand2_u64_eq_dilate3 v = eq_of_test_bit-eq _ _ (λ i.
+    e64_s5_bit v i ∙ grind (test_bit_dilate3 21 v i))
+
+abbrev e32_s0 : ℕ → ℕ
+e32_s0 v = bit_and v 0x000003ff
+
+abbrev e32_s1 : ℕ → ℕ
+e32_s1 v = bit_and (bit_xor (e32_s0 v) (shl32 (e32_s0 v) 16)) 0xff0000ff
+
+abbrev e32_s2 : ℕ → ℕ
+e32_s2 v = bit_and (bit_xor (e32_s1 v) (shl32 (e32_s1 v) 8)) 0x0300f00f
+
+abbrev e32_s3 : ℕ → ℕ
+e32_s3 v = bit_and (bit_xor (e32_s2 v) (shl32 (e32_s2 v) 4)) 0x030c30c3
+
+abbrev e32_s4 : ℕ → ℕ
+e32_s4 v = bit_and (bit_xor (e32_s3 v) (shl32 (e32_s3 v) 2)) 0x09249249
+
+e32_s0_bit : (v i : ℕ) → test_bit (e32_s0 v) i ≡ (ltb i 10 && test_bit v i)
+e32_s0_bit v i = grind (digit_laws, c3_32_m0_bit i)
+
+e32_s1_bit : (v i : ℕ) → test_bit (e32_s1 v) i ≡ (f_c3_32_m1 i && test_bit v (cond (ltb i 8) i (i - 16)))
+e32_s1_bit v i =
+    grind (rung_xor32 16 0xff0000ff (e32_s0 v) i, m32_hi_bit i, e32_s0_bit v i, e32_s0_bit v (i - 16))
+
+e32_s2_bit : (v i : ℕ) → test_bit (e32_s2 v) i ≡ (f_c3_32_m2 i && test_bit v (i / 12 * 4 + i % 12))
+e32_s2_bit v i =
+    grind (rung_xor32 8 0x0300f00f (e32_s1 v) i, c3_32_m2_bit i, e32_s1_bit v i, e32_s1_bit v (i - 8))
+
+e32_s3_bit : (v i : ℕ) → test_bit (e32_s3 v) i ≡ (f_c3_32_m3 i && test_bit v (i / 6 * 2 + i % 6))
+e32_s3_bit v i =
+    grind (rung_xor32 4 0x030c30c3 (e32_s2 v) i, c3_32_m3_bit i, e32_s2_bit v i, e32_s2_bit v (i - 4))
+
+e32_s4_bit : (v i : ℕ) → test_bit (e32_s4 v) i ≡ (f_c3_32_m4 i && test_bit v (i / 3))
+e32_s4_bit v i =
+    grind (rung_xor32 2 0x09249249 (e32_s3 v) i, c3_32_m4_bit i, e32_s3_bit v i, e32_s3_bit v (i - 2))
+
+pub expand2_u32_eq_dilate3 : (v : ℕ) → expand2_u32 v ≡ dilate3 10 v
+expand2_u32_eq_dilate3 v = eq_of_test_bit-eq _ _ (λ i.
+    e32_s4_bit v i ∙ grind (test_bit_dilate3 10 v i))
+
+-- ============================================================
+-- Round trips: decoding an interleave returns each coordinate, truncated to its width.
+-- ============================================================
+pub compact2_dilate2 : (k x : ℕ) → compact2 k (dilate2 k x) ≡ x % 2 ^ k
+compact2_dilate2 k x = eq_of_test_bit-eq _ _ (λ i.
+    test_bit_compact2 k (dilate2 k x) i
+    ∙ grind (test_bit_dilate2 k x (2 * i), test_bit-mod-two-pow k x i))
+
+pub compact3_dilate3 : (k x : ℕ) → compact3 k (dilate3 k x) ≡ x % 2 ^ k
+compact3_dilate3 k x = eq_of_test_bit-eq _ _ (λ i.
+    test_bit_compact3 k (dilate3 k x) i
+    ∙ grind (test_bit_dilate3 k x (3 * i), test_bit-mod-two-pow k x i))
+
+pub deinterleave2 : (x y : ℕ)
+    → (compact2 32 (interleave2 x y / 2) ≡ x % 2 ^ 32) × (compact2 32 (interleave2 x y) ≡ y % 2 ^ 32)
+deinterleave2 x y =
+    (eq_of_test_bit-eq _ _ (λ i.
+        test_bit_compact2 32 (interleave2 x y / 2) i
+        ∙ grind (test_bit-div-two, test_bit_interleave2 x y (2 * i + 1), test_bit-mod-two-pow 32 x i)),
+     eq_of_test_bit-eq _ _ (λ i.
+        test_bit_compact2 32 (interleave2 x y) i
+        ∙ grind (test_bit_interleave2 x y (2 * i), test_bit-mod-two-pow 32 y i)))
+
+pub deinterleave3 : (x y z : ℕ)
+    → (compact3 21 (interleave3 x y z / 2 ^ 2) ≡ x % 2 ^ 21)
+      × (compact3 21 (interleave3 x y z / 2 ^ 1) ≡ y % 2 ^ 21)
+      × (compact3 21 (interleave3 x y z) ≡ z % 2 ^ 21)
+deinterleave3 x y z =
+    (eq_of_test_bit-eq _ _ (λ i.
+        test_bit_compact3 21 (interleave3 x y z / 2 ^ 2) i
+        ∙ grind (test_bit-div-two-pow 2, test_bit_interleave3 x y z (2 + 3 * i), test_bit-mod-two-pow 21 x i)),
+     eq_of_test_bit-eq _ _ (λ i.
+        test_bit_compact3 21 (interleave3 x y z / 2 ^ 1) i
+        ∙ grind (test_bit-div-two-pow 1, test_bit_interleave3 x y z (1 + 3 * i), test_bit-mod-two-pow 21 y i)),
+     eq_of_test_bit-eq _ _ (λ i.
+        test_bit_compact3 21 (interleave3 x y z) i
+        ∙ grind (test_bit_interleave3 x y z (3 * i), test_bit-mod-two-pow 21 z i)))
+
+-- The top set bit of a (k+1)-bit dilation is at most 3k, so there is room to shift it by 2.
+pub dilate3_suc_lt : (k n : ℕ) → dilate3 (suc k) n < 2 ^ (3 * k + 1)
+dilate3_suc_lt zero n = bit_or-lt-two-pow 1 (n % 2) (0 * 8) omega omega
+dilate3_suc_lt (suc k) n =
+    let ih = dilate3_suc_lt k (n / 2) in
+    let lo : n % 2 < 2 ^ (3 * suc k + 1) = grind (two-pow-lt-two-pow 1 (3 * suc k + 1) omega) in
+    let hi : dilate3 (suc k) (n / 2) * 2 ^ 3 < 2 ^ (3 * suc k + 1) =
+      mul-two-pow-lt-two-pow (3 * k + 1) 3 (3 * suc k + 1) (dilate3 (suc k) (n / 2)) ih omega in
+    bit_or-lt-two-pow (3 * suc k + 1) (n % 2) (dilate3 (suc k) (n / 2) * 8) lo hi
+
+-- Dilating one more bit changes nothing when that bit is clear.
+pub dilate3_widen : (k z : ℕ) → z < 2 ^ k → dilate3 (suc k) z ≡ dilate3 k z
+dilate3_widen k z hz = eq_of_test_bit-eq _ _ (λ i.
+    let cases : (i / 3 < k) ⊎ (k ≤ i / 3) = omega in
+    elim cases [
+      | inl lt ↦ grind only (test_bit_dilate3 (suc k) z i, test_bit_dilate3 k z i, lt)
+      | inr ge ↦
+          let off = test_bit_of_lt-two-pow k z (i / 3) hz ge in
+          grind only (test_bit_dilate3 (suc k) z i, test_bit_dilate3 k z i, off)
+    ])
+
+-- 63-bit `morton64_spec` keeps 21 bits of z where `interleave3` keeps 22.
+pub morton64_spec_eq_interleave3 : (x y z : ℕ) → z < 2 ^ 21 → morton64_spec x y z ≡ interleave3 x y z
+morton64_spec_eq_interleave3 x y z hz =
+    let bx : dilate3 21 x < 2 ^ 61 = dilate3_suc_lt 20 x in
+    let by_ : dilate3 21 y < 2 ^ 61 = dilate3_suc_lt 20 y in
+    let sx : shl64 (dilate3 21 x) 2 ≡ dilate3 21 x * 4 = omega only bx in
+    let sy : shl64 (dilate3 21 y) 1 ≡ dilate3 21 y * 2 = omega only by_ in
+    rw (expand2_u64_eq_dilate3 x, expand2_u64_eq_dilate3 y, expand2_u64_eq_dilate3 z)
+      (ap (λ u. bit_or (bit_or u (shl64 (dilate3 21 y) 1)) (dilate3 21 z)) sx
+       ∙ ap (λ u. bit_or (bit_or (dilate3 21 x * 4) u) (dilate3 21 z)) sy
+       ∙ ap (bit_or (bit_or (dilate3 21 x * 4) (dilate3 21 y * 2))) (sym (dilate3_widen 21 z hz)))
+
+-- The shipped decoder ladder inverts the shipped encoder on 21-bit coordinates.
+pub morton64_decode : (x y z : ℕ) → x < 2 ^ 21 → y < 2 ^ 21 → z < 2 ^ 21
+    → (compact3_magic64 (morton64_spec x y z / 2 ^ 2) ≡ x)
+      × (compact3_magic64 (morton64_spec x y z / 2 ^ 1) ≡ y)
+      × (compact3_magic64 (morton64_spec x y z) ≡ z)
+morton64_decode x y z hx hy hz =
+    let m = morton64_spec_eq_interleave3 x y z hz in
+    let d = deinterleave3 x y z in
+    (compact3_magic64_eq _ ∙ ap (λ w. compact3 21 (w / 2 ^ 2)) m ∙ d.0 ∙ mod-eq_of_lt hx,
+     compact3_magic64_eq _ ∙ ap (λ w. compact3 21 (w / 2 ^ 1)) m ∙ d.1 ∙ mod-eq_of_lt hy,
+     compact3_magic64_eq _ ∙ ap (compact3 21) m ∙ d.2 ∙ mod-eq_of_lt hz)

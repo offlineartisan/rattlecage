@@ -1,0 +1,307 @@
+-- SPDX-License-Identifier: MIT
+-- Scatter/gather sparse dot product ≡ two-pointer merge, bit for bit: x is written to a dense
+-- buffer once, and then every y costs one multiply-add per stored entry with no compares. The
+-- extra zero products are harmless because the accumulator is never -0 (SignedZero).
+-- Promoted from permissive proofs (`libsvm` 3e32ab8b BSD-3-Clause).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Lemmas.SignedZero use
+    add_preserves_not_neg_zero, add_signed_zero, canon_add, mul_pos_zero_finite
+from Rattle.dsp_core.specs.SparseDot use
+    all_finite, gather_dot_from, index_ascending, index_bounded, lookup_from, merge_dot_from,
+    not_neg_zero, pos_zero, sparse_dot_spec
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Fits use add-fits, mul-fits
+from RattleTriples.Tests use T
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub merge_dot_fuel : (f : Format) (ix iy : List ℕ) (vx vy : List Float) (i j : ℕ) (acc : Float) (f1 f2 : ℕ)
+    → (length ix - i) + (length iy - j) ≤ f1
+    → (length ix - i) + (length iy - j) ≤ f2
+    → merge_dot_from f ix iy vx vy i j acc f1 ≡ merge_dot_from f ix iy vx vy i j acc f2
+merge_dot_fuel f ix iy vx vy i j acc zero zero _ _ = refl
+merge_dot_fuel f ix iy vx vy i j acc zero (suc f2) h1 _ =
+    let stop : (ltb i (length ix) && ltb j (length iy)) ≡ false = grind_qf only h1 in
+    grind_qf only stop
+merge_dot_fuel f ix iy vx vy i j acc (suc f1) zero _ h2 =
+    let stop : (ltb i (length ix) && ltb j (length iy)) ≡ false = grind_qf only h2 in
+    grind_qf only stop
+merge_dot_fuel f ix iy vx vy i j acc (suc f1) (suc f2) h1 h2 =
+    let cases : ((i < length ix) × (j < length iy)) ⊎ ((length ix ≤ i) ⊎ (length iy ≤ j)) = omega in
+    elim cases [
+      | inl (hi, hj) ↦
+          let btrue : (ltb i (length ix) && ltb j (length iy)) ≡ true = grind_qf only (hi, hj) in
+          let ih_eq = merge_dot_fuel f ix iy vx vy (suc i) (suc j)
+            (add f acc (mul f (get_or vx i pos_zero) (get_or vy j pos_zero))) f1 f2
+            (omega only (h1, hi, hj)) (omega only (h2, hi, hj)) in
+          let ih_lt = merge_dot_fuel f ix iy vx vy (suc i) j acc f1 f2
+            (omega only (h1, hi, hj)) (omega only (h2, hi, hj)) in
+          let ih_gt = merge_dot_fuel f ix iy vx vy i (suc j) acc f1 f2
+            (omega only (h1, hi, hj)) (omega only (h2, hi, hj)) in
+          grind_qf only (btrue, ih_eq, ih_lt, ih_gt)
+      | inr done ↦
+          let bfalse : (ltb i (length ix) && ltb j (length iy)) ≡ false = grind_qf only done in
+          grind_qf only bfalse
+    ]
+
+pub merge_step_eq : (f : Format) (ix iy : List ℕ) (vx vy : List Float) (i j : ℕ) (acc : Float)
+    → i < length ix → j < length iy → get_or ix i 0 ≡ get_or iy j 0
+    → merge_dot_from f ix iy vx vy (i + 1) (j + 1)
+        (add f acc (mul f (get_or vx i pos_zero) (get_or vy j pos_zero)))
+        ((length ix - (i + 1)) + (length iy - (j + 1)))
+      ≡ merge_dot_from f ix iy vx vy i j acc ((length ix - i) + (length iy - j))
+merge_step_eq f ix iy vx vy i j acc hi hj eq_ij =
+    let fuel = (length ix - i) + (length iy - j) in
+    let f_eq : fuel ≡ suc ((length ix - suc i) + (length iy - j)) = omega only (hi, hj) in
+    let unfold1 : merge_dot_from f ix iy vx vy i j acc fuel
+        ≡ merge_dot_from f ix iy vx vy (suc i) (suc j)
+            (add f acc (mul f (get_or vx i pos_zero) (get_or vy j pos_zero)))
+            ((length ix - suc i) + (length iy - j)) =
+      rw f_eq (grind_qf only (hi, hj, eq_ij)) in
+    let fuel_eq = merge_dot_fuel f ix iy vx vy (suc i) (suc j)
+      (add f acc (mul f (get_or vx i pos_zero) (get_or vy j pos_zero)))
+      ((length ix - suc i) + (length iy - suc j))
+      ((length ix - suc i) + (length iy - j))
+      (omega only (hi, hj)) (omega only (hi, hj)) in
+    let si : i + 1 ≡ suc i = omega in
+    let sj : j + 1 ≡ suc j = omega in
+    rw (si, sj) (fuel_eq ∙ sym unfold1)
+
+pub merge_step_lt : (f : Format) (ix iy : List ℕ) (vx vy : List Float) (i j : ℕ) (acc : Float)
+    → i < length ix → j < length iy → get_or ix i 0 < get_or iy j 0
+    → merge_dot_from f ix iy vx vy (i + 1) j acc ((length ix - (i + 1)) + (length iy - j))
+      ≡ merge_dot_from f ix iy vx vy i j acc ((length ix - i) + (length iy - j))
+merge_step_lt f ix iy vx vy i j acc hi hj lt_ij =
+    let fuel = (length ix - i) + (length iy - j) in
+    let f_eq : fuel ≡ suc ((length ix - suc i) + (length iy - j)) = omega only (hi, hj) in
+    let unfold1 : merge_dot_from f ix iy vx vy i j acc fuel
+        ≡ merge_dot_from f ix iy vx vy (suc i) j acc ((length ix - suc i) + (length iy - j)) =
+      rw f_eq (grind_qf only (hi, hj, lt_ij)) in
+    let si : i + 1 ≡ suc i = omega in
+    rw si (sym unfold1)
+
+pub merge_step_gt : (f : Format) (ix iy : List ℕ) (vx vy : List Float) (i j : ℕ) (acc : Float)
+    → i < length ix → j < length iy → get_or iy j 0 < get_or ix i 0
+    → merge_dot_from f ix iy vx vy i (j + 1) acc ((length ix - i) + (length iy - (j + 1)))
+      ≡ merge_dot_from f ix iy vx vy i j acc ((length ix - i) + (length iy - j))
+merge_step_gt f ix iy vx vy i j acc hi hj gt_ij =
+    let fuel = (length ix - i) + (length iy - j) in
+    let f_eq : fuel ≡ suc ((length ix - i) + (length iy - suc j)) = omega only (hi, hj) in
+    let unfold1 : merge_dot_from f ix iy vx vy i j acc fuel
+        ≡ merge_dot_from f ix iy vx vy i (suc j) acc ((length ix - i) + (length iy - suc j)) =
+      rw f_eq (grind_qf only (hi, hj, gt_ij)) in
+    let sj : j + 1 ≡ suc j = omega in
+    rw sj (sym unfold1)
+
+pub lookup_absent : (ix : List ℕ) (vx : List Float) (k p : ℕ)
+    → ((i : ℕ) → i < k → get_or ix i 0 ≢ p)
+    → lookup_from ix vx k p ≡ pos_zero
+lookup_absent _ _ zero _ _ = refl
+lookup_absent ix vx (suc k) p absent =
+    let ne : get_or ix k 0 ≢ p = absent k omega in
+    let eqf : eqb (get_or ix k 0) p ≡ false = grind_qf only ne in
+    rw eqf (lookup_absent ix vx k p (λ i hi. absent i (omega only hi)))
+
+pub lookup_hit : (ix : List ℕ) (vx : List Float) (k i p : ℕ)
+    → index_ascending ix → k ≤ length ix → i < k → get_or ix i 0 ≡ p
+    → lookup_from ix vx k p ≡ get_or vx i pos_zero
+lookup_hit _ _ zero _ _ _ _ hi _ = absurd (omega only hi)
+lookup_hit ix vx (suc k) i p asc kle hi eq_ip =
+    let cases : (i ≡ k) ⊎ (i < k) = omega only hi in
+    elim cases [
+      | inl ik ↦
+          let eq_kp : get_or ix k 0 ≡ p = rw (sym ik) eq_ip in
+          let eqt : eqb (get_or ix k 0) p ≡ true = grind_qf only eq_kp in
+          rw (eqt, ik) refl
+      | inr ilt ↦
+          let lt_val : get_or ix i 0 < get_or ix k 0 = asc i k ilt (omega only kle) in
+          let eqf : eqb (get_or ix k 0) p ≡ false = grind_qf only (lt_val, eq_ip) in
+          rw eqf (lookup_hit ix vx k i p asc (omega only kle) ilt eq_ip)
+    ]
+
+pub gather_miss_tail : (f : Format) (buf : List Float) (ix iy : List ℕ) (vx vy : List Float)
+    → length iy ≡ length vy
+    → index_ascending iy → index_bounded (length buf) iy → all_finite vy
+    → ((p : ℕ) → p < length buf → get_or buf p pos_zero ≡ lookup_from ix vx (length ix) p)
+    → (rem j : ℕ) (acc : Float)
+    → j ≤ length iy → length iy - j ≡ rem
+    → T (fits f acc) → not_neg_zero acc → canonicalize acc ≡ acc
+    → (j < length iy → (a : ℕ) → a < length ix → get_or ix a 0 < get_or iy j 0)
+    → gather_dot_from f buf iy vy j acc rem ≡ acc
+gather_miss_tail f _ _ _ _ _ _ _ _ _ _ zero _ _ _ _ _ _ _ _ = refl
+gather_miss_tail f buf ix iy vx vy len_y asc_y bnd_y fin_y buf_ok (suc rem) j acc hj hrem fit_acc nnz_acc can_acc all_lt =
+    let hj_lt : j < length iy = omega only (hj, hrem) in
+    let p = get_or iy j 0 in
+    let b_p : get_or buf p pos_zero ≡ pos_zero =
+      buf_ok p (bnd_y j hj_lt)
+      ∙ lookup_absent ix vx (length ix) p (λ a ha eq_ap. omega only (all_lt hj_lt a ha, eq_ap)) in
+    let (t, mul_z) = mul_pos_zero_finite f (get_or vy j pos_zero) (fin_y j (omega only (hj_lt, len_y))) in
+    let step_acc : add f acc (mul f (get_or buf p pos_zero) (get_or vy j pos_zero)) ≡ acc =
+      ap (λ u. add f acc (mul f u (get_or vy j pos_zero))) b_p
+      ∙ ap (add f acc) mul_z
+      ∙ add_signed_zero f acc t fit_acc nnz_acc
+      ∙ can_acc in
+    let next_lt : suc j < length iy → (a : ℕ) → a < length ix → get_or ix a 0 < get_or iy (suc j) 0 =
+      λ hsj a ha. omega only (all_lt hj_lt a ha, asc_y j (suc j) omega hsj) in
+    let ih = gather_miss_tail f buf ix iy vx vy len_y asc_y bnd_y fin_y buf_ok rem (suc j) acc
+      (omega only hj_lt) (omega only (hj_lt, hrem)) fit_acc nnz_acc can_acc next_lt in
+    let l1 : ltb j (length iy) ≡ true = grind_qf only hj_lt in
+    rw (l1, step_acc) ih
+
+pub gather_eq_merge : (f : Format) (buf : List Float) (ix iy : List ℕ) (vx vy : List Float)
+    → length iy ≡ length vy
+    → index_ascending ix → index_ascending iy
+    → index_bounded (length buf) iy → all_finite vy
+    → ((p : ℕ) → p < length buf → get_or buf p pos_zero ≡ lookup_from ix vx (length ix) p)
+    → (fuel i j : ℕ) (acc : Float)
+    → i ≤ length ix → j ≤ length iy
+    → (length ix - i) + (length iy - j) ≤ fuel
+    → T (fits f acc) → not_neg_zero acc → canonicalize acc ≡ acc
+    → (j < length iy → (a : ℕ) → a < i → get_or ix a 0 < get_or iy j 0)
+    → gather_dot_from f buf iy vy j acc (length iy - j)
+      ≡ merge_dot_from f ix iy vx vy i j acc ((length ix - i) + (length iy - j))
+gather_eq_merge f buf ix iy vx vy _ _ _ _ _ _ zero i j acc hi hj hfuel _ _ _ _ =
+    let g0 : length iy - j ≡ 0 = omega only (hi, hj, hfuel) in
+    let m0 : (length ix - i) + (length iy - j) ≡ 0 = omega only (hi, hj, hfuel) in
+    rw (m0, g0) refl
+gather_eq_merge f buf ix iy vx vy len_y asc_x asc_y bnd_y fin_y buf_ok (suc fuel) i j acc hi hj hfuel fit_acc nnz_acc can_acc below =
+    let cj : (j ≡ length iy) ⊎ (j < length iy) = omega only hj in
+    elim cj [
+      | inl j_end ↦
+          let g0 : length iy - j ≡ 0 = omega only j_end in
+          let m_stop : merge_dot_from f ix iy vx vy i j acc ((length ix - i) + (length iy - j)) ≡ acc =
+            let mf = (length ix - i) + (length iy - j) in
+            let cz : (mf ≡ 0) ⊎ ((mf' : ℕ) × (mf ≡ suc mf')) =
+              let c : (mf ≡ 0) ⊎ (0 < mf) = omega in
+              elim c [ inl z ↦ inl z | inr p ↦ inr (mf - 1, omega only p) ] in
+            elim cz [
+              | inl z ↦ rw z refl
+              | inr (mf', eq_mf) ↦
+                  let fl : ltb j (length iy) ≡ false = grind_qf only j_end in
+                  rw eq_mf (grind_qf only fl)
+            ] in
+          ap (gather_dot_from f buf iy vy j acc) g0 ∙ sym m_stop
+      | inr hj_lt ↦
+          let ci : (i ≡ length ix) ⊎ (i < length ix) = omega only hi in
+          elim ci [
+            | inl i_end ↦
+                let tail_eq = gather_miss_tail f buf ix iy vx vy len_y asc_y bnd_y fin_y buf_ok
+                  (length iy - j) j acc hj refl fit_acc nnz_acc can_acc
+                  (λ hlt a ha. below hlt a (rw i_end ha)) in
+                let m_stop : merge_dot_from f ix iy vx vy i j acc ((length ix - i) + (length iy - j)) ≡ acc =
+                  let f_eq : (length ix - i) + (length iy - j) ≡ suc (length iy - suc j) = omega only (i_end, hj_lt) in
+                  let fl : ltb i (length ix) ≡ false = grind_qf only i_end in
+                  rw f_eq (grind_qf only fl) in
+                tail_eq ∙ sym m_stop
+            | inr hi_lt ↦
+                let a = get_or ix i 0 in
+                let b = get_or iy j 0 in
+                let ord : (a ≡ b) ⊎ (a < b) ⊎ (b < a) = omega in
+                elim ord [
+                  | inl eq_ab ↦
+                      let b_hit : get_or buf b pos_zero ≡ get_or vx i pos_zero =
+                        buf_ok b (bnd_y j hj_lt)
+                        ∙ lookup_hit ix vx (length ix) i b asc_x omega hi_lt eq_ab in
+                      let prod = mul f (get_or vx i pos_zero) (get_or vy j pos_zero) in
+                      let acc' = add f acc prod in
+                      let g_unfold : gather_dot_from f buf iy vy j acc (length iy - j)
+                          ≡ gather_dot_from f buf iy vy (suc j) acc' (length iy - suc j) =
+                        let gf : length iy - j ≡ suc (length iy - suc j) = omega only hj_lt in
+                        let l1 : ltb j (length iy) ≡ true = grind_qf only hj_lt in
+                        rw (gf, l1, b_hit) refl in
+                      let next_below : suc j < length iy → (k : ℕ) → k < suc i → get_or ix k 0 < get_or iy (suc j) 0 =
+                        λ hsj k hk.
+                          let kc : (k ≡ i) ⊎ (k < i) = omega only hk in
+                          elim kc [
+                            | inl keq ↦
+                                let k_val : get_or ix k 0 ≡ b = ap (λ idx. get_or ix idx 0) keq ∙ eq_ab in
+                                omega only (k_val, asc_y j (suc j) omega hsj)
+                            | inr klt ↦ omega only (below hj_lt k klt, asc_y j (suc j) omega hsj)
+                          ] in
+                      let fit_prod : T (fits f prod) =
+                        mul-fits f (get_or vx i pos_zero) (get_or vy j pos_zero) in
+                      let fit_acc' : T (fits f acc') = add-fits f acc prod in
+                      let nnz_acc' : not_neg_zero acc' = add_preserves_not_neg_zero f acc prod fit_acc fit_prod nnz_acc in
+                      let can_acc' : canonicalize acc' ≡ acc' = canon_add f acc prod in
+                      let ih = gather_eq_merge f buf ix iy vx vy len_y asc_x asc_y bnd_y fin_y buf_ok
+                        fuel (suc i) (suc j) acc' (omega only hi_lt) (omega only hj_lt)
+                        (omega only (hi_lt, hj_lt, hfuel)) fit_acc' nnz_acc' can_acc' next_below in
+                      let m_step = merge_step_eq f ix iy vx vy i j acc hi_lt hj_lt eq_ab in
+                      let si : i + 1 ≡ suc i = omega in
+                      let sj : j + 1 ≡ suc j = omega in
+                      g_unfold ∙ ih ∙ rw (sym si, sym sj) m_step
+                  | inr (inl lt_ab) ↦
+                      let next_below : j < length iy → (k : ℕ) → k < suc i → get_or ix k 0 < get_or iy j 0 =
+                        λ hlt k hk.
+                          let kc : (k ≡ i) ⊎ (k < i) = omega only hk in
+                          elim kc [
+                            | inl keq ↦ rw keq lt_ab
+                            | inr klt ↦ below hlt k klt
+                          ] in
+                      let ih = gather_eq_merge f buf ix iy vx vy len_y asc_x asc_y bnd_y fin_y buf_ok
+                        fuel (suc i) j acc (omega only hi_lt) hj
+                        (omega only (hi_lt, hfuel)) fit_acc nnz_acc can_acc next_below in
+                      let m_step = merge_step_lt f ix iy vx vy i j acc hi_lt hj_lt lt_ab in
+                      let si : i + 1 ≡ suc i = omega in
+                      ih ∙ rw (sym si) m_step
+                  | inr (inr gt_ab) ↦
+                      let b_miss : get_or buf b pos_zero ≡ pos_zero =
+                        buf_ok b (bnd_y j hj_lt)
+                        ∙ lookup_absent ix vx (length ix) b (λ k hk eq_kb.
+                            let kc : (k < i) ⊎ (k ≡ i) ⊎ (i < k) = omega in
+                            elim kc [
+                              | inl klt ↦ omega only (below hj_lt k klt, eq_kb)
+                              | inr (inl keq) ↦ omega only (gt_ab, eq_kb, ap (λ idx. get_or ix idx 0) keq)
+                              | inr (inr kgt) ↦ omega only (gt_ab, asc_x i k kgt hk, eq_kb)
+                            ]) in
+                      let (t, mul_z) = mul_pos_zero_finite f (get_or vy j pos_zero) (fin_y j (omega only (hj_lt, len_y))) in
+                      let step_acc : add f acc (mul f (get_or buf b pos_zero) (get_or vy j pos_zero)) ≡ acc =
+                        ap (λ u. add f acc (mul f u (get_or vy j pos_zero))) b_miss
+                        ∙ ap (add f acc) mul_z
+                        ∙ add_signed_zero f acc t fit_acc nnz_acc
+                        ∙ can_acc in
+                      let g_unfold : gather_dot_from f buf iy vy j acc (length iy - j)
+                          ≡ gather_dot_from f buf iy vy (suc j) acc (length iy - suc j) =
+                        let gf : length iy - j ≡ suc (length iy - suc j) = omega only hj_lt in
+                        let l1 : ltb j (length iy) ≡ true = grind_qf only hj_lt in
+                        rw (gf, l1, step_acc) refl in
+                      let next_below : suc j < length iy → (k : ℕ) → k < i → get_or ix k 0 < get_or iy (suc j) 0 =
+                        λ hsj k hk. omega only (below hj_lt k hk, asc_y j (suc j) omega hsj) in
+                      let ih = gather_eq_merge f buf ix iy vx vy len_y asc_x asc_y bnd_y fin_y buf_ok
+                        fuel i (suc j) acc hi (omega only hj_lt)
+                        (omega only (hj_lt, hfuel)) fit_acc nnz_acc can_acc next_below in
+                      let m_step = merge_step_gt f ix iy vx vy i j acc hi_lt hj_lt gt_ab in
+                      let sj : j + 1 ≡ suc j = omega in
+                      g_unfold ∙ ih ∙ rw (sym sj) m_step
+                ]
+          ]
+    ]
+
+fits_pos_zero : (f : Format) → T (fits f pos_zero)
+unfolding fits
+fits_pos_zero binary32 = tt
+fits_pos_zero binary64 = tt
+
+-- The whole dot product, from index 0 and an accumulator of +0.
+pub gather_dot_eq_sparse_dot : (f : Format) (buf : List Float) (ix iy : List ℕ) (vx vy : List Float)
+    → length iy ≡ length vy
+    → index_ascending ix → index_ascending iy
+    → index_bounded (length buf) iy → all_finite vy
+    → ((p : ℕ) → p < length buf → get_or buf p pos_zero ≡ lookup_from ix vx (length ix) p)
+    → gather_dot_from f buf iy vy 0 pos_zero (length iy) ≡ sparse_dot_spec f ix iy vx vy
+gather_dot_eq_sparse_dot f buf ix iy vx vy len_y asc_x asc_y bnd_y fin_y buf_ok =
+    let sx : length ix - 0 ≡ length ix = omega in
+    let sy : length iy - 0 ≡ length iy = omega in
+    let whole = gather_eq_merge f buf ix iy vx vy len_y asc_x asc_y bnd_y fin_y buf_ok
+      (length ix + length iy) 0 0 pos_zero omega omega omega
+      (fits_pos_zero f) (λ eq. grind_qf only eq) refl (λ _ _ h. absurd (omega only h)) in
+    ap (gather_dot_from f buf iy vy 0 pos_zero) (sym sy)
+    ∙ whole
+    ∙ ap (merge_dot_from f ix iy vx vy 0 0 pos_zero) (ap (λ n. n + (length iy - 0)) sx ∙ ap (λ n. length ix + n) sy)

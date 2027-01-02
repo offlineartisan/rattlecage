@@ -61,3 +61,12 @@ pub mod Hadamard
 pub mod ColorAlpha
 pub mod Varint
 pub mod RayTriangle
+pub mod FloatSymmetry
+pub mod SignedZero
+pub mod SparseDot
+pub mod BitDilate
+pub mod BitTranspose
+pub mod KeyOrder
+pub mod NearestPrune
+pub mod WrappingSum
+pub mod AsciiBits

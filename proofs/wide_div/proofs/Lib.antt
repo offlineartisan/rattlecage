@@ -1,0 +1,1074 @@
+-- SPDX-License-Identifier: MIT
+-- The division kernels meet their contracts.
+-- Promoted from permissive proofs (`primitive_fixed_point_decimal` 4f8ba68c MIT).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Norm
+pub mod Recip
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, cond, eqb, false, inl, inr, leb, ltb, not, pos, refl, true, ℕ, ℤ, ⊤,
+    ◌%◌, ◌*◌, ◌*ℤ◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.wide_div.crate.needs use
+    div_2by1-returns-goal,
+    div_digit_direct-returns-goal,
+    div_digit_recip-returns-goal,
+    div_rem_direct-div_digit_direct-q0-requires-goal,
+    div_rem_direct-div_digit_direct-q1-requires-goal,
+    div_rem_direct-overflow_add-dn-goal,
+    div_rem_direct-returns-goal,
+    div_rem_recip-div_digit_recip-q1-requires-goal,
+    div_rem_recip-overflow_add-dn-goal,
+    div_rem_recip-reciprocal_2by1-v-requires-goal,
+    div_rem_recip-returns-goal,
+    div_rem_u64_direct-returns-goal,
+    div_rem_u64_recip-div_2by1-q1-requires-goal,
+    div_rem_u64_recip-overflow_add-n2-goal,
+    div_rem_u64_recip-reciprocal_2by1-v-requires-goal,
+    div_rem_u64_recip-returns-goal,
+    reciprocal_2by1-overflow_add-result-goal,
+    reciprocal_2by1-overflow_mul-v1-2-goal,
+    reciprocal_2by1-overflow_mul-v2-2-goal,
+    reciprocal_2by1-overflow_sub-v1-2-goal,
+    reciprocal_2by1-overflow_sub-v1-goal,
+    reciprocal_2by1-overflow_sub-v2-goal,
+    reciprocal_2by1-returns-goal
+from Rattle.wide_div.crate.proofs.Norm use
+    lz64-norm, mul-mono, pow2-pos, shift-pair-lemma, two-digit-combine, unnorm-div-rem
+from Rattle.wide_div.crate.proofs.Recip use mg3-stage1, mg3-stage23
+from Rattle.wide_div.specs use IsRecip2By1
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+-- Helper: (b - c) * a + c * a = b * a when c <= b
+pub sub-mul-add : (a b c : ℕ) → c ≤ b → (b - c) * a + c * a ≡ b * a
+sub-mul-add a b c hcb =
+  let h : (b - c) + c ≡ b = omega (hcb) in
+  let e1 : ((b - c) + c) * a ≡ b * a = ap (λ x. x * a) h in
+  grind (e1)
+
+-- Helper: a * (b - c) + a * c = a * b when c <= b
+pub mul-sub-add : (a b c : ℕ) → c ≤ b → a * (b - c) + a * c ≡ a * b
+mul-sub-add a b c hcb =
+  let h : (b - c) + c ≡ b = omega (hcb) in
+  let e1 : a * ((b - c) + c) ≡ a * b = ap (λ x. a * x) h in
+  grind (e1)
+
+-- Helper: (k * m + x) % m == x % m when 0 < m
+pub add-mul-mod : (k x m : ℕ) → 0 < m → (k * m + x) % m ≡ x % m
+add-mul-mod k x m hm =
+  let q : ℕ = x / m in
+  let r : ℕ = x % m in
+  let hx : x ≡ q * m + r = omega (hm) in
+  let hr : r < m = omega (hm) in
+  let hsum : k * m + x ≡ (k + q) * m + r = grind (hx) in
+  let hdiv : (k * m + x) / m ≡ k + q =
+    let hlo : (k + q) * m ≤ k * m + x = omega (hsum) in
+    let hhi : k * m + x < (k + q + 1) * m =
+      let e : (k + q + 1) * m ≡ (k + q) * m + m = grind in
+      omega (hsum, hr, e) in
+    let h1 : k + q ≤ (k * m + x) / m = grind (hlo, hm) in
+    let h2 : (k * m + x) / m < k + q + 1 = grind (hhi, hm) in
+    omega (h1, h2) in
+  let hmod : (k * m + x) ≡ ((k * m + x) / m) * m + (k * m + x) % m = omega (hm) in
+  let hmul : ((k * m + x) / m) * m ≡ (k + q) * m = ap (λ t. t * m) hdiv in
+  omega (hsum, hmod, hmul)
+
+-- Helper: (a % m) * b % m == (a * b) % m
+pub mod-mul-l : (a b m : ℕ) → 0 < m → ((a % m) * b) % m ≡ (a * b) % m
+mod-mul-l a b m hm =
+  let q : ℕ = a / m in
+  let r : ℕ = a % m in
+  let ha : a ≡ q * m + r = omega (hm) in
+  let hmul : a * b ≡ (q * b) * m + r * b =
+    let e1 : a * b ≡ (q * m + r) * b = ap (λ x. x * b) ha in
+    grind (e1) in
+  let hrem : ((q * b) * m + r * b) % m ≡ (r * b) % m = add-mul-mod (q * b) (r * b) m hm in
+  sym (ap (λ x. x % m) hmul ∙ hrem)
+
+-- ============================================================================
+-- Möller & Granlund Algorithm 3 (reciprocal_2by1)
+-- ============================================================================
+
+pub reciprocal_2by1-overflow_mul-v1-2 {𝓁} : reciprocal_2by1-overflow_mul-v1-2-goal {𝓁}
+reciprocal_2by1-overflow_mul-v1-2 known =
+  let h = mg3-stage1 known.args.d known.d9.result known.d40.result known.recip_v0-v0.result
+    known.requires known.ranges.d known.d9.is known.d40.is known.recip_v0-v0.ensures.value in
+  h.0
+
+pub reciprocal_2by1-overflow_sub-v1 {𝓁} : reciprocal_2by1-overflow_sub-v1-goal {𝓁}
+reciprocal_2by1-overflow_sub-v1 known =
+  let h = mg3-stage1 known.args.d known.d9.result known.d40.result known.recip_v0-v0.result
+    known.requires known.ranges.d known.d9.is known.d40.is known.recip_v0-v0.ensures.value in
+  let hv0_small : known.recip_v0-v0.result * 2 ^ 11 < 2 ^ 64 =
+    omega (known.recip_v0-v0.ensures.value, known.d9.is, known.requires) in
+  omega (h.1, hv0_small)
+
+pub reciprocal_2by1-overflow_sub-v1-2 {𝓁} : reciprocal_2by1-overflow_sub-v1-2-goal {𝓁}
+reciprocal_2by1-overflow_sub-v1-2 known =
+  let h = mg3-stage1 known.args.d known.d9.result known.d40.result known.recip_v0-v0.result
+    known.requires known.ranges.d known.d9.is known.d40.is known.recip_v0-v0.ensures.value in
+  let hv0_small : known.recip_v0-v0.result * 2 ^ 11 < 2 ^ 64 =
+    omega (known.recip_v0-v0.ensures.value, known.d9.is, known.requires) in
+  omega (h.1, hv0_small)
+
+pub reciprocal_2by1-overflow_sub-v2 {𝓁} : reciprocal_2by1-overflow_sub-v2-goal {𝓁}
+reciprocal_2by1-overflow_sub-v2 known =
+  let h = mg3-stage1 known.args.d known.d9.result known.d40.result known.recip_v0-v0.result
+    known.requires known.ranges.d known.d9.is known.d40.is known.recip_v0-v0.ensures.value in
+  let hv0_small : known.recip_v0-v0.result * 2 ^ 11 < 2 ^ 64 =
+    omega (known.recip_v0-v0.ensures.value, known.d9.is, known.requires) in
+  let hv1_eq : known.v1.result ≡ known.recip_v0-v0.result * 2 ^ 11 - (known.recip_v0-v0.result * known.recip_v0-v0.result * known.d40.result) / 2 ^ 40 - 1 =
+    omega (known.v1.is, hv0_small) in
+  let hmul : known.v1.result * known.d40.result ≡ (known.recip_v0-v0.result * 2 ^ 11 - (known.recip_v0-v0.result * known.recip_v0-v0.result * known.d40.result) / 2 ^ 40 - 1) * known.d40.result =
+    ap (λ x. x * known.d40.result) hv1_eq in
+  omega (hmul, h.2.1)
+
+pub reciprocal_2by1-overflow_mul-v2-2 {𝓁} : reciprocal_2by1-overflow_mul-v2-2-goal {𝓁}
+reciprocal_2by1-overflow_mul-v2-2 known =
+  let h = mg3-stage1 known.args.d known.d9.result known.d40.result known.recip_v0-v0.result
+    known.requires known.ranges.d known.d9.is known.d40.is known.recip_v0-v0.ensures.value in
+  let hv0_small : known.recip_v0-v0.result * 2 ^ 11 < 2 ^ 64 =
+    omega (known.recip_v0-v0.ensures.value, known.d9.is, known.requires) in
+  let hv1_eq : known.v1.result ≡ known.recip_v0-v0.result * 2 ^ 11 - (known.recip_v0-v0.result * known.recip_v0-v0.result * known.d40.result) / 2 ^ 40 - 1 =
+    omega (known.v1.is, hv0_small) in
+  let hmul : known.v1.result * (2 ^ 60 - known.v1.result * known.d40.result) ≡
+      (known.recip_v0-v0.result * 2 ^ 11 - (known.recip_v0-v0.result * known.recip_v0-v0.result * known.d40.result) / 2 ^ 40 - 1)
+      * (2 ^ 60 - (known.recip_v0-v0.result * 2 ^ 11 - (known.recip_v0-v0.result * known.recip_v0-v0.result * known.d40.result) / 2 ^ 40 - 1) * known.d40.result) =
+    ap (λ x. x * (2 ^ 60 - x * known.d40.result)) hv1_eq in
+  omega (hmul, h.2.3)
+
+pub reciprocal_2by1-overflow_add-result {𝓁} : reciprocal_2by1-overflow_add-result-goal {𝓁}
+reciprocal_2by1-overflow_add-result known =
+  let h1 = mg3-stage1 known.args.d known.d9.result known.d40.result known.recip_v0-v0.result
+    known.requires known.ranges.d known.d9.is known.d40.is known.recip_v0-v0.ensures.value in
+  let hv0_small : known.recip_v0-v0.result * 2 ^ 11 < 2 ^ 64 =
+    omega (known.recip_v0-v0.ensures.value, known.d9.is, known.requires) in
+  let hv1_eq : known.v1.result ≡ known.recip_v0-v0.result * 2 ^ 11 - (known.recip_v0-v0.result * known.recip_v0-v0.result * known.d40.result) / 2 ^ 40 - 1 =
+    omega (known.v1.is, hv0_small) in
+  let hv1_lt : known.v1.result < 2 ^ 21 = omega (hv1_eq, h1.2.0) in
+  let hv1d_eq : known.v1.result * known.d40.result ≡ (known.recip_v0-v0.result * 2 ^ 11 - (known.recip_v0-v0.result * known.recip_v0-v0.result * known.d40.result) / 2 ^ 40 - 1) * known.d40.result =
+    ap (λ x. x * known.d40.result) hv1_eq in
+  let hv2_eq : known.v2.result ≡ known.v1.result * 2 ^ 13 + (known.v1.result * (2 ^ 60 - known.v1.result * known.d40.result)) / 2 ^ 47 =
+    omega (known.v2.is, hv1_lt) in
+  let he_eq : known.wrapping_add-e.result ≡ ((2 ^ 64 - (known.v2.result * known.d63.result) % 2 ^ 64) % 2 ^ 64 + ((known.v2.result / 2) * known.d0.result) % 2 ^ 64) % 2 ^ 64 =
+    let hdm : ((known.v2.result / 2) * known.d0.result) < 2 ^ 64 =
+      let h1 : known.d0.result ≤ 1 = omega (known.d0.is) in
+      let h2 : (known.v2.result / 2) * known.d0.result ≤ (known.v2.result / 2) * 1 = mul-mono (known.v2.result / 2) known.d0.result (known.v2.result / 2) 1 omega h1 in
+      omega (h2, known.v2.range) in
+    omega (known.wrapping_add-e.ensures.value, known.wrapping_sub.ensures.value, known.wrapping_mul.ensures.value, hdm) in
+  let hv3f_eq : known.v3_full.result ≡ known.v2.result * 2 ^ 31 + (known.v2.result * known.wrapping_add-e.result) / 2 ^ 65 =
+    omega (known.v3_full.is, known.v2.range) in
+  let h23 = mg3-stage23 known.args.d known.d0.result known.d40.result known.d63.result
+    known.v1.result known.v2.result known.wrapping_add-e.result known.v3_full.result known.v3.result
+    known.wrapping_add-p.result known.rem.result
+    known.requires known.ranges.d known.d0.is known.d40.is known.d63.is
+    hv1_lt (omega (hv1d_eq, h1.2.1)) (omega (hv1d_eq, h1.2.2))
+    hv2_eq he_eq hv3f_eq (omega (known.v3.is))
+    known.wrapping_add-p.ensures.value known.rem.is in
+  (h23.0 known.if-rem-d.is).0
+
+pub reciprocal_2by1-returns {𝓁} : reciprocal_2by1-returns-goal {𝓁}
+reciprocal_2by1-returns known =
+  let h1 = mg3-stage1 known.args.d known.d9.result known.d40.result known.recip_v0-v0.result
+    known.requires known.ranges.d known.d9.is known.d40.is known.recip_v0-v0.ensures.value in
+  let hv0_small : known.recip_v0-v0.result * 2 ^ 11 < 2 ^ 64 =
+    omega (known.recip_v0-v0.ensures.value, known.d9.is, known.requires) in
+  let hv1_eq : known.v1.result ≡ known.recip_v0-v0.result * 2 ^ 11 - (known.recip_v0-v0.result * known.recip_v0-v0.result * known.d40.result) / 2 ^ 40 - 1 =
+    omega (known.v1.is, hv0_small) in
+  let hv1_lt : known.v1.result < 2 ^ 21 = omega (hv1_eq, h1.2.0) in
+  let hv1d_eq : known.v1.result * known.d40.result ≡ (known.recip_v0-v0.result * 2 ^ 11 - (known.recip_v0-v0.result * known.recip_v0-v0.result * known.d40.result) / 2 ^ 40 - 1) * known.d40.result =
+    ap (λ x. x * known.d40.result) hv1_eq in
+  let hv2_eq : known.v2.result ≡ known.v1.result * 2 ^ 13 + (known.v1.result * (2 ^ 60 - known.v1.result * known.d40.result)) / 2 ^ 47 =
+    omega (known.v2.is, hv1_lt) in
+  let he_eq : known.wrapping_add-e.result ≡ ((2 ^ 64 - (known.v2.result * known.d63.result) % 2 ^ 64) % 2 ^ 64 + ((known.v2.result / 2) * known.d0.result) % 2 ^ 64) % 2 ^ 64 =
+    let hdm : ((known.v2.result / 2) * known.d0.result) < 2 ^ 64 =
+      let h1 : known.d0.result ≤ 1 = omega (known.d0.is) in
+      let h2 : (known.v2.result / 2) * known.d0.result ≤ (known.v2.result / 2) * 1 = mul-mono (known.v2.result / 2) known.d0.result (known.v2.result / 2) 1 omega h1 in
+      omega (h2, known.v2.range) in
+    omega (known.wrapping_add-e.ensures.value, known.wrapping_sub.ensures.value, known.wrapping_mul.ensures.value, hdm) in
+  let hv3f_eq : known.v3_full.result ≡ known.v2.result * 2 ^ 31 + (known.v2.result * known.wrapping_add-e.result) / 2 ^ 65 =
+    omega (known.v3_full.is, known.v2.range) in
+  let h23 = mg3-stage23 known.args.d known.d0.result known.d40.result known.d63.result
+    known.v1.result known.v2.result known.wrapping_add-e.result known.v3_full.result known.v3.result
+    known.wrapping_add-p.result known.rem.result
+    known.requires known.ranges.d known.d0.is known.d40.is known.d63.is
+    hv1_lt (omega (hv1d_eq, h1.2.1)) (omega (hv1d_eq, h1.2.2))
+    hv2_eq he_eq hv3f_eq (omega (known.v3.is))
+    known.wrapping_add-p.ensures.value known.rem.is in
+  elim known.if-rem-d.branch [
+    | inl way ↦
+      let res = (h23.0 way.if-rem-d.is).1 in
+      let hmul1 : (2 ^ 64 + known.if-rem-d.value) * known.args.d ≡ (2 ^ 64 + (known.v3.result + 1)) * known.args.d =
+        ap (λ x. (2 ^ 64 + x) * known.args.d) way.value-is in
+      let hmul2 : (2 ^ 64 + known.if-rem-d.value + 1) * known.args.d ≡ (2 ^ 64 + (known.v3.result + 1) + 1) * known.args.d =
+        ap (λ x. (2 ^ 64 + x + 1) * known.args.d) way.value-is in
+      (omega (hmul1, res.0), omega (hmul2, res.1))
+    | inr way ↦
+      let res = h23.1 way.if-rem-d.is in
+      let hmul1 : (2 ^ 64 + known.if-rem-d.value) * known.args.d ≡ (2 ^ 64 + known.v3.result) * known.args.d =
+        ap (λ x. (2 ^ 64 + x) * known.args.d) way.value-is in
+      let hmul2 : (2 ^ 64 + known.if-rem-d.value + 1) * known.args.d ≡ (2 ^ 64 + known.v3.result + 1) * known.args.d =
+        ap (λ x. (2 ^ 64 + x + 1) * known.args.d) way.value-is in
+      (omega (hmul1, res.0), omega (hmul2, res.1))
+  ]
+
+-- ============================================================================
+-- Knuth D digit step (shared by div_digit_direct and div_digit_recip)
+-- ============================================================================
+
+pub knuth-step :
+    (hi lo d d1 d0 q rem r0 : ℕ) (borrow : Bool)
+    → 2 ^ 127 ≤ d → d < 2 ^ 128 → hi < d → lo < 2 ^ 64
+    → d1 ≡ d / 2 ^ 64 → d0 ≡ d % 2 ^ 64
+    → q < 2 ^ 64 → q * d1 + rem ≡ hi
+    → ((rem < d1) ⊎ ((q ≡ 2 ^ 64 - 1) × (rem < 2 ^ 64 + d1)))
+    → r0 ≡ (((rem * 2 ^ 64) % 2 ^ 128) + lo + 2 ^ 128 - q * d0) % 2 ^ 128
+    → borrow ≡ ltb (((rem * 2 ^ 64) % 2 ^ 128) + lo) (q * d0)
+    → ( (borrow ≡ false → (q * d + r0 ≡ hi * 2 ^ 64 + lo) × (r0 < d))
+      × ((borrow ≡ true × (2 ^ 64 - 1 < rem)) → (q * d + r0 ≡ hi * 2 ^ 64 + lo) × (r0 < d))
+      × ((borrow ≡ true × (rem ≤ 2 ^ 64 - 1)) →
+          let s = (r0 + d) % 2 ^ 128 in
+          let c = leb (2 ^ 128) (r0 + d) in
+          (c ≡ true → ((q - 1) * d + s ≡ hi * 2 ^ 64 + lo) × (s < d) × (1 ≤ q))
+        × (c ≡ false →
+            let s2 = (s + d) % 2 ^ 128 in
+            ((q - 2) * d + s2 ≡ hi * 2 ^ 64 + lo) × (s2 < d) × (2 ≤ q))) )
+knuth-step hi lo d d1 d0 q rem r0 borrow hd_lo hd_hi hhi hlo hd1 hd0 hq hqrem hrem_bound hr0 hbor =
+  let hd_split : d ≡ d1 * 2 ^ 64 + d0 = omega (hd1, hd0) in
+  let hd1_lo : 2 ^ 63 ≤ d1 = omega (hd_lo, hd1) in
+  let hd1_hi : d1 < 2 ^ 64 = omega (hd_hi, hd1) in
+  let hd0_hi : d0 < 2 ^ 64 = omega (hd0) in
+  let hqd0_lt : q * d0 < 2 ^ 128 =
+    let h : q * d0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) = mul-mono q d0 (2 ^ 64 - 1) (2 ^ 64 - 1) omega omega in
+    omega (h) in
+  let hmaster : hi * 2 ^ 64 + lo + q * d0 ≡ q * d + rem * 2 ^ 64 + lo =
+    let e1 : hi * 2 ^ 64 ≡ q * d1 * 2 ^ 64 + rem * 2 ^ 64 = grind_qf (hqrem) in
+    let e2 : q * d ≡ q * d1 * 2 ^ 64 + q * d0 = grind (hd_split) in
+    omega (e1, e2) in
+  let htop_bound : hi * 2 ^ 64 + lo < (q + 1) * d =
+    elim hrem_bound [
+      | inl hlt ↦
+        let h1 : hi + 1 ≤ (q + 1) * d1 = grind_qf (hqrem, hlt) in
+        let h2 : (hi + 1) * 2 ^ 64 ≤ (q + 1) * d1 * 2 ^ 64 = grind_qf (h1) in
+        let h3 : (q + 1) * d1 * 2 ^ 64 ≤ (q + 1) * d = grind_qf (hd_split) in
+        omega (h2, h3, hlo)
+      | inr hmax ↦
+        let h1 : hi + 1 ≤ d = omega (hhi) in
+        let h2 : (hi + 1) * 2 ^ 64 ≤ d * 2 ^ 64 = grind_qf (h1) in
+        let h3 : (q + 1) * d ≡ d * 2 ^ 64 = grind_qf (hmax.0) in
+        omega (h2, h3, hlo)
+    ] in
+  let hqd0_lt_2d : q * d0 < 2 * d =
+    let h1 : q * d0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) = mul-mono q d0 (2 ^ 64 - 1) (2 ^ 64 - 1) omega omega in
+    omega (h1, hd_lo) in
+  let hbot_bound : q * d < hi * 2 ^ 64 + lo + 2 * d = omega (hmaster, hqd0_lt_2d) in
+  let part1 : borrow ≡ false → (q * d + r0 ≡ hi * 2 ^ 64 + lo) × (r0 < d) = λ hb.
+    let hrem_small : rem < 2 ^ 64 =
+      elim hrem_bound [
+        | inl hlt ↦ omega (hlt, hd1_hi)
+        | inr hmax ↦
+          let hcases : (rem < 2 ^ 64) ⊎ (2 ^ 64 ≤ rem) = omega in
+          elim hcases [
+            | inl hs ↦ hs
+            | inr hge ↦
+              let hmod : (rem * 2 ^ 64) % 2 ^ 128 ≡ (rem - 2 ^ 64) * 2 ^ 64 =
+                let hb2 : rem - 2 ^ 64 < 2 ^ 64 = omega (hmax.1, hd1_hi, hge) in
+                let hmul : rem * 2 ^ 64 ≡ 2 ^ 128 + (rem - 2 ^ 64) * 2 ^ 64 = grind_qf (hge) in
+                omega (hmul, hb2) in
+              let hge_qd0 : q * d0 ≤ (rem - 2 ^ 64) * 2 ^ 64 + lo = grind_qf (hbor, hb, hmod) in
+              let hbig : q * d + 2 ^ 128 ≤ hi * 2 ^ 64 + lo = omega (hmaster, hge_qd0, hge) in
+              omega (hbig, htop_bound, hd_hi)
+          ]
+      ] in
+    let hmod : (rem * 2 ^ 64) % 2 ^ 128 ≡ rem * 2 ^ 64 = omega (hrem_small) in
+    let hge_qd0 : q * d0 ≤ rem * 2 ^ 64 + lo = grind_qf (hbor, hb, hmod) in
+    let hr0_eq : r0 ≡ rem * 2 ^ 64 + lo - q * d0 = omega (hr0, hmod, hge_qd0, hrem_small, hlo) in
+    (omega (hmaster, hr0_eq, hge_qd0), omega (hmaster, hr0_eq, hge_qd0, htop_bound)) in
+  let part2 : (borrow ≡ true × (2 ^ 64 - 1 < rem)) → (q * d + r0 ≡ hi * 2 ^ 64 + lo) × (r0 < d) = λ hp.
+    let hge : 2 ^ 64 ≤ rem = omega (hp.1) in
+    let hlt_hi : rem < 2 ^ 64 + d1 =
+      elim hrem_bound [
+        | inl hlt ↦ omega (hlt, hd1_hi)
+        | inr hmax ↦ hmax.1
+      ] in
+    let hmod : (rem * 2 ^ 64) % 2 ^ 128 ≡ (rem - 2 ^ 64) * 2 ^ 64 =
+      let hb2 : rem - 2 ^ 64 < 2 ^ 64 = omega (hlt_hi, hd1_hi, hge) in
+      let hmul : rem * 2 ^ 64 ≡ 2 ^ 128 + (rem - 2 ^ 64) * 2 ^ 64 = grind_qf (hge) in
+      omega (hmul, hb2) in
+    let hlt_qd0 : (rem - 2 ^ 64) * 2 ^ 64 + lo < q * d0 = grind_qf (hbor, hp.0, hmod) in
+    let hr0_eq : r0 ≡ (rem - 2 ^ 64) * 2 ^ 64 + lo + 2 ^ 128 - q * d0 =
+      omega (hr0, hmod, hlt_qd0, hqd0_lt) in
+    let hrem_ge_qd0 : q * d0 ≤ rem * 2 ^ 64 + lo = omega (hge, hqd0_lt) in
+    let hr0_exact : r0 ≡ rem * 2 ^ 64 + lo - q * d0 = omega (hr0_eq, hge, hrem_ge_qd0) in
+    (omega (hmaster, hr0_exact, hrem_ge_qd0), omega (hmaster, hr0_exact, hrem_ge_qd0, htop_bound)) in
+  let part3 : (borrow ≡ true × (rem ≤ 2 ^ 64 - 1)) →
+      let s = (r0 + d) % 2 ^ 128 in
+      let c = leb (2 ^ 128) (r0 + d) in
+      (c ≡ true → ((q - 1) * d + s ≡ hi * 2 ^ 64 + lo) × (s < d) × (1 ≤ q))
+    × (c ≡ false →
+        let s2 = (s + d) % 2 ^ 128 in
+        ((q - 2) * d + s2 ≡ hi * 2 ^ 64 + lo) × (s2 < d) × (2 ≤ q)) = λ hp.
+    let hmod : (rem * 2 ^ 64) % 2 ^ 128 ≡ rem * 2 ^ 64 = omega (hp.1) in
+    let hlt_qd0 : rem * 2 ^ 64 + lo < q * d0 = grind_qf (hbor, hp.0, hmod) in
+    let hq_ge1 : 1 ≤ q =
+      let h0 : q ≡ 0 → ⊥ = λ hz. grind (hz, hlt_qd0) in
+      omega (h0) in
+    let hr0_eq : r0 ≡ rem * 2 ^ 64 + lo + 2 ^ 128 - q * d0 = omega (hr0, hmod, hlt_qd0, hqd0_lt) in
+    let hqd_gt : hi * 2 ^ 64 + lo < q * d = omega (hmaster, hlt_qd0) in
+    let hsub1 : (q - 1) * d + d ≡ q * d = omega (sub-mul-add d q 1 hq_ge1) in
+    let hr0_rel : q * d + r0 ≡ hi * 2 ^ 64 + lo + 2 ^ 128 = omega (hmaster, hr0_eq, hlt_qd0) in
+    let p3a : leb (2 ^ 128) (r0 + d) ≡ true → ((q - 1) * d + (r0 + d) % 2 ^ 128 ≡ hi * 2 ^ 64 + lo) × ((r0 + d) % 2 ^ 128 < d) × (1 ≤ q) = λ hc.
+      let hsum_ge : 2 ^ 128 ≤ r0 + d = grind_qf (hc) in
+      let hs_eq : (r0 + d) % 2 ^ 128 ≡ r0 + d - 2 ^ 128 = omega (hsum_ge, hr0, hd_hi) in
+      let heq : (q - 1) * d + (r0 + d) % 2 ^ 128 ≡ hi * 2 ^ 64 + lo = omega (hr0_rel, hsub1, hs_eq, hsum_ge) in
+      let hlt : (r0 + d) % 2 ^ 128 < d = omega (heq, hqd_gt, hsub1) in
+      (heq, hlt, hq_ge1) in
+    let p3b : leb (2 ^ 128) (r0 + d) ≡ false →
+        let s = (r0 + d) % 2 ^ 128 in
+        let s2 = (s + d) % 2 ^ 128 in
+        ((q - 2) * d + s2 ≡ hi * 2 ^ 64 + lo) × (s2 < d) × (2 ≤ q) = λ hc.
+      let hsum_lt : r0 + d < 2 ^ 128 = grind_qf (hc) in
+      let hs_eq : (r0 + d) % 2 ^ 128 ≡ r0 + d = omega (hsum_lt) in
+      let hq1_gt : hi * 2 ^ 64 + lo < (q - 1) * d = omega (hr0_rel, hsub1, hsum_lt) in
+      let hq_ge2 : 2 ≤ q =
+        let h1 : q ≡ 1 → ⊥ = λ hone. grind (hone, hq1_gt) in
+        omega (hq_ge1, h1) in
+      let hsub2 : (q - 2) * d + 2 * d ≡ q * d = sub-mul-add d q 2 hq_ge2 in
+      let hs_plus_d_ge : 2 ^ 128 ≤ r0 + d + d = omega (hr0_rel, hbot_bound) in
+      let hs2_eq : ((r0 + d) % 2 ^ 128 + d) % 2 ^ 128 ≡ r0 + d + d - 2 ^ 128 =
+        omega (hs_eq, hs_plus_d_ge, hsum_lt, hd_hi) in
+      let heq : (q - 2) * d + ((r0 + d) % 2 ^ 128 + d) % 2 ^ 128 ≡ hi * 2 ^ 64 + lo =
+        omega (hr0_rel, hsub2, hs2_eq, hs_plus_d_ge) in
+      let hlt : ((r0 + d) % 2 ^ 128 + d) % 2 ^ 128 < d = omega (heq, hq1_gt, hsub1, hsub2) in
+      (heq, hlt, hq_ge2) in
+    (p3a, p3b) in
+  (part1, part2, part3)
+
+-- ============================================================================
+-- Möller & Granlund Algorithm 4 (div_2by1)
+-- ============================================================================
+
+pub mg-div2by1-lemma :
+    (u1 u0 d v q q1_w q0 r_w : ℕ)
+    → 2 ^ 63 ≤ d → d < 2 ^ 64 → u1 < d → u0 < 2 ^ 64 → v < 2 ^ 64
+    → ((2 ^ 64 + v) * d ≤ 2 ^ 128 - 1) → (2 ^ 128 ≤ (2 ^ 64 + v + 1) * d)
+    → q ≡ v * u1 + (u1 * 2 ^ 64 + u0) → q < 2 ^ 128
+    → q1_w ≡ (q / 2 ^ 64 + 1) % 2 ^ 64
+    → q0 ≡ q % 2 ^ 64
+    → r_w ≡ (u0 + 2 ^ 64 - (q1_w * d) % 2 ^ 64) % 2 ^ 64
+    → ( (q0 < r_w →
+          let qa = (q1_w + 2 ^ 64 - 1) % 2 ^ 64 in
+          let ra = (r_w + d) % 2 ^ 64 in
+          (d ≤ ra → let qb = (qa + 1) % 2 ^ 64 in let rb = (ra + 2 ^ 64 - d) % 2 ^ 64 in (qb * d + rb ≡ u1 * 2 ^ 64 + u0) × (rb < d))
+        × (ra < d → (qa * d + ra ≡ u1 * 2 ^ 64 + u0) × (ra < d)))
+      × (r_w ≤ q0 →
+          (d ≤ r_w → let qb = (q1_w + 1) % 2 ^ 64 in let rb = (r_w + 2 ^ 64 - d) % 2 ^ 64 in (qb * d + rb ≡ u1 * 2 ^ 64 + u0) × (rb < d))
+        × (r_w < d → (q1_w * d + r_w ≡ u1 * 2 ^ 64 + u0) × (r_w < d))) )
+mg-div2by1-lemma u1 u0 d v q q1_w q0 r_w hd_lo hd_hi hu1 hu0 hv hv_lo hv_hi hq hq_lt hq1w hq0 hrw =
+  let u : ℕ = u1 * 2 ^ 64 + u0 in
+  let qh : ℕ = q / 2 ^ 64 in
+  let Q : ℕ = qh + 1 in
+  let hq_split : q ≡ qh * 2 ^ 64 + q0 = omega (hq0) in
+  let hqh_lt : qh < 2 ^ 64 = omega (hq_lt) in
+  let hq0_lt : q0 < 2 ^ 64 = omega (hq0) in
+  let hrw_lt : r_w < 2 ^ 64 = omega (hrw) in
+  let hq_d : qh * d * 2 ^ 64 + q0 * d ≡ (2 ^ 64 + v) * d * u1 + u0 * d =
+    let e1 : q * d ≡ qh * d * 2 ^ 64 + q0 * d = grind (hq_split) in
+    let e2 : q * d ≡ (2 ^ 64 + v) * d * u1 + u0 * d = grind (hq) in
+    omega (e1, e2) in
+  let hQd_upper : Q * d * 2 ^ 64 + q0 * d ≤ u * 2 ^ 64 + 2 ^ 64 * d =
+    let e1 : (2 ^ 64 + v) * d * u1 ≤ (2 ^ 128 - 1) * u1 = mul-mono ((2 ^ 64 + v) * d) u1 (2 ^ 128 - 1) u1 hv_lo omega in
+    let e2 : u0 * d ≤ u0 * 2 ^ 64 = mul-mono u0 d u0 (2 ^ 64) omega omega in
+    let e3 : Q * d * 2 ^ 64 ≡ qh * d * 2 ^ 64 + 2 ^ 64 * d = grind in
+    omega (hq_d, e1, e2, e3) in
+  let hQd_le_u_plus_d : Q * d ≤ u + d =
+    let h1 : Q * d * 2 ^ 64 ≤ (u + d) * 2 ^ 64 = omega (hQd_upper) in
+    omega (h1) in
+  let hQd_lt_u_plus_B_sub_q0 : Q * d < u + (2 ^ 64 - q0) =
+    let e1 : (2 ^ 64 - q0) * d < (2 ^ 64 - q0) * 2 ^ 64 =
+      let hpos : 0 < 2 ^ 64 - q0 = omega (hq0_lt) in
+      grind (hpos, hd_hi) in
+    let e3 : (2 ^ 64 - q0) * d + q0 * d ≡ 2 ^ 64 * d = sub-mul-add d (2 ^ 64) q0 (omega (hq0_lt)) in
+    let e2 : Q * d * 2 ^ 64 < (u + (2 ^ 64 - q0)) * 2 ^ 64 = omega (hQd_upper, e1, e3) in
+    omega (e2) in
+  let hQd_lower : u * 2 ^ 64 + 2 ^ 64 ≤ Q * d * 2 ^ 64 + (2 ^ 64 - d) * (2 ^ 64 - d) + q0 * d =
+    let hvd_ge : 2 ^ 128 - d ≤ (2 ^ 64 + v) * d = omega (hv_hi) in
+    let e1 : (2 ^ 128 - d) * u1 ≤ (2 ^ 64 + v) * d * u1 = mul-mono (2 ^ 128 - d) u1 ((2 ^ 64 + v) * d) u1 hvd_ge omega in
+    let e2 : u1 * d ≤ (d - 1) * d = mul-mono u1 d (d - 1) d omega omega in
+    let e3 : u0 * (2 ^ 64 - d) ≤ (2 ^ 64 - 1) * (2 ^ 64 - d) = mul-mono u0 (2 ^ 64 - d) (2 ^ 64 - 1) (2 ^ 64 - d) omega omega in
+    let e4 : (2 ^ 128 - d) * u1 + d * u1 ≡ 2 ^ 128 * u1 = sub-mul-add u1 (2 ^ 128) d (omega (hd_hi)) in
+    let e5 : u0 * (2 ^ 64 - d) + u0 * d ≡ u0 * 2 ^ 64 = mul-sub-add u0 (2 ^ 64) d (omega (hd_hi)) in
+    let e6 : (d - 1) * d + (2 ^ 64 - 1) * (2 ^ 64 - d) + 2 ^ 64 ≡ 2 ^ 64 * d + (2 ^ 64 - d) * (2 ^ 64 - d) =
+      let k : ℕ = 2 ^ 64 - d in
+      let hdk : d + k ≡ 2 ^ 64 = omega (hd_hi) in
+      let h1 : (d - 1) * d + d ≡ d * d = omega (sub-mul-add d d 1 (omega (hd_lo))) in
+      let h2 : (2 ^ 64 - 1) * k + k ≡ 2 ^ 64 * k = omega (sub-mul-add k (2 ^ 64) 1 omega) in
+      let h3 : d * d + 2 ^ 64 * k ≡ 2 ^ 64 * d + k * k =
+        let ea : 2 ^ 64 * d ≡ d * d + k * d =
+          let e = ap (λ x. x * d) (sym hdk) in
+          grind (e) in
+        let eb : 2 ^ 64 * k ≡ d * k + k * k =
+          let e = ap (λ x. x * k) (sym hdk) in
+          grind (e) in
+        grind (ea, eb) in
+      omega (h1, h2, h3, hdk) in
+    let e7 : Q * d * 2 ^ 64 ≡ qh * d * 2 ^ 64 + 2 ^ 64 * d = grind in
+    let e8 : u1 * d ≡ d * u1 = grind in
+    let e9 : 2 ^ 128 * u1 ≡ u1 * 2 ^ 64 * 2 ^ 64 = grind in
+    omega (hq_d, e1, e2, e3, e4, e5, e6, e7, e8, e9) in
+  let hu_lt_Qd_plus_B : u < Q * d + 2 ^ 64 =
+    let e1 : (2 ^ 64 - d) * (2 ^ 64 - d) + q0 * d < 2 ^ 64 * 2 ^ 64 =
+      let k : ℕ = 2 ^ 64 - d in
+      let hdk : d + k ≡ 2 ^ 64 = omega (hd_hi) in
+      let h1 : q0 * d ≤ (2 ^ 64 - 1) * d = mul-mono q0 d (2 ^ 64 - 1) d omega omega in
+      let hd_pos : 0 < d = omega (hd_lo) in
+      let hkd : k + d ≡ 2 ^ 64 = omega (hdk) in
+      let hsq : k * k + d * d + 2 * k * d ≡ 2 ^ 64 * 2 ^ 64 =
+        let ea : (k + d) * (k + d) ≡ 2 ^ 64 * 2 ^ 64 = ap (λ x. x * x) hkd in
+        grind (ea) in
+      let hbd : (2 ^ 64 - 1) * d + d ≡ k * d + d * d =
+        let ea : (2 ^ 64 - 1) * d + d ≡ 2 ^ 64 * d = omega (sub-mul-add d (2 ^ 64) 1 omega) in
+        let eb : 2 ^ 64 * d ≡ k * d + d * d =
+          let e = ap (λ x. x * d) (sym hkd) in
+          grind (e) in
+        omega (ea, eb) in
+      omega (h1, hsq, hbd, hd_pos) in
+    let e2 : u * 2 ^ 64 < (Q * d + 2 ^ 64) * 2 ^ 64 = omega (hQd_lower, e1) in
+    omega (e2) in
+  let hcong : (r_w + Q * d) % 2 ^ 64 ≡ u % 2 ^ 64 =
+    let h1 : (q1_w * d) % 2 ^ 64 ≡ (Q * d) % 2 ^ 64 =
+      let e : (q1_w * d) % 2 ^ 64 ≡ ((Q % 2 ^ 64) * d) % 2 ^ 64 = ap (λ x. (x * d) % 2 ^ 64) hq1w in
+      let e2 : ((Q % 2 ^ 64) * d) % 2 ^ 64 ≡ (Q * d) % 2 ^ 64 = mod-mul-l Q d (2 ^ 64) omega in
+      omega (e, e2) in
+    let h2 : (r_w + (q1_w * d) % 2 ^ 64) % 2 ^ 64 ≡ u0 % 2 ^ 64 = omega (hrw, hu0) in
+    let h3 : u % 2 ^ 64 ≡ u0 % 2 ^ 64 = omega (hu0) in
+    omega (h1, h2, h3) in
+  let hsplit : (u < Q * d) ⊎ (Q * d ≤ u) = omega in
+  elim hsplit [
+    | inl hlt ↦
+      let hrw_exact : r_w ≡ 2 ^ 64 + u - Q * d =
+        let hdiff_lt : Q * d - u < 2 ^ 64 = omega (hQd_le_u_plus_d, hd_hi, hlt) in
+        let hcand_lt : 2 ^ 64 + u - Q * d < 2 ^ 64 = omega (hlt, hdiff_lt) in
+        let hcand_cong : ((2 ^ 64 + u - Q * d) + Q * d) % 2 ^ 64 ≡ u % 2 ^ 64 =
+          let e : (2 ^ 64 + u - Q * d) + Q * d ≡ u + 2 ^ 64 = omega (hlt, hdiff_lt) in
+          omega (e) in
+        omega (hcong, hcand_cong, hrw_lt, hcand_lt) in
+      let hrw_gt_q0 : q0 < r_w = omega (hrw_exact, hQd_lt_u_plus_B_sub_q0, hlt) in
+      let hqa_eq : (q1_w + 2 ^ 64 - 1) % 2 ^ 64 ≡ qh = omega (hq1w, hqh_lt) in
+      let hqh_le : qh * d ≤ u =
+        let e : Q * d ≡ qh * d + d = grind in
+        omega (hQd_le_u_plus_d, e) in
+      let hra_val : u - qh * d < d =
+        let e : Q * d ≡ qh * d + d = grind in
+        omega (hlt, e) in
+      let hra_eq : (r_w + d) % 2 ^ 64 ≡ u - qh * d =
+        let e : r_w + d ≡ 2 ^ 64 + (u - qh * d) =
+          let e2 : Q * d ≡ qh * d + d = grind in
+          omega (hrw_exact, hlt, hqh_le, e2) in
+        omega (e, hra_val, hd_hi) in
+      (λ _.
+        (λ hge. omega (hge, hra_eq, hra_val),
+         λ _.
+           let hmul : ((q1_w + 2 ^ 64 - 1) % 2 ^ 64) * d ≡ qh * d = ap (λ x. x * d) hqa_eq in
+           (omega (hmul, hra_eq, hqh_le), omega (hra_eq, hra_val))),
+       λ hle. omega (hle, hrw_gt_q0))
+    | inr hge ↦
+      let hQ_lt_B : Q < 2 ^ 64 =
+        let hu_lt : u < 2 ^ 64 * d =
+          let h1 : (u1 + 1) * 2 ^ 64 ≤ d * 2 ^ 64 = mul-mono (u1 + 1) (2 ^ 64) d (2 ^ 64) omega omega in
+          omega (h1, hu0) in
+        let hQd_lt : Q * d < 2 ^ 64 * d = omega (hge, hu_lt) in
+        grind (hQd_lt, hd_lo) in
+      let hq1w_eq : q1_w ≡ Q = omega (hq1w, hQ_lt_B) in
+      let hrw_exact : r_w ≡ u - Q * d =
+        let hcand_lt : u - Q * d < 2 ^ 64 = omega (hu_lt_Qd_plus_B, hge) in
+        let hcand_cong : ((u - Q * d) + Q * d) % 2 ^ 64 ≡ u % 2 ^ 64 =
+          let e : (u - Q * d) + Q * d ≡ u = omega (hge) in
+          omega (e) in
+        omega (hcong, hcand_cong, hrw_lt, hcand_lt) in
+      let hB1 : q0 < r_w →
+          let qa = (q1_w + 2 ^ 64 - 1) % 2 ^ 64 in
+          let ra = (r_w + d) % 2 ^ 64 in
+          (d ≤ ra → let qb = (qa + 1) % 2 ^ 64 in let rb = (ra + 2 ^ 64 - d) % 2 ^ 64 in (qb * d + rb ≡ u) × (rb < d))
+        × (ra < d → (qa * d + ra ≡ u) × (ra < d)) = λ hgt.
+        let hrw_lt_B_sub_d : r_w < 2 ^ 64 - d =
+          let k : ℕ = 2 ^ 64 - d in
+          let h1 : r_w * 2 ^ 64 + 2 ^ 64 ≤ k * k + q0 * d =
+            let e : r_w * 2 ^ 64 + Q * d * 2 ^ 64 ≡ u * 2 ^ 64 = grind (hrw_exact, hge) in
+            omega (hQd_lower, e) in
+          let h2 : q0 * d ≤ (r_w - 1) * d = mul-mono q0 d (r_w - 1) d omega omega in
+          let h3 : (r_w - 1) * d + d ≡ r_w * d = omega (sub-mul-add d r_w 1 (omega (hgt))) in
+          let h4 : r_w * k + r_w * d ≡ r_w * 2 ^ 64 = mul-sub-add r_w (2 ^ 64) d (omega (hd_hi)) in
+          let h5 : r_w * k < k * k = omega (h1, h2, h3, h4) in
+          let hk_pos : 0 < k = omega (hd_hi) in
+          grind (h5, hk_pos) in
+        let hra_eq : (r_w + d) % 2 ^ 64 ≡ r_w + d = omega (hrw_lt_B_sub_d, hd_hi) in
+        let hqa_eq : (q1_w + 2 ^ 64 - 1) % 2 ^ 64 ≡ qh = omega (hq1w, hqh_lt) in
+        let hqb_eq : ((q1_w + 2 ^ 64 - 1) % 2 ^ 64 + 1) % 2 ^ 64 ≡ Q = omega (hqa_eq, hQ_lt_B) in
+        let hrb_eq : ((r_w + d) % 2 ^ 64 + 2 ^ 64 - d) % 2 ^ 64 ≡ r_w = omega (hra_eq, hrw_lt_B_sub_d, hd_hi) in
+        let hrw_lt_d : r_w < d = omega (hrw_lt_B_sub_d, hd_lo) in
+        let hmul : (((q1_w + 2 ^ 64 - 1) % 2 ^ 64 + 1) % 2 ^ 64) * d ≡ Q * d = ap (λ x. x * d) hqb_eq in
+        (λ _. (omega (hmul, hrb_eq, hrw_exact, hge), omega (hrb_eq, hrw_lt_d)),
+         λ hlt_d. omega (hlt_d, hra_eq)) in
+      let hB2 : r_w ≤ q0 →
+          (d ≤ r_w → let qb = (q1_w + 1) % 2 ^ 64 in let rb = (r_w + 2 ^ 64 - d) % 2 ^ 64 in (qb * d + rb ≡ u) × (rb < d))
+        × (r_w < d → (q1_w * d + r_w ≡ u) × (r_w < d)) = λ _.
+        (λ hd_le.
+          let hQ1_lt_B : Q + 1 < 2 ^ 64 =
+            let hu_lt : u < 2 ^ 64 * d =
+              let h1 : (u1 + 1) * 2 ^ 64 ≤ d * 2 ^ 64 = mul-mono (u1 + 1) (2 ^ 64) d (2 ^ 64) omega omega in
+              omega (h1, hu0) in
+            let hQ1d_le : (Q + 1) * d ≤ u =
+              let e : (Q + 1) * d ≡ Q * d + d = grind in
+              omega (hrw_exact, hge, hd_le, e) in
+            let hlt : (Q + 1) * d < 2 ^ 64 * d = omega (hQ1d_le, hu_lt) in
+            grind (hlt, hd_lo) in
+          let hqb_eq : (q1_w + 1) % 2 ^ 64 ≡ Q + 1 = omega (hq1w_eq, hQ1_lt_B) in
+          let hrb_eq : (r_w + 2 ^ 64 - d) % 2 ^ 64 ≡ r_w - d = omega (hd_le, hrw_lt) in
+          let hrb_lt : r_w - d < d = omega (hrw_lt, hd_lo) in
+          let hmul : ((q1_w + 1) % 2 ^ 64) * d ≡ (Q + 1) * d = ap (λ x. x * d) hqb_eq in
+          let heq : (Q + 1) * d + (r_w - d) ≡ u =
+            let e : (Q + 1) * d ≡ Q * d + d = grind in
+            omega (e, hrw_exact, hge, hd_le) in
+          (omega (hmul, hrb_eq, heq), omega (hrb_eq, hrb_lt)),
+         λ hrw_lt_d.
+           let hmul : q1_w * d ≡ Q * d = ap (λ x. x * d) hq1w_eq in
+           (omega (hmul, hrw_exact, hge), hrw_lt_d)) in
+      (hB1, hB2)
+  ]
+
+pub div_2by1-returns {𝓁} : div_2by1-returns-goal {𝓁}
+div_2by1-returns known =
+  let hlemma = mg-div2by1-lemma
+    known.args.u1 known.args.u0 known.args.d known.args.v
+    known.q.result known.wrapping_add-q1.result known.q0.result known.wrapping_sub-r.result
+    known.requires.0 known.ranges.d known.requires.1 known.ranges.u0 known.ranges.v
+    known.requires.2.0 known.requires.2.1
+    (omega (known.q.is, known.ranges.u1)) known.q.range
+    known.wrapping_add-q1.ensures.value
+    (omega (known.q0.is))
+    (omega (known.wrapping_sub-r.ensures.value, known.wrapping_mul.ensures.value)) in
+  elim known.if-r-q0.branch [
+    | inl w1 ↦
+      let p1 = hlemma.0 w1.if-r-q0.is in
+      elim known.if-r-d.branch [
+        | inl w2 ↦
+          let res = p1.0 (omega (w2.if-r-d.is, w1.r-is, w1.wrapping_add-r.ensures.value)) in
+          let hq : known.if-r-d.q1 ≡ ((known.wrapping_add-q1.result + 2 ^ 64 - 1) % 2 ^ 64 + 1) % 2 ^ 64 =
+            omega (w2.q1-is, w2.wrapping_add-q1-then-r-d.ensures.value, w1.q1-is, w1.wrapping_sub-q1.ensures.value) in
+          let hr : known.if-r-d.r ≡ ((known.wrapping_sub-r.result + known.args.d) % 2 ^ 64 + 2 ^ 64 - known.args.d) % 2 ^ 64 =
+            omega (w2.r-is, w2.wrapping_sub-r-then-r-d.ensures.value, w1.r-is, w1.wrapping_add-r.ensures.value) in
+          let hmul : known.if-r-d.q1 * known.args.d ≡ (((known.wrapping_add-q1.result + 2 ^ 64 - 1) % 2 ^ 64 + 1) % 2 ^ 64) * known.args.d =
+            ap (λ x. x * known.args.d) hq in
+          (omega (hmul, hr, res.0), omega (hr, res.1))
+        | inr w2 ↦
+          let res = p1.1 (omega (w2.if-r-d.is, w1.r-is, w1.wrapping_add-r.ensures.value)) in
+          let hq : known.if-r-d.q1 ≡ (known.wrapping_add-q1.result + 2 ^ 64 - 1) % 2 ^ 64 =
+            omega (w2.q1-is, w1.q1-is, w1.wrapping_sub-q1.ensures.value) in
+          let hr : known.if-r-d.r ≡ (known.wrapping_sub-r.result + known.args.d) % 2 ^ 64 =
+            omega (w2.r-is, w1.r-is, w1.wrapping_add-r.ensures.value) in
+          let hmul : known.if-r-d.q1 * known.args.d ≡ ((known.wrapping_add-q1.result + 2 ^ 64 - 1) % 2 ^ 64) * known.args.d =
+            ap (λ x. x * known.args.d) hq in
+          (omega (hmul, hr, res.0), omega (hr, res.1))
+      ]
+    | inr w1 ↦
+      let p2 = hlemma.1 w1.if-r-q0.is in
+      elim known.if-r-d.branch [
+        | inl w2 ↦
+          let res = p2.0 (omega (w2.if-r-d.is, w1.r-is)) in
+          let hq : known.if-r-d.q1 ≡ (known.wrapping_add-q1.result + 1) % 2 ^ 64 =
+            omega (w2.q1-is, w2.wrapping_add-q1-then-r-d.ensures.value, w1.q1-is) in
+          let hr : known.if-r-d.r ≡ (known.wrapping_sub-r.result + 2 ^ 64 - known.args.d) % 2 ^ 64 =
+            omega (w2.r-is, w2.wrapping_sub-r-then-r-d.ensures.value, w1.r-is) in
+          let hmul : known.if-r-d.q1 * known.args.d ≡ ((known.wrapping_add-q1.result + 1) % 2 ^ 64) * known.args.d =
+            ap (λ x. x * known.args.d) hq in
+          (omega (hmul, hr, res.0), omega (hr, res.1))
+        | inr w2 ↦
+          let res = p2.1 (omega (w2.if-r-d.is, w1.r-is)) in
+          let hq : known.if-r-d.q1 ≡ known.wrapping_add-q1.result = omega (w2.q1-is, w1.q1-is) in
+          let hmul : known.if-r-d.q1 * known.args.d ≡ known.wrapping_add-q1.result * known.args.d =
+            ap (λ x. x * known.args.d) hq in
+          (omega (hmul, w2.r-is, w1.r-is, res.0), omega (w2.r-is, w1.r-is, res.1))
+      ]
+  ]
+
+pub div_digit_direct-returns {𝓁} : div_digit_direct-returns-goal {𝓁}
+div_digit_direct-returns known =
+  let hd_lo : 2 ^ 127 ≤ known.args.d = known.requires.0 in
+  let hhi : known.args.hi < known.args.d = known.requires.1 in
+  let hd1 : known.d_high.result ≡ known.args.d / 2 ^ 64 = known.d_high.is in
+  let hqrem_and_b :
+      (known.if-u2-d_high.value-field-0 < 2 ^ 64)
+    × (known.if-u2-d_high.value-field-0 * known.d_high.result + known.if-u2-d_high.value-field-1 ≡ known.args.hi)
+    × ((known.if-u2-d_high.value-field-1 < known.d_high.result)
+       ⊎ ((known.if-u2-d_high.value-field-0 ≡ 2 ^ 64 - 1) × (known.if-u2-d_high.value-field-1 < 2 ^ 64 + known.d_high.result))) =
+    elim known.if-u2-d_high.branch [
+      | inl way ↦
+        let hu2 : known.args.hi / 2 ^ 64 ≡ known.d_high.result = omega (known.u2.is, way.if-u2-d_high.is) in
+        let hhi_ge : (2 ^ 64 - 1) * known.d_high.result ≤ known.args.hi =
+          let h : known.d_high.result * 2 ^ 64 ≤ known.args.hi = omega (hu2) in
+          omega (h) in
+        let hrem_lt : known.args.hi - (2 ^ 64 - 1) * known.d_high.result < 2 ^ 64 + known.d_high.result =
+          let h1 : known.args.hi < known.d_high.result * 2 ^ 64 + known.args.d % 2 ^ 64 = omega (hhi, hd1) in
+          omega (h1, hhi_ge) in
+        (omega (way.value-field-0-is),
+         grind (way.value-field-0-is, way.value-field-1-is, hhi_ge),
+         inr (omega (way.value-field-0-is), omega (way.value-field-1-is, hrem_lt)))
+      | inr way ↦
+        let hu2_lt : known.args.hi / 2 ^ 64 < known.d_high.result =
+          let hle : known.args.hi / 2 ^ 64 ≤ known.d_high.result = omega (hhi, hd1) in
+          omega (hle, known.u2.is, way.if-u2-d_high.is) in
+        let hq_lt : way.q.result < 2 ^ 64 =
+          let h1 : known.args.hi < known.d_high.result * 2 ^ 64 = omega (hu2_lt) in
+          let h2 : way.q.result * known.d_high.result ≤ known.args.hi = grind_qf (way.q.is, hd_lo, hd1) in
+          grind (h1, h2, hd_lo, hd1) in
+        let hd1_pos : 0 < known.d_high.result = omega (hd_lo, hd1) in
+        let hdiv : way.q.result * known.d_high.result + known.args.hi % known.d_high.result ≡ known.args.hi =
+          grind_qf (way.q.is, hd1_pos) in
+        let hrem_lt : known.args.hi - way.q.result * known.d_high.result < known.d_high.result =
+          grind_qf (way.q.is, hd1_pos) in
+        (omega (way.value-field-0-is, hq_lt),
+         grind (way.value-field-0-is, way.value-field-1-is, hdiv),
+         inl (omega (way.value-field-1-is, hrem_lt)))
+    ] in
+  let hstep = knuth-step
+    known.args.hi known.args.lo known.args.d known.d_high.result (known.args.d % 2 ^ 64)
+    known.if-u2-d_high.value-field-0 known.if-u2-d_high.value-field-1
+    known.overflowing_sub-r.result.0 known.overflowing_sub-r.result.1
+    hd_lo known.ranges.d hhi known.ranges.lo hd1 refl
+    hqrem_and_b.0 hqrem_and_b.1 hqrem_and_b.2
+    known.overflowing_sub-r.ensures.value known.overflowing_sub-r.ensures.overflow in
+  elim known.after-if-borrow.branch [
+    | inl way ↦
+      let p3 = hstep.2 (way.if-borrow.is, way.if-rem-le18446744073709551615.is) in
+      elim way.if-not-carry.branch [
+        | inl w2 ↦
+          let res = p3.1 (sym way.overflowing_add-sum.ensures.overflow ∙ w2.if-not-carry.is) in
+          let hq_eq : known.after-if-borrow.q ≡ known.if-u2-d_high.value-field-0 - 2 =
+            omega (way.q-is, w2.q-is, w2.q-2.is, way.q.is, res.2) in
+          let hr_eq : known.after-if-borrow.r ≡ ((known.overflowing_sub-r.result.0 + known.args.d) % 2 ^ 128 + known.args.d) % 2 ^ 128 =
+            omega (way.r-is, w2.r-is, w2.wrapping_add-r.ensures.value, way.overflowing_add-sum.ensures.value) in
+          let hmul : known.after-if-borrow.q * known.args.d ≡ (known.if-u2-d_high.value-field-0 - 2) * known.args.d =
+            ap (λ x. x * known.args.d) hq_eq in
+          (omega (hmul, hr_eq, res.0), omega (hr_eq, res.1), omega (hq_eq, hqrem_and_b.0))
+        | inr w2 ↦
+          let res = p3.0 (sym way.overflowing_add-sum.ensures.overflow ∙ w2.if-not-carry.is) in
+          let hq_eq : known.after-if-borrow.q ≡ known.if-u2-d_high.value-field-0 - 1 =
+            omega (way.q-is, w2.q-is, way.q.is) in
+          let hr_eq : known.after-if-borrow.r ≡ (known.overflowing_sub-r.result.0 + known.args.d) % 2 ^ 128 =
+            omega (way.r-is, w2.r-is, way.overflowing_add-sum.ensures.value) in
+          let hmul : known.after-if-borrow.q * known.args.d ≡ (known.if-u2-d_high.value-field-0 - 1) * known.args.d =
+            ap (λ x. x * known.args.d) hq_eq in
+          (omega (hmul, hr_eq, res.0), omega (hr_eq, res.1), omega (hq_eq, hqrem_and_b.0))
+      ]
+    | inr way ↦
+      elim way.not-then-borrow.branch [
+        | inl w2 ↦
+          let res = hstep.0 w2.if-borrow.is in
+          let hmul : known.after-if-borrow.q * known.args.d ≡ known.if-u2-d_high.value-field-0 * known.args.d =
+            ap (λ x. x * known.args.d) way.q-is in
+          (omega (hmul, way.r-is, res.0), omega (way.r-is, res.1), omega (way.q-is, hqrem_and_b.0))
+        | inr w2 ↦
+          let res = hstep.1 (w2.if-borrow.is, w2.if-rem-le18446744073709551615.is) in
+          let hmul : known.after-if-borrow.q * known.args.d ≡ known.if-u2-d_high.value-field-0 * known.args.d =
+            ap (λ x. x * known.args.d) way.q-is in
+          (omega (hmul, way.r-is, res.0), omega (way.r-is, res.1), omega (way.q-is, hqrem_and_b.0))
+      ]
+  ]
+
+pub div_digit_recip-returns {𝓁} : div_digit_recip-returns-goal {𝓁}
+div_digit_recip-returns known =
+  let hd_lo : 2 ^ 127 ≤ known.args.d = known.requires.0 in
+  let hhi : known.args.hi < known.args.d = known.requires.1 in
+  let hd1 : known.d_high.result ≡ known.args.d / 2 ^ 64 = known.d_high.is in
+  let hqrem_and_b :
+      (known.if-u2-d_high.value-field-0 < 2 ^ 64)
+    × (known.if-u2-d_high.value-field-0 * known.d_high.result + known.if-u2-d_high.value-field-1 ≡ known.args.hi)
+    × ((known.if-u2-d_high.value-field-1 < known.d_high.result)
+       ⊎ ((known.if-u2-d_high.value-field-0 ≡ 2 ^ 64 - 1) × (known.if-u2-d_high.value-field-1 < 2 ^ 64 + known.d_high.result))) =
+    elim known.if-u2-d_high.branch [
+      | inl way ↦
+        let hu2 : known.args.hi / 2 ^ 64 ≡ known.d_high.result = omega (known.u2.is, way.if-u2-d_high.is) in
+        let hhi_ge : (2 ^ 64 - 1) * known.d_high.result ≤ known.args.hi =
+          let h : known.d_high.result * 2 ^ 64 ≤ known.args.hi = omega (hu2) in
+          omega (h) in
+        let hrem_lt : known.args.hi - (2 ^ 64 - 1) * known.d_high.result < 2 ^ 64 + known.d_high.result =
+          let h1 : known.args.hi < known.d_high.result * 2 ^ 64 + known.args.d % 2 ^ 64 = omega (hhi, hd1) in
+          omega (h1, hhi_ge) in
+        (omega (way.value-field-0-is),
+         grind (way.value-field-0-is, way.value-field-1-is, hhi_ge),
+         inr (omega (way.value-field-0-is), omega (way.value-field-1-is, hrem_lt)))
+      | inr way ↦
+        let hhi_split : known.u2.result * 2 ^ 64 + known.args.hi % 2 ^ 64 ≡ known.args.hi = omega (known.u2.is) in
+        (omega (way.value-field-0-is, way.div_2by1-q64.range-field-0),
+         grind (way.value-field-0-is, way.value-field-1-is, way.div_2by1-q64.ensures.value.0, hhi_split),
+         inl (omega (way.value-field-1-is, way.div_2by1-q64.ensures.value.1)))
+    ] in
+  let hstep = knuth-step
+    known.args.hi known.args.lo known.args.d known.d_high.result (known.args.d % 2 ^ 64)
+    known.if-u2-d_high.value-field-0 known.if-u2-d_high.value-field-1
+    known.overflowing_sub-r.result.0 known.overflowing_sub-r.result.1
+    hd_lo known.ranges.d hhi known.ranges.lo hd1 refl
+    hqrem_and_b.0 hqrem_and_b.1 hqrem_and_b.2
+    known.overflowing_sub-r.ensures.value known.overflowing_sub-r.ensures.overflow in
+  elim known.after-if-borrow.branch [
+    | inl way ↦
+      let p3 = hstep.2 (way.if-borrow.is, way.if-rem-le18446744073709551615.is) in
+      elim way.if-not-carry.branch [
+        | inl w2 ↦
+          let res = p3.1 (sym way.overflowing_add-sum.ensures.overflow ∙ w2.if-not-carry.is) in
+          let hq_eq : known.after-if-borrow.q ≡ known.if-u2-d_high.value-field-0 - 2 =
+            omega (way.q-is, w2.q-is, w2.q-2.is, way.q.is, res.2) in
+          let hr_eq : known.after-if-borrow.r ≡ ((known.overflowing_sub-r.result.0 + known.args.d) % 2 ^ 128 + known.args.d) % 2 ^ 128 =
+            omega (way.r-is, w2.r-is, w2.wrapping_add-r.ensures.value, way.overflowing_add-sum.ensures.value) in
+          let hmul : known.after-if-borrow.q * known.args.d ≡ (known.if-u2-d_high.value-field-0 - 2) * known.args.d =
+            ap (λ x. x * known.args.d) hq_eq in
+          (omega (hmul, hr_eq, res.0), omega (hr_eq, res.1), omega (hq_eq, hqrem_and_b.0))
+        | inr w2 ↦
+          let res = p3.0 (sym way.overflowing_add-sum.ensures.overflow ∙ w2.if-not-carry.is) in
+          let hq_eq : known.after-if-borrow.q ≡ known.if-u2-d_high.value-field-0 - 1 =
+            omega (way.q-is, w2.q-is, way.q.is) in
+          let hr_eq : known.after-if-borrow.r ≡ (known.overflowing_sub-r.result.0 + known.args.d) % 2 ^ 128 =
+            omega (way.r-is, w2.r-is, way.overflowing_add-sum.ensures.value) in
+          let hmul : known.after-if-borrow.q * known.args.d ≡ (known.if-u2-d_high.value-field-0 - 1) * known.args.d =
+            ap (λ x. x * known.args.d) hq_eq in
+          (omega (hmul, hr_eq, res.0), omega (hr_eq, res.1), omega (hq_eq, hqrem_and_b.0))
+      ]
+    | inr way ↦
+      elim way.not-then-borrow.branch [
+        | inl w2 ↦
+          let res = hstep.0 w2.if-borrow.is in
+          let hmul : known.after-if-borrow.q * known.args.d ≡ known.if-u2-d_high.value-field-0 * known.args.d =
+            ap (λ x. x * known.args.d) way.q-is in
+          (omega (hmul, way.r-is, res.0), omega (way.r-is, res.1), omega (way.q-is, hqrem_and_b.0))
+        | inr w2 ↦
+          let res = hstep.1 (w2.if-borrow.is, w2.if-rem-le18446744073709551615.is) in
+          let hmul : known.after-if-borrow.q * known.args.d ≡ known.if-u2-d_high.value-field-0 * known.args.d =
+            ap (λ x. x * known.args.d) way.q-is in
+          (omega (hmul, way.r-is, res.0), omega (way.r-is, res.1), omega (way.q-is, hqrem_and_b.0))
+      ]
+  ]
+
+-- ============================================================================
+-- 192-by-64 division (div_rem_u64_direct and div_rem_u64_recip)
+-- ============================================================================
+
+pub div_rem_u64_direct-returns {𝓁} : div_rem_u64_direct-returns-goal {𝓁}
+div_rem_u64_direct-returns known =
+  let hd : 0 < known.args.d = known.requires.0 in
+  let hhi : known.args.hi < known.args.d = known.requires.1 in
+  let hd128 : known.d128.result ≡ known.args.d = known.d128.is in
+  let htop : known.top.result ≡ known.args.hi * 2 ^ 64 + known.args.lo / 2 ^ 64 = omega (known.top.is, known.ranges.hi) in
+  let hq1_eq : known.q1.result * known.args.d + (known.top.result - known.q1.result * known.args.d) ≡ known.top.result =
+    grind (known.q1.is, hd128, hd) in
+  let hr1_lt : known.top.result - known.q1.result * known.args.d < known.args.d =
+    grind (known.q1.is, hd128, hd) in
+  let hq1_lt : known.q1.result < 2 ^ 64 =
+    let h1 : known.top.result < known.args.d * 2 ^ 64 =
+      let ha : (known.args.hi + 1) * 2 ^ 64 ≤ known.args.d * 2 ^ 64 = mul-mono (known.args.hi + 1) (2 ^ 64) known.args.d (2 ^ 64) omega omega in
+      omega (htop, ha, known.ranges.lo) in
+    let h2 : known.q1.result * known.args.d < known.args.d * 2 ^ 64 = omega (hq1_eq, h1) in
+    grind (h2, hd) in
+  let hbot : known.bottom.result ≡ (known.top.result - known.q1.result * known.args.d) * 2 ^ 64 + known.args.lo % 2 ^ 64 =
+    let hmul_d128 : known.q1.result * known.d128.result ≡ known.q1.result * known.args.d = ap (λ x. known.q1.result * x) hd128 in
+    omega (known.bottom.is, hmul_d128, hr1_lt, known.ranges.d) in
+  let hq0_eq : known.q0.result * known.args.d + (known.bottom.result - known.q0.result * known.args.d) ≡ known.bottom.result =
+    grind (known.q0.is, hd128, hd) in
+  let hr0_lt : known.bottom.result - known.q0.result * known.args.d < known.args.d =
+    grind (known.q0.is, hd128, hd) in
+  let hcomb = two-digit-combine
+    known.args.hi known.args.lo (known.args.lo / 2 ^ 64) (known.args.lo % 2 ^ 64)
+    known.args.d known.q1.result (known.top.result - known.q1.result * known.args.d)
+    known.q0.result (known.bottom.result - known.q0.result * known.args.d)
+    omega (omega (hq1_eq, htop)) (omega (hq0_eq, hbot)) in
+  let hq_mod : (known.q1.result * 2 ^ 64) % 2 ^ 128 ≡ known.q1.result * 2 ^ 64 = omega (hq1_lt) in
+  let hmul : ((known.q1.result * 2 ^ 64) % 2 ^ 128 + known.q0.result) * known.args.d ≡ (known.q1.result * 2 ^ 64 + known.q0.result) * known.args.d =
+    ap (λ x. (x + known.q0.result) * known.args.d) hq_mod in
+  let hr0_eq : known.bottom.result - known.q0.result * known.d128.result ≡ known.bottom.result - known.q0.result * known.args.d =
+    ap (λ x. known.bottom.result - known.q0.result * x) hd128 in
+  (omega (hmul, hr0_eq, hcomb), omega (hr0_eq, hr0_lt))
+
+pub div_rem_u64_recip-overflow_add-n2 {𝓁} : div_rem_u64_recip-overflow_add-n2-goal {𝓁}
+div_rem_u64_recip-overflow_add-n2 known =
+  let hnorm = lz64-norm known.args.d known.leading_zeros-shift.result known.requires.0 known.ranges.d known.leading_zeros-shift.ensures.value in
+  let hsp = shift-pair-lemma known.args.hi known.args.lo known.args.d known.leading_zeros-shift.result (2 ^ 64)
+    (omega (known.if-shift-eq0.is)) hnorm.0 known.requires.1 hnorm.2 known.ranges.lo in
+  let hhi_mul_lt : known.args.hi * 2 ^ known.leading_zeros-shift.result < 2 ^ 64 = omega (hsp.1) in
+  omega (hsp.1, hhi_mul_lt, known.hi_carry.is)
+
+pub div_rem_u64_recip-reciprocal_2by1-v-requires {𝓁} : div_rem_u64_recip-reciprocal_2by1-v-requires-goal {𝓁}
+div_rem_u64_recip-reciprocal_2by1-v-requires known =
+  let hnorm = lz64-norm known.args.d known.leading_zeros-shift.result known.requires.0 known.ranges.d known.leading_zeros-shift.ensures.value in
+  omega (known.dn.is, hnorm.1, hnorm.2)
+
+pub div_rem_u64_recip-div_2by1-q1-requires {𝓁} : div_rem_u64_recip-div_2by1-q1-requires-goal {𝓁}
+div_rem_u64_recip-div_2by1-q1-requires known =
+  let hnorm = lz64-norm known.args.d known.leading_zeros-shift.result known.requires.0 known.ranges.d known.leading_zeros-shift.ensures.value in
+  let hdn : known.dn.result ≡ known.args.d * 2 ^ known.leading_zeros-shift.result = omega (known.dn.is, hnorm.2) in
+  let hn2_lt : known.if-shift-eq0.value-field-0 < known.dn.result =
+    elim known.if-shift-eq0.branch [
+      | inl way ↦
+        let hp1 : 2 ^ known.leading_zeros-shift.result ≡ 1 = ap (λ t. 2 ^ t) way.if-shift-eq0.is in
+        let hdn_eq : known.dn.result ≡ known.args.d =
+          let e = ap (λ t. known.args.d * t) hp1 in
+          omega (hdn, e) in
+        omega (way.value-field-0-is, hdn_eq, known.requires.1)
+      | inr way ↦
+        let hsp = shift-pair-lemma known.args.hi known.args.lo known.args.d known.leading_zeros-shift.result (2 ^ 64)
+          (omega (way.if-shift-eq0.is)) hnorm.0 known.requires.1 hnorm.2 known.ranges.lo in
+        let hhi_lt : known.args.hi * 2 ^ known.leading_zeros-shift.result < 2 ^ 64 = omega (hsp.1) in
+        omega (way.value-field-0-is, way.hi_carry.is, hdn, hsp.0, hhi_lt)
+    ] in
+  (omega (hdn, hnorm.1), hn2_lt, known.reciprocal_2by1-v.ensures.value)
+
+pub div_rem_u64_recip-returns {𝓁} : div_rem_u64_recip-returns-goal {𝓁}
+div_rem_u64_recip-returns known =
+  let s : ℕ = known.leading_zeros-shift.result in
+  let hnorm = lz64-norm known.args.d s known.requires.0 known.ranges.d known.leading_zeros-shift.ensures.value in
+  let hdn : known.dn.result ≡ known.args.d * 2 ^ s = omega (known.dn.is, hnorm.2) in
+  let hscaled : known.if-shift-eq0.value-field-0 * 2 ^ 128 + (known.if-shift-eq0.value-field-1 * 2 ^ 64 + known.if-shift-eq0.value-field-2) ≡ (known.args.hi * 2 ^ 128 + known.args.lo) * 2 ^ s =
+    elim known.if-shift-eq0.branch [
+      | inl way ↦
+        let hp1 : 2 ^ s ≡ 1 = ap (λ t. 2 ^ t) way.if-shift-eq0.is in
+        let hmul1 : (known.args.hi * 2 ^ 128 + known.args.lo) * 2 ^ s ≡ known.args.hi * 2 ^ 128 + known.args.lo =
+          let e = ap (λ t. (known.args.hi * 2 ^ 128 + known.args.lo) * t) hp1 in
+          omega (e) in
+        omega (way.value-field-0-is, way.value-field-1-is, way.value-field-2-is, hmul1)
+      | inr way ↦
+        let hsp = shift-pair-lemma known.args.hi known.args.lo known.args.d s (2 ^ 64)
+          (omega (way.if-shift-eq0.is)) hnorm.0 known.requires.1 hnorm.2 known.ranges.lo in
+        let hhi_lt : known.args.hi * 2 ^ s < 2 ^ 64 = omega (hsp.1) in
+        let hn2 : known.if-shift-eq0.value-field-0 ≡ known.args.hi * 2 ^ s + (known.args.lo / 2 ^ 64) / 2 ^ (64 - s) =
+          omega (way.value-field-0-is, way.hi_carry.is, hhi_lt) in
+        let hnlo_split : known.if-shift-eq0.value-field-1 * 2 ^ 64 + known.if-shift-eq0.value-field-2 ≡ (known.args.lo * 2 ^ s) % 2 ^ 128 =
+          omega (way.value-field-1-is, way.value-field-2-is, way.nlo.is) in
+        omega (hn2, hnlo_split, hsp.2)
+    ] in
+  let q1 : ℕ = known.div_2by1-q1.result.0 in
+  let r1 : ℕ = known.div_2by1-q1.result.1 in
+  let q0 : ℕ = known.div_2by1-q0.result.0 in
+  let r0 : ℕ = known.div_2by1-q0.result.1 in
+  let hcomb = two-digit-combine
+    known.if-shift-eq0.value-field-0 (known.if-shift-eq0.value-field-1 * 2 ^ 64 + known.if-shift-eq0.value-field-2)
+    known.if-shift-eq0.value-field-1 known.if-shift-eq0.value-field-2
+    known.dn.result q1 r1 q0 r0 refl
+    known.div_2by1-q1.ensures.value.0 known.div_2by1-q0.ensures.value.0 in
+  let hmul_dn : (q1 * 2 ^ 64 + q0) * known.dn.result ≡ (q1 * 2 ^ 64 + q0) * (known.args.d * 2 ^ s) =
+    ap (λ t. (q1 * 2 ^ 64 + q0) * t) hdn in
+  let hunnorm = unnorm-div-rem (known.args.hi * 2 ^ 128 + known.args.lo) known.args.d (q1 * 2 ^ 64 + q0) r0 s
+    (omega (hcomb, hscaled, hmul_dn)) (omega (known.div_2by1-q0.ensures.value.1, hdn)) in
+  let hq_mod : (q1 * 2 ^ 64) % 2 ^ 128 ≡ q1 * 2 ^ 64 = omega (known.div_2by1-q1.range-field-0) in
+  let hmul_q : ((q1 * 2 ^ 64) % 2 ^ 128 + q0) * known.args.d ≡ (q1 * 2 ^ 64 + q0) * known.args.d =
+    ap (λ t. (t + q0) * known.args.d) hq_mod in
+  (omega (hmul_q, hunnorm.0), hunnorm.1)
+
+-- ============================================================================
+-- Full 256-by-128 division (div_rem_direct and div_rem_recip)
+-- ============================================================================
+
+-- Helper for d > u64::MAX normalization:
+-- Given d > 2^64 - 1, d < 2^128, LeadingZeros 64 (d / 2^64) s:
+--   s < 64, 2^127 <= d * 2^s < 2^128!
+pub d128-norm : (d s : ℕ) → 2 ^ 64 - 1 < d → d < 2 ^ 128 → Rattle.core.specs.Numbers.Bits.LeadingZeros 64 (d / 2 ^ 64) s → (s < 64) × (2 ^ 127 ≤ d * 2 ^ s) × (d * 2 ^ s < 2 ^ 128)
+d128-norm d s hd_gt hd_lt hlz =
+  let d1 : ℕ = d / 2 ^ 64 in
+  let d0 : ℕ = d % 2 ^ 64 in
+  let hnorm = lz64-norm d1 s (omega (hd_gt)) (omega (hd_lt)) hlz in
+  let hd_split : d ≡ d1 * 2 ^ 64 + d0 = omega in
+  let hp : 0 < 2 ^ s = pow2-pos s in
+  let hmul : d * 2 ^ s ≡ (d1 * 2 ^ s) * 2 ^ 64 + d0 * 2 ^ s =
+    let e = ap (λ t. t * 2 ^ s) hd_split in
+    grind (e) in
+  let hd0_mul_lt : d0 * 2 ^ s < 2 ^ 64 * 2 ^ s = grind (hp) in
+  -- Wait: we need d * 2^s < 2^128! Since d1 * 2^s <= 2^64 - 1,
+  -- (d1 * 2^s) * 2^64 + d0 * 2^s < (2^64 - 1) * 2^64 + 2^64 * 2^s? Wait: if s >= 1, 2^64 * 2^s > 2^64!
+  -- AHA! d1 * 2^s is a MULTIPLE of 2^s AND < 2^64, so d1 * 2^s <= 2^64 - 2^s!!
+  -- Therefore d * 2^s = (d1 * 2^s) * 2^64 + d0 * 2^s <= (2^64 - 2^s) * 2^64 + (2^64 - 1) * 2^s = 2^128 - 2^s < 2^128!!
+  let hd1_le : (d1 + 1) * 2 ^ s ≤ 2 ^ 64 =
+    -- Since d1 * 2^s < 2^64 and 2^s | 2^64 (s < 64), (d1 + 1) * 2^s <= 2^64!
+    let hdiv : 2 ^ (64 - s) * 2 ^ s ≡ 2 ^ 64 =
+      let e1 = Rattle.wide_div.crate.proofs.Norm.pow2-add (64 - s) s in
+      let e2 : (64 - s) + s ≡ 64 = omega (hnorm.0) in
+      sym e1 ∙ ap (λ t. 2 ^ t) e2 in
+    let hd1_lt : d1 < 2 ^ (64 - s) =
+      let h1 : d1 * 2 ^ s < 2 ^ (64 - s) * 2 ^ s = omega (hnorm.2, hdiv) in
+      grind (h1, hp) in
+    let hle : (d1 + 1) * 2 ^ s ≤ 2 ^ (64 - s) * 2 ^ s = mul-mono (d1 + 1) (2 ^ s) (2 ^ (64 - s)) (2 ^ s) omega omega in
+    omega (hle, hdiv) in
+  let htop : d * 2 ^ s < 2 ^ 128 =
+    let h1 : (d1 * 2 ^ 64 + d0) * 2 ^ s < ((d1 + 1) * 2 ^ 64) * 2 ^ s =
+      let e1 : d1 * 2 ^ 64 + d0 < (d1 + 1) * 2 ^ 64 = omega in
+      grind (e1, hp) in
+    let e2 : ((d1 + 1) * 2 ^ 64) * 2 ^ s ≡ ((d1 + 1) * 2 ^ s) * 2 ^ 64 = grind in
+    let h2 : ((d1 + 1) * 2 ^ s) * 2 ^ 64 ≤ 2 ^ 64 * 2 ^ 64 = mul-mono ((d1 + 1) * 2 ^ s) (2 ^ 64) (2 ^ 64) (2 ^ 64) hd1_le omega in
+    omega (h1, e2, h2, hd_split) in
+  let hbot : 2 ^ 127 ≤ d * 2 ^ s =
+    let h1 : (2 ^ 63) * 2 ^ 64 ≤ (d1 * 2 ^ s) * 2 ^ 64 = mul-mono (2 ^ 63) (2 ^ 64) (d1 * 2 ^ s) (2 ^ 64) hnorm.1 omega in
+    omega (h1, hmul) in
+  (hnorm.0, hbot, htop)
+
+pub div_rem_direct-overflow_add-dn {𝓁} : div_rem_direct-overflow_add-dn-goal {𝓁}
+div_rem_direct-overflow_add-dn known =
+  let hnorm = d128-norm known.args.d known.leading_zeros-shift.result known.if-d-le18446744073709551615.is known.ranges.d known.leading_zeros-shift.ensures.value in
+  let hsp = shift-pair-lemma known.args.hi known.args.lo known.args.d known.leading_zeros-shift.result (2 ^ 128)
+    (omega (known.if-shift-eq0.is)) hnorm.0 known.if-hi-d.is hnorm.2 known.ranges.lo in
+  let hhi_lt : known.args.hi * 2 ^ known.leading_zeros-shift.result < 2 ^ 128 = omega (hsp.1) in
+  omega (hsp.1, hhi_lt, known.hi_carry.is)
+
+pub div_rem_direct-div_digit_direct-q1-requires {𝓁} : div_rem_direct-div_digit_direct-q1-requires-goal {𝓁}
+div_rem_direct-div_digit_direct-q1-requires known =
+  let s : ℕ = known.leading_zeros-shift.result in
+  let hnorm = d128-norm known.args.d s known.if-d-le18446744073709551615.is known.ranges.d known.leading_zeros-shift.ensures.value in
+  elim known.if-shift-eq0.branch [
+    | inl way ↦
+      let hp1 : 2 ^ s ≡ 1 = ap (λ t. 2 ^ t) way.if-shift-eq0.is in
+      let hd_eq : known.args.d * 2 ^ s ≡ known.args.d = omega (ap (λ t. known.args.d * t) hp1) in
+      (omega (way.value-field-0-is, hd_eq, hnorm.1), omega (way.value-field-0-is, way.value-field-1-is, known.if-hi-d.is))
+    | inr way ↦
+      let hsp = shift-pair-lemma known.args.hi known.args.lo known.args.d s (2 ^ 128)
+        (omega (way.if-shift-eq0.is)) hnorm.0 known.if-hi-d.is hnorm.2 known.ranges.lo in
+      let hdn : known.if-shift-eq0.value-field-0 ≡ known.args.d * 2 ^ s = omega (way.value-field-0-is, hnorm.2) in
+      let hhi_lt : known.args.hi * 2 ^ s < 2 ^ 128 = omega (hsp.1) in
+      (omega (hdn, hnorm.1), omega (way.value-field-1-is, way.hi_carry.is, hdn, hsp.0, hhi_lt))
+  ]
+
+pub div_rem_direct-div_digit_direct-q0-requires {𝓁} : div_rem_direct-div_digit_direct-q0-requires-goal {𝓁}
+div_rem_direct-div_digit_direct-q0-requires known =
+  let s : ℕ = known.leading_zeros-shift.result in
+  let hnorm = d128-norm known.args.d s known.if-d-le18446744073709551615.is known.ranges.d known.leading_zeros-shift.ensures.value in
+  let hdn_ge : 2 ^ 127 ≤ known.if-shift-eq0.value-field-0 =
+    elim known.if-shift-eq0.branch [
+      | inl way ↦
+        let hp1 : 2 ^ s ≡ 1 = ap (λ t. 2 ^ t) way.if-shift-eq0.is in
+        let hd_eq : known.args.d * 2 ^ s ≡ known.args.d = omega (ap (λ t. known.args.d * t) hp1) in
+        omega (way.value-field-0-is, hd_eq, hnorm.1)
+      | inr way ↦ omega (way.value-field-0-is, hnorm.1, hnorm.2)
+    ] in
+  (hdn_ge, known.div_digit_direct-q1.ensures.value.1)
+
+pub div_rem_direct-returns {𝓁} : div_rem_direct-returns-goal {𝓁}
+div_rem_direct-returns known =
+  let s : ℕ = known.leading_zeros-shift.result in
+  let hnorm = d128-norm known.args.d s known.if-d-le18446744073709551615.is known.ranges.d known.leading_zeros-shift.ensures.value in
+  let hdn_and_scaled :
+      (known.if-shift-eq0.value-field-0 ≡ known.args.d * 2 ^ s)
+    × (known.if-shift-eq0.value-field-1 * 2 ^ 128 + known.if-shift-eq0.value-field-2 ≡ (known.args.hi * 2 ^ 128 + known.args.lo) * 2 ^ s) =
+    elim known.if-shift-eq0.branch [
+      | inl way ↦
+        let hp1 : 2 ^ s ≡ 1 = ap (λ t. 2 ^ t) way.if-shift-eq0.is in
+        let hd_eq : known.args.d * 2 ^ s ≡ known.args.d = omega (ap (λ t. known.args.d * t) hp1) in
+        let hn_eq : (known.args.hi * 2 ^ 128 + known.args.lo) * 2 ^ s ≡ known.args.hi * 2 ^ 128 + known.args.lo =
+          omega (ap (λ t. (known.args.hi * 2 ^ 128 + known.args.lo) * t) hp1) in
+        (omega (way.value-field-0-is, hd_eq), omega (way.value-field-1-is, way.value-field-2-is, hn_eq))
+      | inr way ↦
+        let hsp = shift-pair-lemma known.args.hi known.args.lo known.args.d s (2 ^ 128)
+          (omega (way.if-shift-eq0.is)) hnorm.0 known.if-hi-d.is hnorm.2 known.ranges.lo in
+        let hhi_lt : known.args.hi * 2 ^ s < 2 ^ 128 = omega (hsp.1) in
+        let hnhi : known.if-shift-eq0.value-field-1 ≡ known.args.hi * 2 ^ s + (known.args.lo / 2 ^ 64) / 2 ^ (64 - s) =
+          omega (way.value-field-1-is, way.hi_carry.is, hhi_lt) in
+        (omega (way.value-field-0-is, hnorm.2), omega (hnhi, way.value-field-2-is, hsp.2))
+    ] in
+  let q1 : ℕ = known.div_digit_direct-q1.result.0 in
+  let r1 : ℕ = known.div_digit_direct-q1.result.1 in
+  let q0 : ℕ = known.div_digit_direct-q0.result.0 in
+  let r0 : ℕ = known.div_digit_direct-q0.result.1 in
+  let hcomb = two-digit-combine
+    known.if-shift-eq0.value-field-1 known.if-shift-eq0.value-field-2
+    (known.if-shift-eq0.value-field-2 / 2 ^ 64) (known.if-shift-eq0.value-field-2 % 2 ^ 64)
+    known.if-shift-eq0.value-field-0 q1 r1 q0 r0 omega
+    known.div_digit_direct-q1.ensures.value.0 (omega (known.div_digit_direct-q0.ensures.value.0)) in
+  let hmul_dn : (q1 * 2 ^ 64 + q0) * known.if-shift-eq0.value-field-0 ≡ (q1 * 2 ^ 64 + q0) * (known.args.d * 2 ^ s) =
+    ap (λ t. (q1 * 2 ^ 64 + q0) * t) hdn_and_scaled.0 in
+  let hunnorm = unnorm-div-rem (known.args.hi * 2 ^ 128 + known.args.lo) known.args.d (q1 * 2 ^ 64 + q0) r0 s
+    (omega (hcomb, hdn_and_scaled.1, hmul_dn)) (omega (known.div_digit_direct-q0.ensures.value.1, hdn_and_scaled.0)) in
+  let hq_mod : (q1 * 2 ^ 64) % 2 ^ 128 ≡ q1 * 2 ^ 64 = omega (known.div_digit_direct-q1.ensures.value.2) in
+  let hmul_q : ((q1 * 2 ^ 64) % 2 ^ 128 + q0) * known.args.d ≡ (q1 * 2 ^ 64 + q0) * known.args.d =
+    ap (λ t. (t + q0) * known.args.d) hq_mod in
+  (known.if-hi-d.is, omega (hmul_q, hunnorm.0), hunnorm.1)
+
+pub div_rem_recip-overflow_add-dn {𝓁} : div_rem_recip-overflow_add-dn-goal {𝓁}
+div_rem_recip-overflow_add-dn known =
+  let hnorm = d128-norm known.args.d known.leading_zeros-shift.result known.if-d-le18446744073709551615.is known.ranges.d known.leading_zeros-shift.ensures.value in
+  let hsp = shift-pair-lemma known.args.hi known.args.lo known.args.d known.leading_zeros-shift.result (2 ^ 128)
+    (omega (known.if-shift-eq0.is)) hnorm.0 known.if-hi-d.is hnorm.2 known.ranges.lo in
+  let hhi_lt : known.args.hi * 2 ^ known.leading_zeros-shift.result < 2 ^ 128 = omega (hsp.1) in
+  omega (hsp.1, hhi_lt, known.hi_carry.is)
+
+pub div_rem_recip-reciprocal_2by1-v-requires {𝓁} : div_rem_recip-reciprocal_2by1-v-requires-goal {𝓁}
+div_rem_recip-reciprocal_2by1-v-requires known =
+  let s : ℕ = known.leading_zeros-shift.result in
+  let hnorm = d128-norm known.args.d s known.if-d-le18446744073709551615.is known.ranges.d known.leading_zeros-shift.ensures.value in
+  let hdn_ge : 2 ^ 127 ≤ known.if-shift-eq0.value-field-0 =
+    elim known.if-shift-eq0.branch [
+      | inl way ↦
+        let hp1 : 2 ^ s ≡ 1 = ap (λ t. 2 ^ t) way.if-shift-eq0.is in
+        let hd_eq : known.args.d * 2 ^ s ≡ known.args.d = omega (ap (λ t. known.args.d * t) hp1) in
+        omega (way.value-field-0-is, hd_eq, hnorm.1)
+      | inr way ↦ omega (way.value-field-0-is, hnorm.1, hnorm.2)
+    ] in
+  omega (hdn_ge)
+
+pub div_rem_recip-div_digit_recip-q1-requires {𝓁} : div_rem_recip-div_digit_recip-q1-requires-goal {𝓁}
+div_rem_recip-div_digit_recip-q1-requires known =
+  let s : ℕ = known.leading_zeros-shift.result in
+  let hnorm = d128-norm known.args.d s known.if-d-le18446744073709551615.is known.ranges.d known.leading_zeros-shift.ensures.value in
+  let hp : (2 ^ 127 ≤ known.if-shift-eq0.value-field-0) × (known.if-shift-eq0.value-field-1 < known.if-shift-eq0.value-field-0) =
+    elim known.if-shift-eq0.branch [
+      | inl way ↦
+        let hp1 : 2 ^ s ≡ 1 = ap (λ t. 2 ^ t) way.if-shift-eq0.is in
+        let hd_eq : known.args.d * 2 ^ s ≡ known.args.d = omega (ap (λ t. known.args.d * t) hp1) in
+        (omega (way.value-field-0-is, hd_eq, hnorm.1), omega (way.value-field-0-is, way.value-field-1-is, known.if-hi-d.is))
+      | inr way ↦
+        let hsp = shift-pair-lemma known.args.hi known.args.lo known.args.d s (2 ^ 128)
+          (omega (way.if-shift-eq0.is)) hnorm.0 known.if-hi-d.is hnorm.2 known.ranges.lo in
+        let hdn : known.if-shift-eq0.value-field-0 ≡ known.args.d * 2 ^ s = omega (way.value-field-0-is, hnorm.2) in
+        let hhi_lt : known.args.hi * 2 ^ s < 2 ^ 128 = omega (hsp.1) in
+        (omega (hdn, hnorm.1), omega (way.value-field-1-is, way.hi_carry.is, hdn, hsp.0, hhi_lt))
+    ] in
+  (hp.0, hp.1, known.reciprocal_2by1-v.ensures.value)
+
+pub div_rem_recip-returns {𝓁} : div_rem_recip-returns-goal {𝓁}
+div_rem_recip-returns known =
+  let s : ℕ = known.leading_zeros-shift.result in
+  let hnorm = d128-norm known.args.d s known.if-d-le18446744073709551615.is known.ranges.d known.leading_zeros-shift.ensures.value in
+  let hdn_and_scaled :
+      (known.if-shift-eq0.value-field-0 ≡ known.args.d * 2 ^ s)
+    × (known.if-shift-eq0.value-field-1 * 2 ^ 128 + known.if-shift-eq0.value-field-2 ≡ (known.args.hi * 2 ^ 128 + known.args.lo) * 2 ^ s) =
+    elim known.if-shift-eq0.branch [
+      | inl way ↦
+        let hp1 : 2 ^ s ≡ 1 = ap (λ t. 2 ^ t) way.if-shift-eq0.is in
+        let hd_eq : known.args.d * 2 ^ s ≡ known.args.d = omega (ap (λ t. known.args.d * t) hp1) in
+        let hn_eq : (known.args.hi * 2 ^ 128 + known.args.lo) * 2 ^ s ≡ known.args.hi * 2 ^ 128 + known.args.lo =
+          omega (ap (λ t. (known.args.hi * 2 ^ 128 + known.args.lo) * t) hp1) in
+        (omega (way.value-field-0-is, hd_eq), omega (way.value-field-1-is, way.value-field-2-is, hn_eq))
+      | inr way ↦
+        let hsp = shift-pair-lemma known.args.hi known.args.lo known.args.d s (2 ^ 128)
+          (omega (way.if-shift-eq0.is)) hnorm.0 known.if-hi-d.is hnorm.2 known.ranges.lo in
+        let hhi_lt : known.args.hi * 2 ^ s < 2 ^ 128 = omega (hsp.1) in
+        let hnhi : known.if-shift-eq0.value-field-1 ≡ known.args.hi * 2 ^ s + (known.args.lo / 2 ^ 64) / 2 ^ (64 - s) =
+          omega (way.value-field-1-is, way.hi_carry.is, hhi_lt) in
+        (omega (way.value-field-0-is, hnorm.2), omega (hnhi, way.value-field-2-is, hsp.2))
+    ] in
+  let q1 : ℕ = known.div_digit_recip-q1.result.0 in
+  let r1 : ℕ = known.div_digit_recip-q1.result.1 in
+  let q0 : ℕ = known.div_digit_recip-q0.result.0 in
+  let r0 : ℕ = known.div_digit_recip-q0.result.1 in
+  let hcomb = two-digit-combine
+    known.if-shift-eq0.value-field-1 known.if-shift-eq0.value-field-2
+    (known.if-shift-eq0.value-field-2 / 2 ^ 64) (known.if-shift-eq0.value-field-2 % 2 ^ 64)
+    known.if-shift-eq0.value-field-0 q1 r1 q0 r0 omega
+    known.div_digit_recip-q1.ensures.value.0 (omega (known.div_digit_recip-q0.ensures.value.0)) in
+  let hmul_dn : (q1 * 2 ^ 64 + q0) * known.if-shift-eq0.value-field-0 ≡ (q1 * 2 ^ 64 + q0) * (known.args.d * 2 ^ s) =
+    ap (λ t. (q1 * 2 ^ 64 + q0) * t) hdn_and_scaled.0 in
+  let hunnorm = unnorm-div-rem (known.args.hi * 2 ^ 128 + known.args.lo) known.args.d (q1 * 2 ^ 64 + q0) r0 s
+    (omega (hcomb, hdn_and_scaled.1, hmul_dn)) (omega (known.div_digit_recip-q0.ensures.value.1, hdn_and_scaled.0)) in
+  let hq_mod : (q1 * 2 ^ 64) % 2 ^ 128 ≡ q1 * 2 ^ 64 = omega (known.div_digit_recip-q1.ensures.value.2) in
+  let hmul_q : ((q1 * 2 ^ 64) % 2 ^ 128 + q0) * known.args.d ≡ (q1 * 2 ^ 64 + q0) * known.args.d =
+    ap (λ t. (t + q0) * known.args.d) hq_mod in
+  (known.if-hi-d.is, omega (hmul_q, hunnorm.0), hunnorm.1)

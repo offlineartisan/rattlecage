@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: MIT
+-- Signed accumulators that wrap, and the exact integer sum they represent.
+-- Generalized from sunsided/libfixkalman (`MIT`).
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Numbers.Int use wrapped
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
+
+abbrev pub int_sum : (ℕ → ℤ) → ℕ → ℤ
+int_sum _ zero = pos 0
+int_sum t (suc n) = int_sum t n +ℤ t n
+
+-- `acc = acc.wrapping_add(t[i])` from 0 on a w-bit signed accumulator.
+abbrev pub wrapping_sum : ℕ → (ℕ → ℤ) → ℕ → ℤ
+wrapping_sum _ _ zero = pos 0
+wrapping_sum w t (suc n) = wrapped w (wrapping_sum w t n +ℤ t n)

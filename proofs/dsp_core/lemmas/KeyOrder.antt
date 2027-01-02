@@ -1,0 +1,201 @@
+-- SPDX-License-Identifier: MIT
+-- The xor form of a totalOrder key, its round trip and its order, and laws for min/max folds
+-- and sortedness checks: one step, four steps at a time, and early exit on two samples.
+-- Promoted from permissive proofs (`statrs` 40c5f405 MIT, `bvh` 09f3ffad MIT). The key laws for
+-- every width were added here.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.dsp_core.specs.KeyOrder use
+    ascending_upto, descending_upto, from_total_key, max_fold, min_fold, total_key
+from RattleGenerated.Prelude use max, min
+from native.Bits use bit_and_step, bit_xor-zero, bit_xor_step, two-pow-pos, zero-bit_and, zero-bit_xor
+from native.Bool use leb, ltb
+from native.Nat use pow-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub xor_all_ones : (k x : ℕ) → x < 2 ^ k → bit_xor x (2 ^ k - 1) ≡ (2 ^ k - 1) - x
+xor_all_ones zero x lt = grind (bit_xor-zero, zero-bit_xor)
+xor_all_ones (suc k) x lt =
+    let ih = xor_all_ones k (x / 2) omega in
+    grind (bit_xor_step, ih)
+
+pub xor_pow2 : (k x : ℕ) → x < 2 ^ k → bit_xor x (2 ^ k) ≡ x + 2 ^ k
+xor_pow2 zero x lt = grind (zero-bit_xor)
+xor_pow2 (suc k) x lt =
+    let ih = xor_pow2 k (x / 2) omega in
+    grind (bit_xor_step, ih)
+
+pub and_pow2 : (k x : ℕ) → x < 2 ^ (suc k) → bit_and x (2 ^ k) ≡ cond (ltb x (2 ^ k)) 0 (2 ^ k)
+and_pow2 zero x lt = grind (bit_and_step, zero-bit_and)
+and_pow2 (suc k) x lt =
+    let ih = and_pow2 k (x / 2) omega in
+    grind (bit_and_step, ih)
+
+-- What the kernel computes: xor with all ones if the sign is set, else with the sign bit.
+pub total_key_xor : (w b : ℕ) → b < 2 ^ suc w
+    → total_key w b ≡ cond (leb (2 ^ w) b) (bit_xor b (2 ^ suc w - 1)) (bit_xor b (2 ^ w))
+total_key_xor w b hb =
+    let cases : (b < 2 ^ w) ⊎ (2 ^ w ≤ b) = omega in
+    elim cases [
+      | inl lt ↦ let e = xor_pow2 w b lt in grind only (e, lt)
+      | inr ge ↦ let e = xor_all_ones (suc w) b hb in grind only (e, ge)
+    ]
+
+pub total_key_roundtrip : (w b : ℕ) → b < 2 ^ suc w → from_total_key w (total_key w b) ≡ b
+total_key_roundtrip w b hb =
+    let p : 2 ^ suc w ≡ 2 ^ w + 2 ^ w = omega only (pow-suc 2 w) in
+    grind only (p, hb)
+
+-- Negatives sort below positives; a larger magnitude sorts lower if negative, higher if not.
+pub total_key_neg_lt_pos : (w a b : ℕ) → 2 ^ w ≤ a → a < 2 ^ suc w → b < 2 ^ w → total_key w a < total_key w b
+total_key_neg_lt_pos w a b ha ha' hb =
+    let p : 2 ^ suc w ≡ 2 ^ w + 2 ^ w = omega only (pow-suc 2 w) in
+    grind only (p, ha, ha', hb)
+
+pub total_key_mono_neg : (w a b : ℕ) → 2 ^ w ≤ b → b < a → a < 2 ^ suc w → total_key w a < total_key w b
+total_key_mono_neg w a b hb lt ha = grind only (hb, lt, ha)
+
+pub total_key_mono_pos : (w a b : ℕ) → a < b → b < 2 ^ w → total_key w a < total_key w b
+total_key_mono_pos w a b lt hb = grind only (lt, hb)
+
+pub min_fold_step : (key : ℕ → ℕ) (k : ℕ) → 1 ≤ k →
+    min_fold key (k + 1) ≡ min (min_fold key k) (key k)
+min_fold_step key zero h = absurd omega
+min_fold_step key (suc m) _ =
+    let next : suc m + 1 ≡ suc (suc m) = omega in
+    rw next refl
+
+pub max_fold_step : (key : ℕ → ℕ) (k : ℕ) → 1 ≤ k →
+    max_fold key (k + 1) ≡ max (max_fold key k) (key k)
+max_fold_step key zero h = absurd omega
+max_fold_step key (suc m) _ =
+    let next : suc m + 1 ≡ suc (suc m) = omega in
+    rw next refl
+
+pub min4_merge : (a b c d x0 x1 x2 x3 : ℕ) →
+    min (min (min a x0) (min b x1)) (min (min c x2) (min d x3))
+    ≡ min (min (min (min (min (min a b) (min c d)) x0) x1) x2) x3
+min4_merge a b c d x0 x1 x2 x3 = grind
+
+pub max4_merge : (a b c d x0 x1 x2 x3 : ℕ) →
+    max (max (max a x0) (max b x1)) (max (max c x2) (max d x3))
+    ≡ max (max (max (max (max (max a b) (max c d)) x0) x1) x2) x3
+max4_merge a b c d x0 x1 x2 x3 = grind
+
+pub min_fold_step4 : (key : ℕ → ℕ) (k : ℕ) → 1 ≤ k →
+    min_fold key (k + 4)
+    ≡ min (min (min (min (min_fold key k) (key k)) (key (k + 1))) (key (k + 2))) (key (k + 3))
+min_fold_step4 key k hk =
+    let s1 = min_fold_step key k hk in
+    let s2 = min_fold_step key (k + 1) omega in
+    let s3 = min_fold_step key (k + 2) omega in
+    let s4 = min_fold_step key (k + 3) omega in
+    grind (s1, s2, s3, s4)
+
+pub max_fold_step4 : (key : ℕ → ℕ) (k : ℕ) → 1 ≤ k →
+    max_fold key (k + 4)
+    ≡ max (max (max (max (max_fold key k) (key k)) (key (k + 1))) (key (k + 2))) (key (k + 3))
+max_fold_step4 key k hk =
+    let s1 = max_fold_step key k hk in
+    let s2 = max_fold_step key (k + 1) omega in
+    let s3 = max_fold_step key (k + 2) omega in
+    let s4 = max_fold_step key (k + 3) omega in
+    grind (s1, s2, s3, s4)
+
+pub ascending_step : (key : ℕ → ℕ) (k : ℕ) → 1 ≤ k →
+    ascending_upto key (k + 1) ≡ (ascending_upto key k && leb (key (k - 1)) (key k))
+ascending_step key zero h = absurd omega
+ascending_step key (suc m) _ =
+    let next : suc m + 1 ≡ suc (suc m) = omega in
+    let prev : suc m - 1 ≡ m = omega in
+    rw (next, prev) refl
+
+pub descending_step : (key : ℕ → ℕ) (k : ℕ) → 1 ≤ k →
+    descending_upto key (k + 1) ≡ (descending_upto key k && leb (key k) (key (k - 1)))
+descending_step key zero h = absurd omega
+descending_step key (suc m) _ =
+    let next : suc m + 1 ≡ suc (suc m) = omega in
+    let prev : suc m - 1 ≡ m = omega in
+    rw (next, prev) refl
+
+pub ascending_false_mono : (key : ℕ → ℕ) (k n : ℕ) → k ≤ n →
+    ascending_upto key k ≡ false → ascending_upto key n ≡ false
+ascending_false_mono key k zero hle hfalse = grind
+ascending_false_mono key k (suc zero) hle hfalse = grind
+ascending_false_mono key k (suc (suc m)) hle hfalse =
+    let cases : (k ≡ suc (suc m)) ⊎ (k ≤ suc m) = omega in
+    elim cases [
+        inl eq ↦ grind (eq, hfalse)
+      | inr le ↦ grind (ascending_false_mono key k (suc m) le hfalse)
+    ]
+
+pub descending_false_mono : (key : ℕ → ℕ) (k n : ℕ) → k ≤ n →
+    descending_upto key k ≡ false → descending_upto key n ≡ false
+descending_false_mono key k zero hle hfalse = grind
+descending_false_mono key k (suc zero) hle hfalse = grind
+descending_false_mono key k (suc (suc m)) hle hfalse =
+    let cases : (k ≡ suc (suc m)) ⊎ (k ≤ suc m) = omega in
+    elim cases [
+        inl eq ↦ grind (eq, hfalse)
+      | inr le ↦ grind (descending_false_mono key k (suc m) le hfalse)
+    ]
+
+pub ascending_trans : (key : ℕ → ℕ) (n i j : ℕ) →
+    ascending_upto key n ≡ true → i ≤ j → j < n → key i ≤ key j
+ascending_trans key zero i j _ _ hj = absurd omega
+ascending_trans key (suc zero) i j _ hij hj = grind
+ascending_trans key (suc (suc m)) i j hsorted hij hj =
+    let cases : (j ≡ suc m) ⊎ (j < suc m) = omega in
+    elim cases [
+        inl jeq ↦
+            let icases : (i ≡ suc m) ⊎ (i ≤ m) = omega in
+            elim icases [
+                inl ieq ↦ grind (ieq, jeq)
+              | inr ile ↦
+                    let prev_le : key i ≤ key m =
+                        ascending_trans key (suc m) i m (grind hsorted) ile omega in
+                    grind (hsorted, prev_le, jeq)
+            ]
+      | inr jlt ↦ ascending_trans key (suc m) i j (grind hsorted) hij jlt
+    ]
+
+pub ascending_contra : (key : ℕ → ℕ) (n i j : ℕ) →
+    i ≤ j → j < n → key j < key i → ascending_upto key n ≡ false
+ascending_contra key n i j hij hj hlt =
+    elim (ascending_upto key n) as (λ b. ascending_upto key n ≡ b → ascending_upto key n ≡ false) [
+        true ↦ λ ht.
+            let hle : key i ≤ key j = ascending_trans key n i j ht hij hj in
+            absurd omega
+      | false ↦ λ hf. hf
+    ] refl
+
+pub descending_trans : (key : ℕ → ℕ) (n i j : ℕ) →
+    descending_upto key n ≡ true → i ≤ j → j < n → key j ≤ key i
+descending_trans key zero i j _ _ hj = absurd omega
+descending_trans key (suc zero) i j _ hij hj = grind
+descending_trans key (suc (suc m)) i j hsorted hij hj =
+    let cases : (j ≡ suc m) ⊎ (j < suc m) = omega in
+    elim cases [
+        inl jeq ↦
+            let icases : (i ≡ suc m) ⊎ (i ≤ m) = omega in
+            elim icases [
+                inl ieq ↦ grind (ieq, jeq)
+              | inr ile ↦
+                    let prev_le : key m ≤ key i =
+                        descending_trans key (suc m) i m (grind hsorted) ile omega in
+                    grind (hsorted, prev_le, jeq)
+            ]
+      | inr jlt ↦ descending_trans key (suc m) i j (grind hsorted) hij jlt
+    ]
+
+pub descending_contra : (key : ℕ → ℕ) (n i j : ℕ) →
+    i ≤ j → j < n → key i < key j → descending_upto key n ≡ false
+descending_contra key n i j hij hj hlt =
+    elim (descending_upto key n) as (λ b. descending_upto key n ≡ b → descending_upto key n ≡ false) [
+        true ↦ λ ht.
+            let hle : key j ≤ key i = descending_trans key n i j ht hij hj in
+            absurd omega
+      | false ↦ λ hf. hf
+    ] refl

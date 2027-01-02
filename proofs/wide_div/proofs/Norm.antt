@@ -1,0 +1,225 @@
+-- SPDX-License-Identifier: MIT
+-- Normalizing shifts: scaling numerator and divisor by 2^s, and combining two quotient digits.
+-- Promoted from permissive proofs (`primitive_fixed_point_decimal` 4f8ba68c MIT).
+
+from Prim.Native.Nat use log2, suc, zero
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, cond, eqb, false, inl, inr, leb, ltb, not, pos, refl, true, ℕ, ℤ, ⊤,
+    ◌%◌, ◌*◌, ◌*ℤ◌, ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from native.Bits use log2_self-le, lt-log2_self
+from native.Nat use one-le-pow, pow-add, pow-suc
+from std.Path use ap, sym, ◌∙◌
+
+-- Helper: a * b <= c * d
+pub mul-mono : (a b c d : ℕ) → a ≤ c → b ≤ d → a * b ≤ c * d
+mul-mono a b c d hac hbd =
+  let h1 : a * b ≤ c * b = grind (hac) in
+  let h2 : c * b ≤ c * d = grind (hbd) in
+  omega (h1, h2)
+
+-- Helper: 0 < 2 ^ k
+pub pow2-pos : (k : ℕ) → 0 < 2 ^ k
+pow2-pos zero = omega
+pow2-pos (suc k) =
+  let h : 0 < 2 ^ k = pow2-pos k in
+  let e : 2 ^ suc k ≡ 2 ^ k * 2 = pow-suc 2 k in
+  omega (h, e)
+
+-- Helper: 2 ^ (a + b) = 2 ^ a * 2 ^ b
+pub pow2-add : (a b : ℕ) → 2 ^ (a + b) ≡ 2 ^ a * 2 ^ b
+pow2-add a b = pow-add 2 a b
+
+-- Helper: (x / a) / b = x / (a * b) when 0 < a and 0 < b
+pub div-div : (x a b : ℕ) → 0 < a → 0 < b → (x / a) / b ≡ x / (a * b)
+div-div x a b ha hb =
+  let hab : 0 < a * b = grind (ha, hb) in
+  let q1 : ℕ = x / a in
+  let r1 : ℕ = x % a in
+  let q2 : ℕ = q1 / b in
+  let r2 : ℕ = q1 % b in
+  let h1 : x ≡ q1 * a + r1 = omega (ha) in
+  let hr1 : r1 < a = omega (ha) in
+  let h2 : q1 ≡ q2 * b + r2 = omega (hb) in
+  let hr2 : r2 < b = omega (hb) in
+  let hx : x ≡ q2 * (a * b) + (r2 * a + r1) =
+    let e : q1 * a ≡ (q2 * b + r2) * a = ap (λ t. t * a) h2 in
+    grind (h1, e) in
+  let hrem_lt : r2 * a + r1 < a * b =
+    let hle : (r2 + 1) * a ≤ b * a = mul-mono (r2 + 1) a b a omega omega in
+    let e : (r2 + 1) * a ≡ r2 * a + a = grind in
+    grind (hle, e, hr1) in
+  let hlo : q2 * (a * b) ≤ x = omega (hx) in
+  let hhi : x < (q2 + 1) * (a * b) =
+    let e : (q2 + 1) * (a * b) ≡ q2 * (a * b) + a * b = grind in
+    omega (hx, hrem_lt, e) in
+  let hge : q2 ≤ x / (a * b) = grind (hlo, hab) in
+  let hlt : x / (a * b) < q2 + 1 = grind (hhi, hab) in
+  omega (hge, hlt)
+
+-- Normalization from LeadingZeros 64 x s:
+-- 0 < x < 2^64 => s < 64 and 2^63 <= x * 2^s < 2^64
+pub lz64-norm : (x s : ℕ) → 0 < x → x < 2 ^ 64 → LeadingZeros 64 x s → (s < 64) × (2 ^ 63 ≤ x * 2 ^ s) × (x * 2 ^ s < 2 ^ 64)
+lz64-norm x s hx_pos hx_lt hlz =
+  let hsum : log2 x + 1 + s ≡ 64 = hlz.above_one hx_pos in
+  let hs_lt : s < 64 = omega (hsum) in
+  let hlo : 2 ^ log2 x ≤ x = log2_self-le x hx_pos in
+  let hhi : x < 2 ^ suc (log2 x) = lt-log2_self x in
+  let hp_pos : 0 < 2 ^ s = pow2-pos s in
+  let hlo_mul : 2 ^ log2 x * 2 ^ s ≤ x * 2 ^ s = mul-mono (2 ^ log2 x) (2 ^ s) x (2 ^ s) hlo omega in
+  let hhi_mul : x * 2 ^ s < 2 ^ suc (log2 x) * 2 ^ s = grind (hhi, hp_pos) in
+  let e_lo : 2 ^ log2 x * 2 ^ s ≡ 2 ^ 63 =
+    let e1 : 2 ^ (log2 x + s) ≡ 2 ^ log2 x * 2 ^ s = pow2-add (log2 x) s in
+    let e2 : log2 x + s ≡ 63 = omega (hsum) in
+    sym e1 ∙ ap (λ t. 2 ^ t) e2 in
+  let e_hi : 2 ^ suc (log2 x) * 2 ^ s ≡ 2 ^ 64 =
+    let e1 : 2 ^ (suc (log2 x) + s) ≡ 2 ^ suc (log2 x) * 2 ^ s = pow2-add (suc (log2 x)) s in
+    let e2 : suc (log2 x) + s ≡ 64 = omega (hsum) in
+    sym e1 ∙ ap (λ t. 2 ^ t) e2 in
+  (hs_lt, omega (hlo_mul, e_lo), omega (hhi_mul, e_hi))
+
+-- Normalization of a 256-bit (or 192-bit) dividend (hi, lo) by shift s in 1..63:
+-- Given hi < d, d * 2^s < B_hi (where B_hi = 2^64 or 2^128), lo < 2^128:
+-- Let hi_carry = (lo / 2^64) / 2^(64 - s) = lo / 2^(128 - s), nlo = (lo * 2^s) % 2^128.
+-- Then:
+--   hi * 2^s + hi_carry < d * 2^s < B_hi
+--   (hi * 2^s + hi_carry) * 2^128 + nlo = (hi * 2^128 + lo) * 2^s
+pub shift-pair-lemma :
+    (hi lo d s B_hi : ℕ)
+    → 0 < s → s < 64
+    → hi < d → d * 2 ^ s < B_hi → lo < 2 ^ 128
+    → let hi_carry = (lo / 2 ^ 64) / 2 ^ (64 - s) in
+      let nlo = (lo * 2 ^ s) % 2 ^ 128 in
+      (hi * 2 ^ s + hi_carry < d * 2 ^ s)
+    × (hi * 2 ^ s + hi_carry < B_hi)
+    × ((hi * 2 ^ s + hi_carry) * 2 ^ 128 + nlo ≡ (hi * 2 ^ 128 + lo) * 2 ^ s)
+shift-pair-lemma hi lo d s B_hi hs_pos hs_lt hhi hd_lt hlo =
+  let p_s : ℕ = 2 ^ s in
+  let p_64s : ℕ = 2 ^ (64 - s) in
+  let p_128s : ℕ = 2 ^ (128 - s) in
+  let hp_s : 0 < p_s = pow2-pos s in
+  let hp_64s : 0 < p_64s = pow2-pos (64 - s) in
+  let hp_128s : 0 < p_128s = pow2-pos (128 - s) in
+  let e_64 : 2 ^ 64 * p_64s ≡ p_128s =
+    let e1 : 2 ^ (64 + (64 - s)) ≡ 2 ^ 64 * p_64s = pow2-add 64 (64 - s) in
+    let e2 : 64 + (64 - s) ≡ 128 - s = omega (hs_lt) in
+    sym e1 ∙ ap (λ t. 2 ^ t) e2 in
+  let e_128 : p_128s * p_s ≡ 2 ^ 128 =
+    let e1 : 2 ^ ((128 - s) + s) ≡ p_128s * p_s = pow2-add (128 - s) s in
+    let e2 : (128 - s) + s ≡ 128 = omega (hs_lt) in
+    sym e1 ∙ ap (λ t. 2 ^ t) e2 in
+  let hcarry_eq : (lo / 2 ^ 64) / p_64s ≡ lo / p_128s =
+    let e1 : (lo / 2 ^ 64) / p_64s ≡ lo / (2 ^ 64 * p_64s) = div-div lo (2 ^ 64) p_64s omega hp_64s in
+    e1 ∙ ap (λ t. lo / t) e_64 in
+  -- lo * 2^s = (lo / p_128s) * 2^128 + (lo % p_128s) * 2^s, with (lo % p_128s) * 2^s < 2^128!
+  let hlo_split : lo ≡ (lo / p_128s) * p_128s + lo % p_128s = omega (hp_128s) in
+  let hlo_rem_lt : lo % p_128s < p_128s = omega (hp_128s) in
+  let hlo_mul : lo * p_s ≡ (lo / p_128s) * 2 ^ 128 + (lo % p_128s) * p_s =
+    let e1 : lo * p_s ≡ ((lo / p_128s) * p_128s + lo % p_128s) * p_s = ap (λ t. t * p_s) hlo_split in
+    let e2 : ((lo / p_128s) * p_128s) * p_s ≡ (lo / p_128s) * (p_128s * p_s) = grind in
+    let e3 : (lo / p_128s) * (p_128s * p_s) ≡ (lo / p_128s) * 2 ^ 128 = ap (λ t. (lo / p_128s) * t) e_128 in
+    grind (e1, e2, e3) in
+  let hrem_mul_lt : (lo % p_128s) * p_s < 2 ^ 128 =
+    let h1 : (lo % p_128s) * p_s < p_128s * p_s = grind (hlo_rem_lt, hp_s) in
+    omega (h1, e_128) in
+  let hnlo_eq : (lo * p_s) % 2 ^ 128 ≡ (lo % p_128s) * p_s = omega (hlo_mul, hrem_mul_lt) in
+  let hcarry_lt : lo / p_128s < p_s =
+    let h1 : (lo / p_128s) * p_128s ≤ lo = omega (hlo_split) in
+    let h2 : (lo / p_128s) * p_128s < p_s * p_128s =
+      let e : p_s * p_128s ≡ 2 ^ 128 = grind (e_128) in
+      omega (h1, hlo, e) in
+    grind (h2, hp_128s) in
+  let hnhi_lt_dn : hi * p_s + lo / p_128s < d * p_s =
+    let h1 : (hi + 1) * p_s ≤ d * p_s = mul-mono (hi + 1) p_s d p_s omega omega in
+    let e : (hi + 1) * p_s ≡ hi * p_s + p_s = grind in
+    omega (h1, e, hcarry_lt) in
+  let heq : (hi * p_s + lo / p_128s) * 2 ^ 128 + (lo * p_s) % 2 ^ 128 ≡ (hi * 2 ^ 128 + lo) * p_s =
+    let e1 : (hi * p_s + lo / p_128s) * 2 ^ 128 ≡ hi * 2 ^ 128 * p_s + (lo / p_128s) * 2 ^ 128 = grind in
+    let e2 : (hi * 2 ^ 128 + lo) * p_s ≡ hi * 2 ^ 128 * p_s + lo * p_s = grind in
+    omega (e1, e2, hlo_mul, hnlo_eq) in
+  (omega (hcarry_eq, hnhi_lt_dn),
+   omega (hcarry_eq, hnhi_lt_dn, hd_lt),
+   let e = ap (λ t. (hi * p_s + t) * 2 ^ 128 + (lo * p_s) % 2 ^ 128) hcarry_eq in
+   e ∙ heq)
+
+-- Helper: a * p = b * p and 0 < p => a = b
+pub mul-cancel-r : (a b p : ℕ) → 0 < p → a * p ≡ b * p → a ≡ b
+mul-cancel-r a b p hp heq =
+  let h1 : (a < b) ⊎ (b ≤ a) = omega in
+  elim h1 [
+    | inl hlt ↦
+      let hmul : a * p < b * p =
+        let hle : (a + 1) * p ≤ b * p = mul-mono (a + 1) p b p omega omega in
+        let e : (a + 1) * p ≡ a * p + p = grind in
+        omega (hle, e, hp) in
+      omega (hmul, heq)
+    | inr hge ↦
+      let h2 : (b < a) ⊎ (a ≡ b) = omega (hge) in
+      elim h2 [
+        | inl hgt ↦
+          let hmul : b * p < a * p =
+            let hle : (b + 1) * p ≤ a * p = mul-mono (b + 1) p a p omega omega in
+            let e : (b + 1) * p ≡ b * p + p = grind in
+            omega (hle, e, hp) in
+          omega (hmul, heq)
+        | inr h ↦ h
+      ]
+  ]
+
+-- Helper: (k * p + r) % p = r when r < p
+pub mul-add-mod-small : (k r p : ℕ) → r < p → (k * p + r) % p ≡ r
+mul-add-mod-small k r p hr =
+  let hp : 0 < p = omega (hr) in
+  let hdiv : (k * p + r) / p ≡ k =
+    let hlo : k * p ≤ k * p + r = omega in
+    let hhi : k * p + r < (k + 1) * p =
+      let e : (k + 1) * p ≡ k * p + p = grind in
+      omega (hr, e) in
+    let h1 : k ≤ (k * p + r) / p = grind (hlo, hp) in
+    let h2 : (k * p + r) / p < k + 1 = grind (hhi, hp) in
+    omega (h1, h2) in
+  let hmod : k * p + r ≡ ((k * p + r) / p) * p + (k * p + r) % p = omega (hp) in
+  let hmul : ((k * p + r) / p) * p ≡ k * p = ap (λ t. t * p) hdiv in
+  omega (hmod, hmul)
+
+-- Unnormalization lemma:
+-- Given (q * (d * 2^s) + r_n = N * 2^s) and (r_n < d * 2^s):
+-- Then q * d + r_n / 2^s = N and r_n / 2^s < d!
+pub unnorm-div-rem : (N d q r_n s : ℕ) → q * (d * 2 ^ s) + r_n ≡ N * 2 ^ s → r_n < d * 2 ^ s → (q * d + r_n / 2 ^ s ≡ N) × (r_n / 2 ^ s < d)
+unnorm-div-rem N d q r_n s heq hlt =
+  let p : ℕ = 2 ^ s in
+  let hp : 0 < p = pow2-pos s in
+  let hr_split : r_n ≡ (r_n / p) * p + r_n % p = omega (hp) in
+  let hrem_eq : (q * d + r_n / p) * p + r_n % p ≡ N * p =
+    let e1 : q * (d * p) ≡ (q * d) * p = grind in
+    let e2 : (q * d + r_n / p) * p ≡ (q * d) * p + (r_n / p) * p = grind in
+    omega (heq, hr_split, e1, e2) in
+  let hmod0 : r_n % p ≡ 0 =
+    let h1 : ((q * d + r_n / p) * p + r_n % p) % p ≡ (N * p) % p = ap (λ t. t % p) hrem_eq in
+    let h2 : (N * p) % p ≡ 0 =
+      let e : N * p + 0 ≡ N * p = omega in
+      sym (ap (λ t. t % p) e) ∙ mul-add-mod-small N 0 p hp in
+    let h3 : ((q * d + r_n / p) * p + r_n % p) % p ≡ r_n % p =
+      mul-add-mod-small (q * d + r_n / p) (r_n % p) p (omega (hp)) in
+    omega (h1, h2, h3) in
+  let hmul_eq : (q * d + r_n / p) * p ≡ N * p = omega (hrem_eq, hmod0) in
+  let hq_eq : q * d + r_n / p ≡ N = mul-cancel-r (q * d + r_n / p) N p hp hmul_eq in
+  let hlt_mul : (r_n / p) * p < d * p = omega (hr_split, hlt) in
+  let hr_lt : r_n / p < d = grind (hlt_mul, hp) in
+  (hq_eq, hr_lt)
+
+-- Two-digit composition lemma:
+-- Given q1 * D + r1 = nhi * 2^64 + n1, q0 * D + r0 = r1 * 2^64 + n0, r0 < D, nlo = n1 * 2^64 + n0:
+-- Then (q1 * 2^64 + q0) * D + r0 = nhi * 2^128 + nlo!
+pub two-digit-combine :
+    (nhi nlo n1 n0 D q1 r1 q0 r0 : ℕ)
+    → nlo ≡ n1 * 2 ^ 64 + n0
+    → q1 * D + r1 ≡ nhi * 2 ^ 64 + n1
+    → q0 * D + r0 ≡ r1 * 2 ^ 64 + n0
+    → (q1 * 2 ^ 64 + q0) * D + r0 ≡ nhi * 2 ^ 128 + nlo
+two-digit-combine nhi nlo n1 n0 D q1 r1 q0 r0 hnlo h1 h0 =
+  let e1 : (q1 * D + r1) * 2 ^ 64 ≡ (nhi * 2 ^ 64 + n1) * 2 ^ 64 = ap (λ t. t * 2 ^ 64) h1 in
+  let e2 : (q1 * D + r1) * 2 ^ 64 ≡ q1 * 2 ^ 64 * D + r1 * 2 ^ 64 = grind in
+  let e3 : (nhi * 2 ^ 64 + n1) * 2 ^ 64 ≡ nhi * 2 ^ 128 + n1 * 2 ^ 64 = grind in
+  let e4 : (q1 * 2 ^ 64 + q0) * D ≡ q1 * 2 ^ 64 * D + q0 * D = grind in
+  omega (hnlo, h0, e1, e2, e3, e4)

@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: MIT
+-- Integer keys that order floats as IEEE-754 `totalOrder` does, and prefix min, max and
+-- sortedness over any such key.
+-- Promoted from statrs-dev/statrs (`MIT`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌^◌
+from RattleGenerated.Prelude use max, min
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+
+-- Key of a `w+1`-bit float pattern: flip every bit of a negative, and only the sign of a
+-- positive. Unsigned order of keys is then totalOrder of the floats.
+abbrev pub total_key : ℕ → ℕ → ℕ
+total_key w b = cond (leb (2 ^ w) b) (2 ^ suc w - 1 - b) (b + 2 ^ w)
+
+abbrev pub from_total_key : ℕ → ℕ → ℕ
+from_total_key w k = cond (leb (2 ^ w) k) (k - 2 ^ w) (2 ^ suc w - 1 - k)
+
+-- The fold of an empty prefix is never read: every law below starts at one element.
+-- Minimum of key 0 .. key (n - 1), for n >= 1.
+abbrev pub min_fold : (ℕ → ℕ) → ℕ → ℕ
+min_fold _ zero = zero
+min_fold key (suc zero) = key zero
+min_fold key (suc (suc k)) = min (min_fold key (suc k)) (key (suc k))
+
+-- Maximum of key 0 .. key (n - 1), for n >= 1.
+abbrev pub max_fold : (ℕ → ℕ) → ℕ → ℕ
+max_fold _ zero = zero
+max_fold key (suc zero) = key zero
+max_fold key (suc (suc k)) = max (max_fold key (suc k)) (key (suc k))
+
+-- Whether the first n keys ascend.
+abbrev pub ascending_upto : (ℕ → ℕ) → ℕ → Bool
+ascending_upto _ zero = true
+ascending_upto _ (suc zero) = true
+ascending_upto key (suc (suc k)) =
+    ascending_upto key (suc k) && leb (key k) (key (suc k))
+
+-- Whether the first n keys descend.
+abbrev pub descending_upto : (ℕ → ℕ) → ℕ → Bool
+descending_upto _ zero = true
+descending_upto _ (suc zero) = true
+descending_upto key (suc (suc k)) =
+    descending_upto key (suc k) && leb (key (suc k)) (key k)

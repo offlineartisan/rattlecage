@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: MIT
+-- A nearest-neighbour scan that keeps the first strict minimum of `dist` and its index.
+-- Promoted from PRBonn/kiss-icp (`MIT`), with the distance left abstract.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float
+from std.Bool use cond
+
+-- Visit indices idx .. idx + n - 1, starting from a best distance and its index.
+abbrev pub nearest_scan : (ℕ → Float) → ℕ → ℕ → Float → ℕ → (Float × ℕ)
+nearest_scan _ zero _ best_d best_i = (best_d, best_i)
+nearest_scan dist (suc n) idx best_d best_i =
+    nearest_scan dist n (suc idx)
+      (cond (lt (dist idx) best_d) (dist idx) best_d)
+      (cond (lt (dist idx) best_d) idx best_i)

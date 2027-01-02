@@ -1,0 +1,138 @@
+-- SPDX-License-Identifier: MIT
+-- Bit-exact sign symmetry of IEEE-754 rounding: round (-x) is -(round x), and (x - y)^2 and
+-- (y - x)^2 are the same Float for every pair of inputs, NaN and infinities included. A
+-- symmetric distance matrix may therefore be computed from one triangle with no drift.
+-- Promoted from permissive proofs (`linfa` 186568f2 MIT OR Apache-2.0).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.dsp_core.specs.L2 use sqdist32, sqdist64, sqdist_step
+from Rattle.dsp_core.specs.Lanes use lane_f32, lane_f64
+from RattleIeee.Arithmetic use add, mul, sub, sum
+from RattleIeee.Float use
+    Float, Format, binary32, binary64, down, emax, fin, inf, low, nan, neg, prec, up
+from RattleIeee.Round use odd, round, units
+from native.Bool use ltb
+from native.Nat use add_comm, mul_comm
+from std.Bool use Bool, cond, false, not, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Universal IEEE-754 squaring sign-invariance: (-d) * (-d) == d * d for every Float.
+pub mul_neg_self : (fmt : Format) (d : Float) → mul fmt (neg d) (neg d) ≡ mul fmt d d
+mul_neg_self fmt (nan _ _ _) = refl
+mul_neg_self fmt (inf false) = refl
+mul_neg_self fmt (inf true) = refl
+mul_neg_self fmt (fin false m e) = refl
+mul_neg_self fmt (fin true m e) = refl
+
+pub odd_neg : (d : ℕ) (s : Bool) (q k l : ℕ) → odd d (not s) q k l ≡ neg (odd d s q k l)
+odd_neg d false zero k l = refl
+odd_neg d true zero k l = refl
+odd_neg d false (suc q) k l = refl
+odd_neg d true (suc q) k l = refl
+
+pub units_neg : (f : Format) (s : Bool) (q k : ℕ) → units f (not s) q k ≡ neg (units f s q k)
+units_neg f s q k =
+    go (ltb (q * 2 ^ k) (2 ^ (low f + suc (emax f))))
+  where
+    go : (b : Bool)
+        → cond b (odd (suc (prec f)) (not s) q k (low f)) (inf (not s))
+          ≡ neg (cond b (odd (suc (prec f)) s q k (low f)) (inf s))
+    go true = odd_neg (suc (prec f)) s q k (low f)
+    go false = refl
+
+pub round_neg : (f : Format) (s : Bool) (num den : ℕ)
+    → round f (not s) num den ≡ neg (round f s num den)
+round_neg f s num den = units_neg f s _ _
+
+pub round_sq_sign_indep : (fmt : Format) (s1 s2 : Bool) (a c : ℕ)
+    → mul fmt (round fmt s1 a c) (round fmt s1 a c) ≡ mul fmt (round fmt s2 a c) (round fmt s2 a c)
+round_sq_sign_indep fmt false false a c = refl
+round_sq_sign_indep fmt true true a c = refl
+round_sq_sign_indep fmt false true a c =
+    sym (mul_neg_self fmt (round fmt false a c))
+    ∙ ap (λ z. mul fmt z z) (sym (round_neg fmt false a c))
+round_sq_sign_indep fmt true false a c =
+    sym (sym (mul_neg_self fmt (round fmt false a c))
+         ∙ ap (λ z. mul fmt z z) (sym (round_neg fmt false a c)))
+
+-- Helper: (sum fmt s a (not t) b c)^2 == (sum fmt t b (not s) a c)^2.
+pub sum_sub_sq_sym : (fmt : Format) (s t : Bool) (a b c : ℕ)
+    → mul fmt (sum fmt s a (not t) b c) (sum fmt s a (not t) b c)
+      ≡ mul fmt (sum fmt t b (not s) a c) (sum fmt t b (not s) a c)
+sum_sub_sq_sym fmt false false a b c =
+    let cases : (a < b) ⊎ (b < a) ⊎ (a ≡ b) = omega in
+    elim cases [
+      inl lt ↦
+        let h1 : ltb a b ≡ true = grind in
+        let h2 : ltb b a ≡ false = grind in
+        grind only (h1, h2, round_sq_sign_indep fmt true false (b - a) c)
+    | inr rest ↦ elim rest [
+        inl gt ↦
+          let h1 : ltb a b ≡ false = grind in
+          let h2 : ltb b a ≡ true = grind in
+          grind only (h1, h2, round_sq_sign_indep fmt false true (a - b) c)
+      | inr eq ↦
+          let h1 : ltb a b ≡ false = grind in
+          let h2 : ltb b a ≡ false = grind in
+          grind only (h1, h2, eq)
+      ]
+    ]
+sum_sub_sq_sym fmt true true a b c =
+    let cases : (a < b) ⊎ (b < a) ⊎ (a ≡ b) = omega in
+    elim cases [
+      inl lt ↦
+        let h1 : ltb a b ≡ true = grind in
+        let h2 : ltb b a ≡ false = grind in
+        grind only (h1, h2, round_sq_sign_indep fmt false true (b - a) c)
+    | inr rest ↦ elim rest [
+        inl gt ↦
+          let h1 : ltb a b ≡ false = grind in
+          let h2 : ltb b a ≡ true = grind in
+          grind only (h1, h2, round_sq_sign_indep fmt true false (a - b) c)
+      | inr eq ↦
+          let h1 : ltb a b ≡ false = grind in
+          let h2 : ltb b a ≡ false = grind in
+          grind only (h1, h2, eq)
+      ]
+    ]
+sum_sub_sq_sym fmt false true a b c =
+    rw (add_comm a b) (round_sq_sign_indep fmt false true (b + a) c)
+sum_sub_sq_sym fmt true false a b c =
+    rw (add_comm a b) (round_sq_sign_indep fmt true false (b + a) c)
+
+-- Universal IEEE-754 squared-difference symmetry: (x - y)^2 == (y - x)^2 for ALL Floats x, y.
+pub sqdiff_sym : (fmt : Format) (x y : Float)
+    → mul fmt (sub fmt x y) (sub fmt x y) ≡ mul fmt (sub fmt y x) (sub fmt y x)
+sqdiff_sym fmt (nan _ _ _) (nan _ _ _) = refl
+sqdiff_sym fmt (nan _ _ _) (inf _) = refl
+sqdiff_sym fmt (nan _ _ _) (fin _ _ _) = refl
+sqdiff_sym fmt (inf _) (nan _ _ _) = refl
+sqdiff_sym fmt (fin _ _ _) (nan _ _ _) = refl
+sqdiff_sym fmt (inf false) (inf false) = refl
+sqdiff_sym fmt (inf false) (inf true) = refl
+sqdiff_sym fmt (inf true) (inf false) = refl
+sqdiff_sym fmt (inf true) (inf true) = refl
+sqdiff_sym fmt (inf false) (fin _ _ _) = refl
+sqdiff_sym fmt (inf true) (fin _ _ _) = refl
+sqdiff_sym fmt (fin _ _ _) (inf false) = refl
+sqdiff_sym fmt (fin _ _ _) (inf true) = refl
+sqdiff_sym fmt (fin s m e) (fin t n d) =
+    rw (mul_comm (down e) (down d)) (sum_sub_sq_sym fmt s t (m * up e * down d) (n * up d * down e) (down d * down e))
+
+pub sqdist_step_sym : (fmt : Format) (acc x y : Float)
+    → sqdist_step fmt acc x y ≡ sqdist_step fmt acc y x
+sqdist_step_sym fmt acc x y = ap (add fmt acc) (sqdiff_sym fmt x y)
+
+pub sqdist64_sym : (a b : List Float) (k : ℕ) → sqdist64 a b k ≡ sqdist64 b a k
+sqdist64_sym _ _ zero = refl
+sqdist64_sym a b (suc k) =
+    ap (λ acc. sqdist_step binary64 acc (lane_f64 a k) (lane_f64 b k)) (sqdist64_sym a b k)
+    ∙ sqdist_step_sym binary64 (sqdist64 b a k) (lane_f64 a k) (lane_f64 b k)
+
+pub sqdist32_sym : (a b : List Float) (k : ℕ) → sqdist32 a b k ≡ sqdist32 b a k
+sqdist32_sym _ _ zero = refl
+sqdist32_sym a b (suc k) =
+    ap (λ acc. sqdist_step binary32 acc (lane_f32 a k) (lane_f32 b k)) (sqdist32_sym a b k)
+    ∙ sqdist_step_sym binary32 (sqdist32 b a k) (lane_f32 a k) (lane_f32 b k)

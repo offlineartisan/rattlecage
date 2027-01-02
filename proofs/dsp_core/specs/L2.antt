@@ -2,9 +2,11 @@
 -- The rational schedule below describes regrouping independently of precision.
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from Rattle.dsp_core.specs.Dot use dot_seq_q, dot_tail_q, fir_mac32, fir_mac_fma32
-from RattleIeee.Arithmetic use sub
-from RattleIeee.Float use Float, binary32
+from Rattle.dsp_core.specs.Lanes use lane_f32, lane_f64, zero32, zero64
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Float use Float, Format, binary32, binary64
 from reals.Rational.Rat use ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.List use List
 
 abbrev pub l2_step_nofma32 : Float → Float → Float → Float
 l2_step_nofma32 acc x y =
@@ -73,3 +75,20 @@ l2sqr_simd32_q a b n =
     l2_tail_q a b
         (hsum8_q (lane 0) (lane 1) (lane 2) (lane 3) (lane 4) (lane 5) (lane 6) (lane 7))
         tail (n - tail)
+
+-- Promoted from rust-ml/linfa (`MIT OR Apache-2.0`): element-ordered IEEE-754 folds.
+-- Single unfused IEEE-754 squared-difference accumulation step: acc + (x - y) * (x - y).
+abbrev pub sqdist_step : Format → Float → Float → Float → Float
+sqdist_step fmt acc x y =
+    let d = sub fmt x y in
+    add fmt acc (mul fmt d d)
+
+-- Feature-ordered squared Euclidean distance over features 0..k for binary64 slices.
+abbrev pub sqdist64 : List Float → List Float → ℕ → Float
+sqdist64 _ _ zero = zero64
+sqdist64 a b (suc k) = sqdist_step binary64 (sqdist64 a b k) (lane_f64 a k) (lane_f64 b k)
+
+-- Feature-ordered squared Euclidean distance over features 0..k for binary32 slices.
+abbrev pub sqdist32 : List Float → List Float → ℕ → Float
+sqdist32 _ _ zero = zero32
+sqdist32 a b (suc k) = sqdist_step binary32 (sqdist32 a b k) (lane_f32 a k) (lane_f32 b k)

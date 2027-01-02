@@ -45,6 +45,13 @@ pub mod Hadamard
 pub mod ColorAlpha
 pub mod Varint
 pub mod RayTriangle
+pub mod SparseDot
+pub mod BitDilate
+pub mod BitTranspose
+pub mod KeyOrder
+pub mod NearestPrune
+pub mod WrappingSum
+pub mod AsciiBits
 pub mod Lemmas
 
 pub from Rattle.dsp_core.specs.Lanes use
@@ -64,7 +71,8 @@ pub from Rattle.dsp_core.specs.Dot use
     dot4_rem32_lane_q, dot_seq64, fir_mac32, fir_mac64, fir_mac_fma32, fir_mac_fma64, fir_mac_q,
     hsum4_f64, sadd_elem_q, wrms_sq_lane4_q, wrms_sq_opt_q, wrms_sq_q
 pub from Rattle.dsp_core.specs.L2 use
-    l2_diff_q, l2_seq_q, l2_step_fma32, l2_step_nofma32, l2sqr_simd32_q
+    l2_diff_q, l2_seq_q, l2_step_fma32, l2_step_nofma32, l2sqr_simd32_q,
+    sqdist32, sqdist64, sqdist_step
 pub from Rattle.dsp_core.specs.Polynomial use
     poly5_estrin64, poly6_estrin64, poly7_estrin64, poly8_estrin64,
     poly5_horner_r, poly6_horner_r, poly7_horner_r, poly8_horner_r,
@@ -227,3 +235,19 @@ pub from Rattle.dsp_core.specs.RayTriangle use
     cross_nofma64_x, cross_nofma64_y, cross_nofma64_z, dot3_nofma64, mt_det_q, mt_t_num_q,
     mt_u_num_q, mt_v_num_q, plane_denom_q, plane_nrm_q_x, plane_nrm_q_y, plane_nrm_q_z,
     plane_num_q
+pub from Rattle.dsp_core.specs.SparseDot use
+    all_finite, gather_dot_from, index_ascending, index_bounded, is_fin, lookup_from,
+    merge_dot_from, not_neg_zero, pos_zero, sparse_dot_spec
+pub from Rattle.dsp_core.specs.BitDilate use
+    compact2, compact2_magic64, compact3, compact3_magic32, compact3_magic64, compact_rung, dilate2,
+    dilate3, interleave2, interleave3, is_lut2, is_lut3
+pub from Rattle.dsp_core.specs.BitTranspose use
+    bit_val, delta_swap, pack_bits8, trans8x8_byte, trans8x8_swar, trans8x8_u64
+pub from Rattle.dsp_core.specs.KeyOrder use
+    ascending_upto, descending_upto, from_total_key, max_fold, min_fold, total_key
+pub from Rattle.dsp_core.specs.NearestPrune use
+    nearest_scan
+pub from Rattle.dsp_core.specs.WrappingSum use
+    int_sum, wrapping_sum
+pub from Rattle.dsp_core.specs.AsciiBits use
+    ascii_bits_bad, ascii_bits_pack, ascii_bits_unpack, ascii_bits_value, byte_lane

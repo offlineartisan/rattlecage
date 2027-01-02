@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: MIT
+-- Eight bits as eight ASCII characters '0' / '1' in a little-endian u64, most significant bit
+-- first, and the multiply that converts a whole byte either way.
+-- Promoted from google/lyra (`Apache-2.0`).
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+
+-- Byte k of a word.
+abbrev pub byte_lane : ℕ → ℕ → ℕ
+byte_lane w k = (w / 2 ^ (8 * k)) % 256
+
+-- byte * 0x8040201008040201 puts bit 7 - k on top of byte k; move it down, then add '0'.
+abbrev pub ascii_bits_unpack : ℕ → ℕ
+ascii_bits_unpack b =
+    bit_or (bit_and (b * 0x8040201008040201 % 2 ^ 64) 0x8080808080808080 / 128) 0x3030303030303030
+
+-- Zero exactly when all eight characters are '0' or '1'.
+abbrev pub ascii_bits_bad : ℕ → ℕ
+ascii_bits_bad w = bit_and (bit_xor w 0x3030303030303030) 0xfefefefefefefefe
+
+abbrev pub ascii_bits_pack : ℕ → ℕ
+ascii_bits_pack w = bit_xor w 0x3030303030303030 * 0x8040201008040201 % 2 ^ 64 / 2 ^ 56
+
+-- The byte the characters spell.
+abbrev pub ascii_bits_value : ℕ → ℕ
+ascii_bits_value w =
+    (byte_lane w 0 - 48) * 128 + (byte_lane w 1 - 48) * 64 + (byte_lane w 2 - 48) * 32
+    + (byte_lane w 3 - 48) * 16 + (byte_lane w 4 - 48) * 8 + (byte_lane w 5 - 48) * 4
+    + (byte_lane w 6 - 48) * 2 + (byte_lane w 7 - 48)

@@ -1,0 +1,386 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Exact 256-by-128-bit division for `no_std` fixed-point and bignum code, in two forms with one
+//! contract: `_direct` divides with `u128 /`, and `_recip` multiplies by a 64-bit reciprocal, for
+//! targets with no fast 128-by-64 divide. `rounded_*` adds five rounding modes and reports
+//! overflow as `None`.
+//! Promoted from WuBingzheng/primitive_fixed_point_decimal work (`rattle-opt` 4f8ba68c, MIT,
+//! Copyright (c) 2023 Wu Bingzheng; see `LICENSE-MIT`).
+//! Algorithms: Möller & Granlund, "Improved Division by Invariant Integers" (2011), Algorithms 3
+//! and 4, and Knuth TAOCP vol. 2 §4.3.1 Algorithm D.
+
+// `Round` rounds halves away from zero; `Floor` and `Ceiling` read the sign of the quotient.
+#[derive(Copy, Clone)]
+pub enum Rounding {
+    TowardsZero,
+    AwayFromZero,
+    Floor,
+    Ceiling,
+    Round,
+}
+
+const MASK: u128 = u64::MAX as u128;
+
+// Table-equivalent seed for Möller & Granlund (2011) Algorithm 3:
+// RECIPROCAL_V0_TAB[i] = ((1 << 19) - 3 * (1 << 8)) / (256 + i).
+fn recip_v0(d9: u64) -> u64
+    requires { (256 ≤ d9) × (d9 < 512) }
+    ensures { result ≡ (2 ^ 19 - 3 * 2 ^ 8) / d9 }
+{
+    ((1u64 << 19) - 3 * (1u64 << 8)) / d9
+}
+
+// Möller & Granlund (2011) Algorithm 3:
+// Given d >= 2^63, return floor((2^128 - 1) / d) - 2^64.
+pub fn reciprocal_2by1(d: u64) -> u64
+    requires { 2 ^ 63 ≤ d }
+    ensures { specs.IsRecip2By1 d result }
+{
+    let d0 = d % 2;
+    let d9 = d >> 55;
+    let d40 = (d >> 24) + 1;
+    let d63 = (d >> 1) + d0;
+    let v0 = recip_v0(d9);
+    let v1 = (v0 << 11) - ((v0 * v0 * d40) >> 40) - 1;
+    let v2 = (v1 << 13) + ((v1 * ((1u64 << 60) - v1 * d40)) >> 47);
+    let e = 0u64
+        .wrapping_sub(v2.wrapping_mul(d63))
+        .wrapping_add((v2 >> 1) * d0);
+    let v3_full = ((v2 as u128) << 31) + (((v2 as u128) * (e as u128)) >> 65);
+    let v3 = (v3_full % (1u128 << 64)) as u64;
+    let p = ((d as u128) << 64).wrapping_add((v3 as u128) * (d as u128));
+    let rem = u128::MAX - p;
+    if rem >= (d as u128) {
+        v3 + 1
+    } else {
+        v3
+    }
+}
+
+// Möller & Granlund (2011) Algorithm 4: exact 2-by-1 division given exact reciprocal v.
+pub fn div_2by1(u1: u64, u0: u64, d: u64, v: u64) -> (u64, u64)
+    requires { (2 ^ 63 ≤ d) × (u1 < d) × specs.IsRecip2By1 d v }
+    ensures { (result.0 * d + result.1 ≡ u1 * 2 ^ 64 + u0) × (result.1 < d) }
+{
+    let q = (v as u128) * (u1 as u128) + (((u1 as u128) << 64) + (u0 as u128));
+    let mut q1 = ((q >> 64) as u64).wrapping_add(1);
+    let q0 = (q % (1u128 << 64)) as u64;
+    let mut r = u0.wrapping_sub(q1.wrapping_mul(d));
+    if r > q0 {
+        q1 = q1.wrapping_sub(1);
+        r = r.wrapping_add(d);
+    }
+    if r >= d {
+        q1 = q1.wrapping_add(1);
+        r = r.wrapping_sub(d);
+    }
+    (q1, r)
+}
+
+// Knuth Algorithm D digit using direct 128-by-64 division (x86_64 path).
+pub fn div_digit_direct(hi: u128, lo: u64, d: u128) -> (u128, u128)
+    requires { (2 ^ 127 ≤ d) × (hi < d) }
+    ensures { (result.0 * d + result.1 ≡ hi * 2 ^ 64 + lo) × (result.1 < d) × (result.0 < 2 ^ 64) }
+{
+    let d_high = d >> 64;
+    if hi < d_high {
+        return (0, (hi << 64) + (lo as u128));
+    }
+    let u2 = (hi >> 64) as u64;
+    let (mut q, rem) = if u2 == (d_high as u64) {
+        (MASK, hi - MASK * d_high)
+    } else {
+        let q = hi / d_high;
+        (q, hi - q * d_high)
+    };
+    let (mut r, borrow) = ((rem << 64) + (lo as u128)).overflowing_sub(q * (d % (1u128 << 64)));
+    if borrow && rem <= MASK {
+        q -= 1;
+        let (sum, carry) = r.overflowing_add(d);
+        r = sum;
+        if !carry {
+            q -= 1;
+            r = r.wrapping_add(d);
+        }
+    }
+    (q, r)
+}
+
+// Knuth Algorithm D digit using div_2by1 with reciprocal v (non-x86_64 path).
+pub fn div_digit_recip(hi: u128, lo: u64, d: u128, v: u64) -> (u128, u128)
+    requires { (2 ^ 127 ≤ d) × (hi < d) × specs.IsRecip2By1 (d / 2 ^ 64) v }
+    ensures { (result.0 * d + result.1 ≡ hi * 2 ^ 64 + lo) × (result.1 < d) × (result.0 < 2 ^ 64) }
+{
+    let d_high = d >> 64;
+    if hi < d_high {
+        return (0, (hi << 64) + (lo as u128));
+    }
+    let u2 = (hi >> 64) as u64;
+    let (mut q, rem) = if u2 == (d_high as u64) {
+        (MASK, hi - MASK * d_high)
+    } else {
+        let (q64, r64) = div_2by1(u2, (hi % (1u128 << 64)) as u64, d_high as u64, v);
+        (q64 as u128, r64 as u128)
+    };
+    let (mut r, borrow) = ((rem << 64) + (lo as u128)).overflowing_sub(q * (d % (1u128 << 64)));
+    if borrow && rem <= MASK {
+        q -= 1;
+        let (sum, carry) = r.overflowing_add(d);
+        r = sum;
+        if !carry {
+            q -= 1;
+            r = r.wrapping_add(d);
+        }
+    }
+    (q, r)
+}
+
+// 192-by-64 division (x86_64 direct path).
+pub fn div_rem_u64_direct(hi: u64, lo: u128, d: u64) -> (u128, u128)
+    requires { (0 < d) × (hi < d) }
+    ensures { (result.0 * d + result.1 ≡ hi * 2 ^ 128 + lo) × (result.1 < d) }
+{
+    let d128 = d as u128;
+    let top = ((hi as u128) << 64) + (lo >> 64);
+    let q1 = top / d128;
+    let bottom = ((top - q1 * d128) << 64) + (lo % (1u128 << 64));
+    let q0 = bottom / d128;
+    ((q1 << 64) + q0, bottom - q0 * d128)
+}
+
+// 192-by-64 division (non-x86_64 reciprocal path).
+pub fn div_rem_u64_recip(hi: u64, lo: u128, d: u64) -> (u128, u128)
+    requires { (0 < d) × (hi < d) }
+    ensures { (result.0 * d + result.1 ≡ hi * 2 ^ 128 + lo) × (result.1 < d) }
+{
+    let shift = d.leading_zeros();
+    let dn = d << shift;
+    let (n2, n1, n0) = if shift == 0 {
+        (hi, (lo >> 64) as u64, (lo % (1u128 << 64)) as u64)
+    } else {
+        let hi_carry = ((lo >> 64) as u64) >> (64 - shift);
+        let nlo = lo << shift;
+        ((hi << shift) + hi_carry, (nlo >> 64) as u64, (nlo % (1u128 << 64)) as u64)
+    };
+    let v = reciprocal_2by1(dn);
+    let (q1, r1) = div_2by1(n2, n1, dn, v);
+    let (q0, r0) = div_2by1(r1, n0, dn, v);
+    (((q1 as u128) << 64) + (q0 as u128), (r0 >> shift) as u128)
+}
+
+// Full 256-by-128 division (x86_64 direct path).
+pub fn div_rem_direct(hi: u128, lo: u128, d: u128) -> Option<(u128, u128)>
+    ensures {
+        elim result [
+          | None ↦ d ≤ hi
+          | Some qr ↦ (hi < d) × (qr.0 * d + qr.1 ≡ hi * 2 ^ 128 + lo) × (qr.1 < d)
+        ]
+    }
+{
+    if hi >= d {
+        return None;
+    }
+    if hi == 0 {
+        let q = lo / d;
+        return Some((q, lo - q * d));
+    }
+    if d <= MASK {
+        return Some(div_rem_u64_direct(hi as u64, lo, d as u64));
+    }
+    let shift = ((d >> 64) as u64).leading_zeros();
+    let (dn, nhi, nlo) = if shift == 0 {
+        (d, hi, lo)
+    } else {
+        let hi_carry = (((lo >> 64) as u64) >> (64 - shift)) as u128;
+        (d << shift, (hi << shift) + hi_carry, lo << shift)
+    };
+    let (q1, r1) = div_digit_direct(nhi, (nlo >> 64) as u64, dn);
+    let (q0, r0) = div_digit_direct(r1, (nlo % (1u128 << 64)) as u64, dn);
+    Some(((q1 << 64) + q0, r0 >> shift))
+}
+
+// Full 256-by-128 division (non-x86_64 reciprocal path).
+pub fn div_rem_recip(hi: u128, lo: u128, d: u128) -> Option<(u128, u128)>
+    ensures {
+        elim result [
+          | None ↦ d ≤ hi
+          | Some qr ↦ (hi < d) × (qr.0 * d + qr.1 ≡ hi * 2 ^ 128 + lo) × (qr.1 < d)
+        ]
+    }
+{
+    if hi >= d {
+        return None;
+    }
+    if hi == 0 {
+        let q = lo / d;
+        return Some((q, lo - q * d));
+    }
+    if d <= MASK {
+        return Some(div_rem_u64_recip(hi as u64, lo, d as u64));
+    }
+    let shift = ((d >> 64) as u64).leading_zeros();
+    let (dn, nhi, nlo) = if shift == 0 {
+        (d, hi, lo)
+    } else {
+        let hi_carry = (((lo >> 64) as u64) >> (64 - shift)) as u128;
+        (d << shift, (hi << shift) + hi_carry, lo << shift)
+    };
+    let v = reciprocal_2by1((dn >> 64) as u64);
+    let (q1, r1) = div_digit_recip(nhi, (nlo >> 64) as u64, dn, v);
+    let (q0, r0) = div_digit_recip(r1, (nlo % (1u128 << 64)) as u64, dn, v);
+    Some(((q1 << 64) + q0, r0 >> shift))
+}
+
+// Rounded 256-by-128 division (shared rounding logic verified on both paths).
+pub fn rounded_direct(
+    hi: u128,
+    lo: u128,
+    d: u128,
+    negative: bool,
+    rounding: Rounding,
+) -> Option<u128>
+    ensures { specs.RoundedSpec hi lo d negative rounding result }
+{
+    let (q, r) = match div_rem_direct(hi, lo, d) {
+        Some(qr) => qr,
+        None => return None,
+    };
+    if r == 0 {
+        return Some(q);
+    }
+    let increment = match rounding {
+        Rounding::TowardsZero => false,
+        Rounding::AwayFromZero => true,
+        Rounding::Floor => negative,
+        Rounding::Ceiling => !negative,
+        Rounding::Round => r >= d - r,
+    };
+    q.checked_add(if increment { 1 } else { 0 })
+}
+
+pub fn rounded_recip(
+    hi: u128,
+    lo: u128,
+    d: u128,
+    negative: bool,
+    rounding: Rounding,
+) -> Option<u128>
+    ensures { specs.RoundedSpec hi lo d negative rounding result }
+{
+    let (q, r) = match div_rem_recip(hi, lo, d) {
+        Some(qr) => qr,
+        None => return None,
+    };
+    if r == 0 {
+        return Some(q);
+    }
+    let increment = match rounding {
+        Rounding::TowardsZero => false,
+        Rounding::AwayFromZero => true,
+        Rounding::Floor => negative,
+        Rounding::Ceiling => !negative,
+        Rounding::Round => r >= d - r,
+    };
+    q.checked_add(if increment { 1 } else { 0 })
+}
+
+#[test]
+fn test_wide_div()
+    panics_only_if { ⊤ }
+{
+    match div_rem_direct(0u128, 7u128, 2u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 3u128);
+            assert_eq!(r, 1u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_recip(0u128, 7u128, 2u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 3u128);
+            assert_eq!(r, 1u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_direct(5u128, 123456789u128, 18446744073709551616u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 92233720368547758080u128);
+            assert_eq!(r, 123456789u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_recip(5u128, 123456789u128, 18446744073709551616u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 92233720368547758080u128);
+            assert_eq!(r, 123456789u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_direct(170141183460469231731687303715884105725u128, 340282366920938463463374607431768211451u128, 170141183460469231731687303715884105737u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 340282366920938463463374607431768211434u128);
+            assert_eq!(r, 193u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_recip(170141183460469231731687303715884105725u128, 340282366920938463463374607431768211451u128, 170141183460469231731687303715884105737u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 340282366920938463463374607431768211434u128);
+            assert_eq!(r, 193u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_direct(340282366920938463463374607431768211454u128, 340282366920938463463374607431768211455u128, 340282366920938463463374607431768211455u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 340282366920938463463374607431768211455u128);
+            assert_eq!(r, 340282366920938463463374607431768211454u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_recip(340282366920938463463374607431768211454u128, 340282366920938463463374607431768211455u128, 340282366920938463463374607431768211455u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 340282366920938463463374607431768211455u128);
+            assert_eq!(r, 340282366920938463463374607431768211454u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_direct(12345u128, 340282366920938463463374607431768211455u128, 18446744073709551557u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 227743502334018124979550u128);
+            assert_eq!(r, 42976425u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_recip(12345u128, 340282366920938463463374607431768211455u128, 18446744073709551557u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 227743502334018124979550u128);
+            assert_eq!(r, 42976425u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_direct(1267650600228229401496703205377u128, 77u128, 2535301200456458802993406423097u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 170141183460469231731687302887559397376u128);
+            assert_eq!(r, 10225668524605517u128);
+        }
+        None => panic!(),
+    }
+    match div_rem_recip(1267650600228229401496703205377u128, 77u128, 2535301200456458802993406423097u128) {
+        Some((q, r)) => {
+            assert_eq!(q, 170141183460469231731687302887559397376u128);
+            assert_eq!(r, 10225668524605517u128);
+        }
+        None => panic!(),
+    }
+    assert!(div_rem_direct(9u128, 0u128, 9u128).is_none());
+    assert!(div_rem_recip(9u128, 0u128, 9u128).is_none());
+    // 7 / 2 is an exact half: each mode decides it differently.
+    assert_eq!(rounded_recip(0, 7, 2, false, Rounding::Round), Some(4u128));
+    assert_eq!(rounded_recip(0, 7, 2, false, Rounding::TowardsZero), Some(3u128));
+    assert_eq!(rounded_recip(0, 7, 2, true, Rounding::Floor), Some(4u128));
+    assert_eq!(rounded_recip(0, 7, 2, true, Rounding::Ceiling), Some(3u128));
+    // (2^256 - 2^128 - 1) / (2^128 - 1) has quotient 2^128 - 1 and a remainder: rounding up overflows.
+    assert_eq!(rounded_direct(340282366920938463463374607431768211454u128, 340282366920938463463374607431768211455u128, 340282366920938463463374607431768211455u128, false, Rounding::AwayFromZero), None);
+    assert_eq!(rounded_recip(340282366920938463463374607431768211454u128, 340282366920938463463374607431768211455u128, 340282366920938463463374607431768211455u128, false, Rounding::AwayFromZero), None);
+}

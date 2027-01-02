@@ -1,0 +1,351 @@
+-- SPDX-License-Identifier: MIT
+-- When a signed zero may be added without changing a sum. An accumulator that starts at +0
+-- never becomes -0, and adding either zero to any other value returns that value. Skipping a
+-- zero term, or adding one that the reference skips, is then bit-exact in every format.
+-- Promoted from permissive proofs (`libsvm` 3e32ab8b BSD-3-Clause).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.dsp_core.specs.SparseDot use is_fin, not_neg_zero, pos_zero
+from Rattle.dsp_core.specs.Lemmas.InterpAlgebra use round_zero
+from RattleFloats.Proofs.Shapes use round_snaps
+from RattleIeee.Arithmetic use add, mul, sum
+from RattleIeee.Float use
+    Float, Format, binary32, binary64, canonical_nan, canonicalize, down, emax, fin, inf, low, nan,
+    prec, up
+from RattleIeee.Round use count_trailing_zeros, odd, round, units
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleSep.Proofs.Ieee.Class use fits, fits→Proper, zero_exp
+from RattleSep.Proofs.Ieee.Digits use odd_after_zeros
+from RattleSep.Proofs.Ieee.Fits use down_pos, up_pos
+from RattleSep.Proofs.Ieee.Kept use drop, kept, kept-ge, kept-le, round_is
+from RattleSep.Proofs.Ieee.Nearest use div_mono, nearest-ge
+from RattleSep.Proofs.Ieee.Numbers use pow-add, pow_pos
+from RattleTriples.Tests use T
+from native.Bool use ltb
+from native.Nat use le_dest, mul-div_cancel, mul-pos, pow-suc
+from std.Bool use Bool, beq, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+prec_pos : (f : Format) → 1 < prec f
+prec_pos binary32 = omega
+prec_pos binary64 = omega
+
+-- A sum is already canonical: its NaN, if any, is the canonical one.
+pub canon_add : (f : Format) (x y : Float) → canonicalize (add f x y) ≡ add f x y
+canon_add f (nan _ _ _) _ = refl
+canon_add f (inf _) (nan _ _ _) = refl
+canon_add f (inf s) (inf t) =
+    elim (beq s t) as (λ b. canonicalize (cond b (inf s) canonical_nan) ≡ cond b (inf s) canonical_nan) [
+      | true ↦ refl
+      | false ↦ refl
+    ]
+canon_add f (inf _) (fin _ _ _) = refl
+canon_add f (fin _ _ _) (nan _ _ _) = refl
+canon_add f (fin _ _ _) (inf _) = refl
+canon_add f (fin s m e) (fin t n d) = canon_sum s (m * up e * down d) t (n * up d * down e) (down e * down d)
+  where
+    canon_odd : (dd : ℕ) (sg : Bool) (q k l : ℕ) → canonicalize (odd dd sg q k l) ≡ odd dd sg q k l
+    canon_odd _ _ zero _ _ = refl
+    canon_odd _ _ (suc _) _ _ = refl
+    canon_units : (sg : Bool) (q k : ℕ) → canonicalize (units f sg q k) ≡ units f sg q k
+    canon_units sg q k =
+        elim (ltb (q * 2 ^ k) (2 ^ (low f + suc (emax f))))
+          as (λ b. canonicalize (cond b (odd (suc (prec f)) sg q k (low f)) (inf sg))
+                   ≡ cond b (odd (suc (prec f)) sg q k (low f)) (inf sg)) [
+          | true ↦ canon_odd (suc (prec f)) sg q k (low f)
+          | false ↦ refl
+        ]
+    canon_round : (sg : Bool) (a c : ℕ) → canonicalize (round f sg a c) ≡ round f sg a c
+    canon_round sg a c = canon_units sg _ _
+    canon_sum : (s1 : Bool) (a : ℕ) (s2 : Bool) (b c : ℕ) → canonicalize (sum f s1 a s2 b c) ≡ sum f s1 a s2 b c
+    canon_sum s1 a s2 b c =
+        elim (beq s1 s2)
+          as (λ b1. canonicalize (cond b1 (round f s1 (a + b) c)
+              (cond (ltb a b) (round f s2 (b - a) c) (round f (s1 && ltb b a) (a - b) c)))
+            ≡ cond b1 (round f s1 (a + b) c)
+              (cond (ltb a b) (round f s2 (b - a) c) (round f (s1 && ltb b a) (a - b) c))) [
+          | true ↦ canon_round s1 (a + b) c
+          | false ↦
+              elim (ltb a b)
+                as (λ b2. canonicalize (cond b2 (round f s2 (b - a) c) (round f (s1 && ltb b a) (a - b) c))
+                  ≡ cond b2 (round f s2 (b - a) c) (round f (s1 && ltb b a) (a - b) c)) [
+                | true ↦ canon_round s2 (b - a) c
+                | false ↦ canon_round (s1 && ltb b a) (a - b) c
+              ]
+        ]
+
+pub mul_pos_zero_finite : (f : Format) (v : Float)
+    → is_fin v → (t : Bool) × (mul f pos_zero v ≡ fin t 0 (pos 0))
+mul_pos_zero_finite _ (nan _ _ _) h = absurd h
+mul_pos_zero_finite _ (inf _) h = absurd h
+mul_pos_zero_finite f (fin false n d) _ =
+    let z : 0 * up (pos 0) * (n * up d) ≡ 0 = omega in
+    let dn : down (pos 0) * down d ≡ down d = omega in
+    (false, rw (z, dn) (round_zero f false (down d) (down_pos d)))
+mul_pos_zero_finite f (fin true n d) _ =
+    let z : 0 * up (pos 0) * (n * up d) ≡ 0 = omega in
+    let dn : down (pos 0) * down d ≡ down d = omega in
+    (true, rw (z, dn) (round_zero f true (down d) (down_pos d)))
+
+add_zero_zero : (f : Format) (t : Bool) → add f pos_zero (fin t 0 (pos 0)) ≡ pos_zero
+add_zero_zero binary32 false = refl
+add_zero_zero binary32 true = refl
+add_zero_zero binary64 false = refl
+add_zero_zero binary64 true = refl
+
+-- x + (+0) and x + (-0) are both x, unless x is -0.
+pub add_signed_zero : (f : Format) (x : Float) (t : Bool)
+    → T (fits f x) → not_neg_zero x
+    → add f x (fin t 0 (pos 0)) ≡ canonicalize x
+add_signed_zero _ (nan _ _ _) _ _ _ = refl
+add_signed_zero _ (inf _) _ _ _ = refl
+add_signed_zero f (fin false zero e) t fit_x _ =
+    let ez : e ≡ pos 0 = zero_exp f false e fit_x in
+    rw ez (add_zero_zero f t)
+add_signed_zero f (fin true zero e) _ fit_x nnz =
+    let ez : e ≡ pos 0 = zero_exp f true e fit_x in
+    absurd (nnz (ap (fin true zero) ez))
+add_signed_zero f (fin s (suc m) e) t fit_x _ =
+    let pos_a : 0 < suc m * up e = mul-pos omega (up_pos e) in
+    let a_eq : suc m * up e * down (pos 0) ≡ suc m * up e = omega in
+    let b_eq : 0 * up (pos 0) * down e ≡ 0 = omega in
+    let c_eq : down e * down (pos 0) ≡ down e = omega in
+    let step : add f (fin s (suc m) e) (fin t 0 (pos 0)) ≡ round f s (suc m * up e) (down e) =
+      rw (a_eq, b_eq, c_eq)
+        (elim (beq s t)
+          as (λ b. cond b (round f s (suc m * up e + 0) (down e))
+              (cond (ltb (suc m * up e) 0) (round f t (0 - suc m * up e) (down e))
+                (round f (s && ltb 0 (suc m * up e)) (suc m * up e - 0) (down e)))
+            ≡ round f s (suc m * up e) (down e)) [
+          | true ↦ ap (λ q. round f s q (down e)) omega
+          | false ↦
+              let lt0 : ltb (suc m * up e) 0 ≡ false = grind_qf only pos_a in
+              let gt0 : ltb 0 (suc m * up e) ≡ true = grind_qf only pos_a in
+              let st : (s && true) ≡ s = elim s as (λ sb. (sb && true) ≡ sb) [ true ↦ refl | false ↦ refl ] in
+              let sub0 : suc m * up e - 0 ≡ suc m * up e = omega in
+              rw (lt0, gt0, st, sub0) refl
+        ]) in
+    step ∙ round_snaps f s (suc m) e (suc m * up e) (down e) fit_x (down_pos e) (omega, omega)
+
+units_pos_ne_nz : (f : Format) (s : Bool) (qq k : ℕ)
+    → 0 < qq → qq < 2 ^ suc (prec f)
+    → units f s qq k ≡ fin true 0 (pos 0) → ⊥
+units_pos_ne_nz f _ zero _ h _ _ = omega only h
+units_pos_ne_nz f s (suc qq) k _ hlt ueq =
+    elim (ltb (suc qq * 2 ^ k) (2 ^ (low f + suc (emax f))))
+      as (λ b. cond b (odd (suc (prec f)) s (suc qq) k (low f)) (inf s) ≡ fin true 0 (pos 0) → ⊥) [
+      | true ↦ λ e1.
+          let odd_m : suc qq / 2 ^ count_trailing_zeros (suc (prec f)) (suc qq) % 2 ≡ 1 =
+            odd_after_zeros (suc (prec f)) (suc qq) omega hlt in
+          grind_qf only (e1, odd_m)
+      | false ↦ λ e1. grind_qf only e1
+    ] ueq
+
+pub round_pos_not_zero : (f : Format) (s : Bool) (num den : ℕ)
+    → 0 < den → den ≤ num * 2 ^ low f
+    → round f s num den ≢ fin true 0 (pos 0)
+round_pos_not_zero f s num den pos_d ge eq =
+    let n = num * 2 ^ low f in
+    let k = drop (prec f) n den in
+    let q = kept (prec f) n den in
+    let pos_q : 0 < q =
+      let cases : (k ≡ 0) ⊎ (0 < k) = omega in
+      elim cases [
+        | inl kz ↦
+            let q_ge_div : n / (den * 2 ^ k) ≤ q = nearest-ge (n / (den * 2 ^ k)) _ in
+            let div_ge1 : 1 ≤ n / den =
+              let d1 : den / den ≤ n / den = div_mono den den n den pos_d pos_d (grind only ge) in
+              let d2 : 1 * den / den ≡ 1 = mul-div_cancel 1 pos_d in
+              grind only (d1, d2) in
+            let eq_u : den * 2 ^ k ≡ den = rw kz omega in
+            grind only (q_ge_div, div_ge1, eq_u)
+        | inr kpos ↦
+            let kg : 2 ^ (prec f - 1) ≤ q = kept-ge (prec f) n den (omega only (prec_pos f)) kpos in
+            omega only (kg, pow_pos (prec f - 1))
+      ] in
+    let q_le : q ≤ 2 ^ prec f = kept-le (prec f) n den in
+    let q_lt : q < 2 ^ suc (prec f) = omega only (q_le, pow-suc 2 (prec f), pow_pos (prec f)) in
+    let r_eq : round f s num den ≡ units f s q k = round_is f s num den in
+    let u_eq : units f s q k ≡ fin true 0 (pos 0) = sym r_eq ∙ eq in
+    units_pos_ne_nz f s q k pos_q q_lt u_eq
+
+fit_down_le : (f : Format) (s : Bool) (m : ℕ) (e : ℤ) → T (fits f (fin s m e)) → down e ≤ 2 ^ low f
+fit_down_le f s zero e fit =
+    let ez = zero_exp f s e fit in
+    rw ez (omega only (pow_pos (low f)))
+fit_down_le f s (suc m) e fit = (fits→Proper f s m e fit).2
+
+down_divides : (e d : ℤ) → ((r : ℕ) × (down d ≡ down e * r)) ⊎ ((r : ℕ) × (down e ≡ down d * r))
+down_divides (pos _) d = inl (down d, omega)
+down_divides e (pos _) = inr (down e, omega)
+down_divides (negsuc k1) (negsuc k2) =
+    let c : (k1 ≤ k2) ⊎ (k2 ≤ k1) = omega in
+    elim c [
+      | inl le ↦
+          let (r, sr) = le_dest le in
+          let sr2 : suc k2 ≡ suc k1 + r = omega only sr in
+          inl (2 ^ r, ap (2 ^◌) sr2 ∙ pow-add 2 (suc k1) r)
+      | inr le ↦
+          let (r, sr) = le_dest le in
+          let sr2 : suc k1 ≡ suc k2 + r = omega only sr in
+          inr (2 ^ r, ap (2 ^◌) sr2 ∙ pow-add 2 (suc k2) r)
+    ]
+
+mul_ge_right : (q k : ℕ) → 0 < q → k ≤ q * k
+mul_ge_right zero _ h = absurd (omega only h)
+mul_ge_right (suc q) k _ = omega
+
+mul_sum_ge : (ka kb k : ℕ) → 0 < ka * k + kb * k → k ≤ ka * k + kb * k
+mul_sum_ge ka kb k pos_s =
+    let dist : (ka + kb) * k ≡ ka * k + kb * k = grind in
+    let pos_ab : 0 < ka + kb =
+      let cz : (ka + kb ≡ 0) ⊎ (0 < ka + kb) = omega in
+      elim cz [
+        | inl z ↦
+            let zero_s : ka * k + kb * k ≡ 0 = grind only (dist, z) in
+            absurd (omega only (pos_s, zero_s))
+        | inr p ↦ p
+      ] in
+    rw (sym dist) (mul_ge_right (ka + kb) k pos_ab)
+
+mul_diff_ge : (ka kb k : ℕ) → ka * k < kb * k → k ≤ kb * k - ka * k
+mul_diff_ge ka kb k lt =
+    let ka_lt_kb : ka < kb = grind only lt in
+    let hle : suc ka ≤ kb = omega only ka_lt_kb in
+    let (d, sd) = le_dest hle in
+    let kb_eq : kb ≡ ka + suc d = omega only sd in
+    let dist : kb * k ≡ ka * k + suc d * k = grind only kb_eq in
+    let sub_eq : kb * k - ka * k ≡ suc d * k = omega only dist in
+    rw sub_eq (mul_ge_right (suc d) k omega)
+
+add_fin_round_nnz : (f : Format) (s : Bool) (m n : ℕ) (e d : ℤ) (op_res : ℕ)
+    → down e ≤ 2 ^ low f → down d ≤ 2 ^ low f
+    → ((op_res ≡ m * up e * down d + n * up d * down e)
+       ⊎ (op_res ≡ n * up d * down e - m * up e * down d)
+       ⊎ (op_res ≡ m * up e * down d - n * up d * down e))
+    → 0 < op_res
+    → round f s op_res (down e * down d) ≢ fin true 0 (pos 0)
+add_fin_round_nnz f s m n e d op_res de dd shape pos_r =
+    let cpos : 0 < down e * down d = mul-pos (down_pos e) (down_pos d) in
+    let ge_c : down e * down d ≤ op_res * 2 ^ low f =
+      elim (down_divides e d) [
+        | inl (r, dr) ↦
+            let a_eq : m * up e * down d ≡ (m * up e * r) * down e = grind only dr in
+            let b_eq : n * up d * down e ≡ (n * up d) * down e = refl in
+            let ge_de : down e ≤ op_res =
+              elim shape [
+                | inl e1 ↦ rw (e1, a_eq, b_eq) (mul_sum_ge (m * up e * r) (n * up d) (down e) (omega only (pos_r, e1, a_eq, b_eq)))
+                | inr (inl e1) ↦
+                    let lt : (m * up e * r) * down e < (n * up d) * down e = omega only (pos_r, e1, a_eq, b_eq) in
+                    rw (e1, a_eq, b_eq) (mul_diff_ge (m * up e * r) (n * up d) (down e) lt)
+                | inr (inr e1) ↦
+                    let lt : (n * up d) * down e < (m * up e * r) * down e = omega only (pos_r, e1, a_eq, b_eq) in
+                    rw (e1, a_eq, b_eq) (mul_diff_ge (n * up d) (m * up e * r) (down e) lt)
+              ] in
+            grind only (ge_de, dd)
+        | inr (r, er) ↦
+            let a_eq : m * up e * down d ≡ (m * up e) * down d = refl in
+            let b_eq : n * up d * down e ≡ (n * up d * r) * down d = grind only er in
+            let ge_dd : down d ≤ op_res =
+              elim shape [
+                | inl e1 ↦ rw (e1, a_eq, b_eq) (mul_sum_ge (m * up e) (n * up d * r) (down d) (omega only (pos_r, e1, a_eq, b_eq)))
+                | inr (inl e1) ↦
+                    let lt : (m * up e) * down d < (n * up d * r) * down d = omega only (pos_r, e1, a_eq, b_eq) in
+                    rw (e1, a_eq, b_eq) (mul_diff_ge (m * up e) (n * up d * r) (down d) lt)
+                | inr (inr e1) ↦
+                    let lt : (n * up d * r) * down d < (m * up e) * down d = omega only (pos_r, e1, a_eq, b_eq) in
+                    rw (e1, a_eq, b_eq) (mul_diff_ge (n * up d * r) (m * up e) (down d) lt)
+              ] in
+            grind only (ge_dd, de)
+      ] in
+    round_pos_not_zero f s op_res (down e * down d) cpos ge_c
+
+pub add_preserves_not_neg_zero : (f : Format) (x y : Float)
+    → T (fits f x) → T (fits f y) → not_neg_zero x
+    → not_neg_zero (add f x y)
+add_preserves_not_neg_zero f (nan _ _ _) _ _ _ _ eq = grind_qf only eq
+add_preserves_not_neg_zero f (inf _) (nan _ _ _) _ _ _ eq = grind_qf only eq
+add_preserves_not_neg_zero f (inf s) (inf t) _ _ _ eq =
+    elim (beq s t) as (λ b. cond b (inf s) canonical_nan ≡ fin true 0 (pos 0) → ⊥) [
+      | true ↦ λ e1. grind_qf only e1
+      | false ↦ λ e1. grind_qf only e1
+    ] eq
+add_preserves_not_neg_zero f (inf _) (fin _ _ _) _ _ _ eq = grind_qf only eq
+add_preserves_not_neg_zero f (fin _ _ _) (nan _ _ _) _ _ _ eq = grind_qf only eq
+add_preserves_not_neg_zero f (fin _ _ _) (inf _) _ _ _ eq = grind_qf only eq
+add_preserves_not_neg_zero f (fin true zero e) _ fit_x _ nnz _ =
+    absurd (nnz (ap (fin true zero) (zero_exp f true e fit_x)))
+add_preserves_not_neg_zero f (fin false zero e) (fin t n d) fit_x fit_y _ eq =
+    let de = fit_down_le f false zero e fit_x in
+    let dd = fit_down_le f t n d fit_y in
+    let cpos : 0 < down e * down d = mul-pos (down_pos e) (down_pos d) in
+    let a = 0 * up e * down d in
+    let b = n * up d * down e in
+    elim t as (λ tb. sum f false a tb b (down e * down d) ≡ fin true 0 (pos 0) → ⊥) [
+      | false ↦ λ e1.
+          let z_or_p : (a + b ≡ 0) ⊎ (0 < a + b) = omega in
+          elim z_or_p [
+            | inl az ↦
+                let rz : round f false (a + b) (down e * down d) ≡ fin false 0 (pos 0) =
+                  rw az (round_zero f false (down e * down d) cpos) in
+                grind_qf only (e1, rz)
+            | inr ap_ ↦ add_fin_round_nnz f false 0 n e d (a + b) de dd (inl refl) ap_ e1
+          ]
+      | true ↦ λ e1.
+          let z_or_p : (b ≡ 0) ⊎ (0 < b) = omega in
+          elim z_or_p [
+            | inl bz ↦
+                let lt0 : ltb a b ≡ false = grind_qf only bz in
+                let sub0 : a - b ≡ 0 = omega only bz in
+                let rz : round f (false && ltb b a) (a - b) (down e * down d) ≡ fin false 0 (pos 0) =
+                  rw sub0 (round_zero f false (down e * down d) cpos) in
+                grind_qf only (e1, lt0, rz)
+            | inr bp ↦
+                let lt1 : ltb a b ≡ true = grind_qf only bp in
+                let step_c : sum f false a true b (down e * down d) ≡ round f true (b - a) (down e * down d) =
+                  ap (λ q. cond q (round f true (b - a) (down e * down d))
+                    (round f (false && ltb b a) (a - b) (down e * down d))) lt1 in
+                add_fin_round_nnz f true 0 n e d (b - a) de dd (inr (inl refl)) (omega only bp) (sym step_c ∙ e1)
+          ]
+    ] eq
+add_preserves_not_neg_zero f (fin s (suc m) e) (fin t n d) fit_x fit_y _ eq =
+    let de = fit_down_le f s (suc m) e fit_x in
+    let dd = fit_down_le f t n d fit_y in
+    let cpos : 0 < down e * down d = mul-pos (down_pos e) (down_pos d) in
+    let a = suc m * up e * down d in
+    let b = n * up d * down e in
+    let pos_a : 0 < a = mul-pos (mul-pos omega (up_pos e)) (down_pos d) in
+    elim (beq s t) as (λ same. cond same (round f s (a + b) (down e * down d))
+      (cond (ltb a b) (round f t (b - a) (down e * down d))
+        (round f (s && ltb b a) (a - b) (down e * down d))) ≡ fin true 0 (pos 0) → ⊥) [
+      | true ↦ λ e1. add_fin_round_nnz f s (suc m) n e d (a + b) de dd (inl refl) (omega only pos_a) e1
+      | false ↦ λ e1.
+          let ord : (a < b) ⊎ (a ≡ b) ⊎ (b < a) = omega in
+          elim ord [
+            | inl lt ↦
+                let l1 : ltb a b ≡ true = grind_qf only lt in
+                let step_c : cond (ltb a b) (round f t (b - a) (down e * down d))
+                    (round f (s && ltb b a) (a - b) (down e * down d))
+                    ≡ round f t (b - a) (down e * down d) =
+                  ap (λ q. cond q (round f t (b - a) (down e * down d))
+                    (round f (s && ltb b a) (a - b) (down e * down d))) l1 in
+                add_fin_round_nnz f t (suc m) n e d (b - a) de dd (inr (inl refl)) (omega only lt) (sym step_c ∙ e1)
+            | inr (inl eq_ab) ↦
+                let l1 : ltb a b ≡ false = grind_qf only eq_ab in
+                let l2 : ltb b a ≡ false = grind_qf only eq_ab in
+                let sub0 : a - b ≡ 0 = omega only eq_ab in
+                let sf : (s && false) ≡ false = elim s as (λ sb. (sb && false) ≡ false) [ true ↦ refl | false ↦ refl ] in
+                let rz : round f (s && false) (a - b) (down e * down d) ≡ fin false 0 (pos 0) =
+                  rw (sf, sub0) (round_zero f false (down e * down d) cpos) in
+                grind_qf only (e1, l1, l2, rz)
+            | inr (inr gt) ↦
+                let l1 : ltb a b ≡ false = grind_qf only gt in
+                let step_c : cond (ltb a b) (round f t (b - a) (down e * down d))
+                    (round f (s && ltb b a) (a - b) (down e * down d))
+                    ≡ round f (s && ltb b a) (a - b) (down e * down d) =
+                  ap (λ q. cond q (round f t (b - a) (down e * down d))
+                    (round f (s && ltb b a) (a - b) (down e * down d))) l1 in
+                add_fin_round_nnz f (s && ltb b a) (suc m) n e d (a - b) de dd (inr (inr refl)) (omega only gt) (sym step_c ∙ e1)
+          ]
+    ] eq

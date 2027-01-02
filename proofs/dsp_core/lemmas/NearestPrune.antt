@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: MIT
+-- Skipping a block whose lower bound already exceeds the best distance leaves the scan result,
+-- value and index, unchanged. The bound may come from a voxel, a BVH node or a partial sum.
+-- Promoted from permissive proofs (`kiss-icp` d6079c73 MIT), for any distance function. The
+-- split law was added here.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.NearestPrune use nearest_scan
+from RattleFloats.Proofs.Compare use le_iff, lt_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, val
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float
+from RattleTriples.Tests use T
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+to_T : (b : Bool) → b ≡ true → T b
+to_T true _ = tt
+to_T false h = grind_qf only h
+
+bool_false_of_not_true : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+bool_false_of_not_true false _ = refl
+bool_false_of_not_true true h = absurd (h refl)
+
+pub not_lt_of_best_lt_lb_le : (best lb d : Float)
+    → IsFinite best → IsFinite lb → IsFinite d
+    → lt best lb ≡ true → le lb d ≡ true
+    → lt d best ≡ false
+not_lt_of_best_lt_lb_le best lb d best_fin lb_fin d_fin h_lt h_le =
+    let r_lt = (lt_iff best lb best_fin lb_fin).0 (to_T _ h_lt) in
+    let r_le = (le_iff lb d lb_fin d_fin).0 (to_T _ h_le) in
+    bool_false_of_not_true (lt d best) (λ h_bad.
+      let r_bad = (lt_iff d best d_fin best_fin).0 (to_T _ h_bad) in
+      lin (r_lt & r_le & r_bad) (reify atom) unfold follows in tt)
+
+pub nearest_scan_prune : (dist : ℕ → Float) (n idx : ℕ) (lb best_d : Float) (best_i : ℕ)
+    → IsFinite best_d → IsFinite lb
+    → lt best_d lb ≡ true
+    → ((k : ℕ) → idx ≤ k → k < idx + n → IsFinite (dist k) × (le lb (dist k) ≡ true))
+    → nearest_scan dist n idx best_d best_i ≡ (best_d, best_i)
+nearest_scan_prune _ zero _ _ _ _ _ _ _ _ = refl
+nearest_scan_prune dist (suc n) idx lb best_d best_i best_fin lb_fin h_lt bound =
+    let here = bound idx omega omega in
+    let skip = not_lt_of_best_lt_lb_le best_d lb (dist idx) best_fin lb_fin here.0 h_lt here.1 in
+    rw skip
+      (nearest_scan_prune dist n (suc idx) lb best_d best_i best_fin lb_fin h_lt
+        (λ k lo hi. bound k (omega only lo) (omega only hi)))
+
+-- A scan splits at any index, so a block in the middle of a scan may be pruned.
+pub nearest_scan_split : (dist : ℕ → Float) (m n idx : ℕ) (best_d : Float) (best_i : ℕ)
+    → nearest_scan dist (m + n) idx best_d best_i
+      ≡ nearest_scan dist n (idx + m)
+          (nearest_scan dist m idx best_d best_i).0 (nearest_scan dist m idx best_d best_i).1
+nearest_scan_split dist zero n idx best_d best_i =
+    let e : idx + 0 ≡ idx = omega in
+    let z : 0 + n ≡ n = omega in
+    ap (λ c. nearest_scan dist c idx best_d best_i) z
+    ∙ ap (λ j. nearest_scan dist n j best_d best_i) (sym e)
+nearest_scan_split dist (suc m) n idx best_d best_i =
+    let e : suc idx + m ≡ idx + suc m = omega in
+    let d = cond (lt (dist idx) best_d) (dist idx) best_d in
+    let i = cond (lt (dist idx) best_d) idx best_i in
+    let c : suc m + n ≡ suc (m + n) = omega in
+    ap (λ c. nearest_scan dist c idx best_d best_i) c
+    ∙ nearest_scan_split dist m n (suc idx) d i
+    ∙ ap (λ j. nearest_scan dist n j (nearest_scan dist m (suc idx) d i).0 (nearest_scan dist m (suc idx) d i).1) e

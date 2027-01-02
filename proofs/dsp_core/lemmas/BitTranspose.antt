@@ -1,0 +1,395 @@
+-- SPDX-License-Identifier: MIT
+-- The three-delta-swap SWAR transpose equals the 8x8 bit transpose on every 64-bit word, and
+-- the transpose is its own inverse. Shifting each byte left by one moves every output row
+-- down by one, which is why repeated `movemask` and `add` extract the rows in order.
+-- Promoted from permissive proofs (`bitshuffle` 6d0907df MIT). The involution was added here.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.dsp_core.specs.BitOps use pack_bytes8
+from Rattle.dsp_core.specs.BitTranspose use
+    bit_val, delta_swap, pack_bits8, trans8x8_byte, trans8x8_swar, trans8x8_u64
+from native.Bits use
+    bit_and-le_right, bit_laws, bit_or_comm, bit_xor-lt-two-pow, digit_laws, eq_of_test_bit-eq_of_lt,
+    mul-two-pow-bit_or, test_bit, test_bit-bit_and, test_bit-bit_xor, test_bit-div-two-pow,
+    test_bit-mod-two-pow, test_bit-mul-two-pow, test_bit_def
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Helper: bit_or a (b * 2^k) == a + b * 2^k when a < 2^k.
+pub bit_or_shift_add : (k a b : ℕ) → a < 2 ^ k → bit_or a (b * 2 ^ k) ≡ a + b * 2 ^ k
+bit_or_shift_add k a b ha =
+    rw (bit_or_comm a (b * 2 ^ k), mul-two-pow-bit_or k b a ha) omega
+
+-- Helper: pack_bits8 < 256 when inputs are < 2.
+pub pack_bits8_lt : (b0 b1 b2 b3 b4 b5 b6 b7 : ℕ) →
+    b0 < 2 → b1 < 2 → b2 < 2 → b3 < 2 → b4 < 2 → b5 < 2 → b6 < 2 → b7 < 2 →
+    pack_bits8 b0 b1 b2 b3 b4 b5 b6 b7 < 256
+pack_bits8_lt b0 b1 b2 b3 b4 b5 b6 b7 h0 h1 h2 h3 h4 h5 h6 h7 = omega
+
+-- Helper: pack_bytes8 < 2^64 when inputs are < 256.
+pub pack_bytes8_lt : (x0 x1 x2 x3 x4 x5 x6 x7 : ℕ) →
+    x0 < 256 → x1 < 256 → x2 < 256 → x3 < 256 → x4 < 256 → x5 < 256 → x6 < 256 → x7 < 256 →
+    pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7 < 2 ^ 64
+pack_bytes8_lt x0 x1 x2 x3 x4 x5 x6 x7 h0 h1 h2 h3 h4 h5 h6 h7 = omega
+
+-- test_bit of pack_bits8 at bit c < 8.
+pub test_bit_pack_bits8 : (b0 b1 b2 b3 b4 b5 b6 b7 c : ℕ) →
+    b0 < 2 → b1 < 2 → b2 < 2 → b3 < 2 → b4 < 2 → b5 < 2 → b6 < 2 → b7 < 2 → c < 8 →
+    test_bit (pack_bits8 b0 b1 b2 b3 b4 b5 b6 b7) c ≡
+      cond (eqb c 0) (eqb b0 1)
+     (cond (eqb c 1) (eqb b1 1)
+     (cond (eqb c 2) (eqb b2 1)
+     (cond (eqb c 3) (eqb b3 1)
+     (cond (eqb c 4) (eqb b4 1)
+     (cond (eqb c 5) (eqb b5 1)
+     (cond (eqb c 6) (eqb b6 1) (eqb b7 1)))))))
+test_bit_pack_bits8 b0 b1 b2 b3 b4 b5 b6 b7 c h0 h1 h2 h3 h4 h5 h6 h7 hc =
+    grind (test_bit_def)
+
+-- test_bit of pack_bytes8 at bit (8*r + c) for r < 8, c < 8.
+pub test_bit_pack_bytes8 : (x0 x1 x2 x3 x4 x5 x6 x7 r c : ℕ) →
+    x0 < 256 → x1 < 256 → x2 < 256 → x3 < 256 → x4 < 256 → x5 < 256 → x6 < 256 → x7 < 256 →
+    r < 8 → c < 8 →
+    test_bit (pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7) (r * 8 + c) ≡
+      cond (eqb r 0) (test_bit x0 c)
+     (cond (eqb r 1) (test_bit x1 c)
+     (cond (eqb r 2) (test_bit x2 c)
+     (cond (eqb r 3) (test_bit x3 c)
+     (cond (eqb r 4) (test_bit x4 c)
+     (cond (eqb r 5) (test_bit x5 c)
+     (cond (eqb r 6) (test_bit x6 c) (test_bit x7 c)))))))
+test_bit_pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7 r c h0 h1 h2 h3 h4 h5 h6 h7 hr hc =
+    let r_eq0 : (r ≡ 0) ⊎ (1 ≤ r) = omega in
+    elim r_eq0 [
+      inl e0 ↦ grind (test_bit_def)
+    | inr g1 ↦
+      let r_eq1 : (r ≡ 1) ⊎ (2 ≤ r) = omega in
+      elim r_eq1 [
+        inl e1 ↦ grind (test_bit_def)
+      | inr g2 ↦
+        let r_eq2 : (r ≡ 2) ⊎ (3 ≤ r) = omega in
+        elim r_eq2 [
+          inl e2 ↦ grind (test_bit_def)
+        | inr g3 ↦
+          let r_eq3 : (r ≡ 3) ⊎ (4 ≤ r) = omega in
+          elim r_eq3 [
+            inl e3 ↦ grind (test_bit_def)
+          | inr g4 ↦
+            let r_eq4 : (r ≡ 4) ⊎ (5 ≤ r) = omega in
+            elim r_eq4 [
+              inl e4 ↦ grind (test_bit_def)
+            | inr g5 ↦
+              let r_eq5 : (r ≡ 5) ⊎ (6 ≤ r) = omega in
+              elim r_eq5 [
+                inl e5 ↦ grind (test_bit_def)
+              | inr g6 ↦
+                let r_eq6 : (r ≡ 6) ⊎ (r ≡ 7) = omega in
+                elim r_eq6 [
+                  inl e6 ↦ grind (test_bit_def)
+                | inr e7 ↦ grind (test_bit_def)
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]
+
+-- Byte extraction from pack_bytes8.
+pub byte_of_pack_bytes8 : (x0 x1 x2 x3 x4 x5 x6 x7 k : ℕ) →
+    x0 < 256 → x1 < 256 → x2 < 256 → x3 < 256 → x4 < 256 → x5 < 256 → x6 < 256 → x7 < 256 → k < 8 →
+    bit_and (pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7 / 2 ^ (k * 8)) 255 ≡
+      cond (eqb k 0) x0
+     (cond (eqb k 1) x1
+     (cond (eqb k 2) x2
+     (cond (eqb k 3) x3
+     (cond (eqb k 4) x4
+     (cond (eqb k 5) x5
+     (cond (eqb k 6) x6 x7))))))
+unfolding test_bit
+byte_of_pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7 k h0 h1 h2 h3 h4 h5 h6 h7 hk =
+    let target =
+      cond (eqb k 0) x0
+     (cond (eqb k 1) x1
+     (cond (eqb k 2) x2
+     (cond (eqb k 3) x3
+     (cond (eqb k 4) x4
+     (cond (eqb k 5) x5
+     (cond (eqb k 6) x6 x7)))))) in
+    eq_of_test_bit-eq_of_lt 8
+      (bit_and (pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7 / 2 ^ (k * 8)) 255)
+      target
+      (omega (bit_and-le_right (pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7 / 2 ^ (k * 8)) 255))
+      (grind)
+      (λ c hc.
+        let tb = test_bit_pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7 k c h0 h1 h2 h3 h4 h5 h6 h7 hk hc in
+        grind (digit_laws, tb))
+
+pub delta_swap_lt : (s m x : ℕ) → m < 2 ^ 64 → x < 2 ^ 64 → delta_swap s m x < 2 ^ 64
+delta_swap_lt s m x hm hx =
+    let t = bit_and (bit_xor x (x / 2 ^ s)) m in
+    let ht : t < 2 ^ 64 = omega (bit_and-le_right (bit_xor x (x / 2 ^ s)) m) in
+    let h1 : bit_xor x t < 2 ^ 64 = bit_xor-lt-two-pow 64 x t hx ht in
+    bit_xor-lt-two-pow 64 (bit_xor x t) ((t * 2 ^ s) % 2 ^ 64) h1 omega
+
+abbrev bxor : Bool → Bool → Bool
+bxor a b = cond a (not b) b
+
+-- Exact bit formula for delta_swap s m x at index i < 64.
+pub test_bit_delta_swap : (s m x i : ℕ) → i < 64 →
+    test_bit (delta_swap s m x) i ≡
+      let a = test_bit x i in
+      let t_i = bxor a (test_bit x (s + i)) && test_bit m i in
+      let t_lo = leb s i && (bxor (test_bit x (i - s)) (test_bit x (s + (i - s))) && test_bit m (i - s)) in
+      bxor (bxor a t_i) t_lo
+test_bit_delta_swap s m x i hi =
+    simp (test_bit-bit_xor, test_bit-bit_and, test_bit-mod-two-pow, test_bit-mul-two-pow, test_bit-div-two-pow)
+      (grind_qf)
+
+-- Mask bit characterizations for r < 8, c < 8:
+m7_bit : (r c : ℕ) → r < 8 → c < 8 →
+    test_bit 47851476196393130 (r * 8 + c) ≡ (eqb (r % 2) 0 && eqb (c % 2) 1)
+m7_bit r c hr hc = grind (test_bit_def)
+
+m14_bit : (r c : ℕ) → r < 8 → c < 8 →
+    test_bit 225176545447116 (r * 8 + c) ≡ (eqb ((r / 2) % 2) 0 && eqb ((c / 2) % 2) 1)
+m14_bit r c hr hc = grind (test_bit_def)
+
+m28_bit : (r c : ℕ) → r < 8 → c < 8 →
+    test_bit 4042322160 (r * 8 + c) ≡ (ltb r 4 && leb 4 c)
+m28_bit r c hr hc = grind (test_bit_def)
+
+pub test_bit_swap7 : (x r c : ℕ) → r < 8 → c < 8 →
+    test_bit (delta_swap 7 47851476196393130 x) (r * 8 + c) ≡
+      test_bit x (((r / 2) * 2 + c % 2) * 8 + ((c / 2) * 2 + r % 2))
+test_bit_swap7 x r c hr hc =
+    let step = test_bit_delta_swap 7 47851476196393130 x (r * 8 + c) omega in
+    let mh = m7_bit r c hr hc in
+    let cases7 : (r * 8 + c < 7) ⊎ (7 ≤ r * 8 + c) = omega in
+    elim cases7 [
+      inl lt7 ↦ grind (step, mh)
+    | inr ge7 ↦
+      let mp = m7_bit ((r * 8 + c - 7) / 8) ((r * 8 + c - 7) % 8) omega omega in
+      grind (step, mh, mp)
+    ]
+
+pub test_bit_swap14 : (x r c : ℕ) → r < 8 → c < 8 →
+    test_bit (delta_swap 14 225176545447116 x) (r * 8 + c) ≡
+      test_bit x (((r / 4) * 4 + ((c / 2) % 2) * 2 + r % 2) * 8 + ((c / 4) * 4 + ((r / 2) % 2) * 2 + c % 2))
+test_bit_swap14 x r c hr hc =
+    let step = test_bit_delta_swap 14 225176545447116 x (r * 8 + c) omega in
+    let mh = m14_bit r c hr hc in
+    let cases14 : (r * 8 + c < 14) ⊎ (14 ≤ r * 8 + c) = omega in
+    elim cases14 [
+      inl lt14 ↦ grind (step, mh)
+    | inr ge14 ↦
+      let mp = m14_bit ((r * 8 + c - 14) / 8) ((r * 8 + c - 14) % 8) omega omega in
+      grind (step, mh, mp)
+    ]
+
+pub test_bit_swap28 : (x r c : ℕ) → r < 8 → c < 8 →
+    test_bit (delta_swap 28 4042322160 x) (r * 8 + c) ≡
+      test_bit x (((c / 4) * 4 + r % 4) * 8 + ((r / 4) * 4 + c % 4))
+test_bit_swap28 x r c hr hc =
+    let step = test_bit_delta_swap 28 4042322160 x (r * 8 + c) omega in
+    let mh = m28_bit r c hr hc in
+    let cases28 : (r * 8 + c < 28) ⊎ (28 ≤ r * 8 + c) = omega in
+    elim cases28 [
+      inl lt28 ↦ grind (step, mh)
+    | inr ge28 ↦
+      let mp = m28_bit ((r * 8 + c - 28) / 8) ((r * 8 + c - 28) % 8) omega omega in
+      grind (step, mh, mp)
+    ]
+
+pub trans8x8_byte_lt : (x0 x1 x2 x3 x4 x5 x6 x7 k : ℕ) →
+    trans8x8_byte x0 x1 x2 x3 x4 x5 x6 x7 k < 256
+trans8x8_byte_lt x0 x1 x2 x3 x4 x5 x6 x7 k =
+    pack_bits8_lt (bit_val x0 k) (bit_val x1 k) (bit_val x2 k) (bit_val x3 k)
+                  (bit_val x4 k) (bit_val x5 k) (bit_val x6 k) (bit_val x7 k)
+                  omega omega omega omega omega omega omega omega
+
+pub trans8x8_u64_lt : (x : ℕ) → trans8x8_u64 x < 2 ^ 64
+trans8x8_u64_lt x =
+    pack_bytes8_lt
+      (trans8x8_byte (x % 256) ((x / 2 ^ 8) % 256) ((x / 2 ^ 16) % 256) ((x / 2 ^ 24) % 256)
+                     ((x / 2 ^ 32) % 256) ((x / 2 ^ 40) % 256) ((x / 2 ^ 48) % 256) ((x / 2 ^ 56) % 256) 0)
+      (trans8x8_byte (x % 256) ((x / 2 ^ 8) % 256) ((x / 2 ^ 16) % 256) ((x / 2 ^ 24) % 256)
+                     ((x / 2 ^ 32) % 256) ((x / 2 ^ 40) % 256) ((x / 2 ^ 48) % 256) ((x / 2 ^ 56) % 256) 1)
+      (trans8x8_byte (x % 256) ((x / 2 ^ 8) % 256) ((x / 2 ^ 16) % 256) ((x / 2 ^ 24) % 256)
+                     ((x / 2 ^ 32) % 256) ((x / 2 ^ 40) % 256) ((x / 2 ^ 48) % 256) ((x / 2 ^ 56) % 256) 2)
+      (trans8x8_byte (x % 256) ((x / 2 ^ 8) % 256) ((x / 2 ^ 16) % 256) ((x / 2 ^ 24) % 256)
+                     ((x / 2 ^ 32) % 256) ((x / 2 ^ 40) % 256) ((x / 2 ^ 48) % 256) ((x / 2 ^ 56) % 256) 3)
+      (trans8x8_byte (x % 256) ((x / 2 ^ 8) % 256) ((x / 2 ^ 16) % 256) ((x / 2 ^ 24) % 256)
+                     ((x / 2 ^ 32) % 256) ((x / 2 ^ 40) % 256) ((x / 2 ^ 48) % 256) ((x / 2 ^ 56) % 256) 4)
+      (trans8x8_byte (x % 256) ((x / 2 ^ 8) % 256) ((x / 2 ^ 16) % 256) ((x / 2 ^ 24) % 256)
+                     ((x / 2 ^ 32) % 256) ((x / 2 ^ 40) % 256) ((x / 2 ^ 48) % 256) ((x / 2 ^ 56) % 256) 5)
+      (trans8x8_byte (x % 256) ((x / 2 ^ 8) % 256) ((x / 2 ^ 16) % 256) ((x / 2 ^ 24) % 256)
+                     ((x / 2 ^ 32) % 256) ((x / 2 ^ 40) % 256) ((x / 2 ^ 48) % 256) ((x / 2 ^ 56) % 256) 6)
+      (trans8x8_byte (x % 256) ((x / 2 ^ 8) % 256) ((x / 2 ^ 16) % 256) ((x / 2 ^ 24) % 256)
+                     ((x / 2 ^ 32) % 256) ((x / 2 ^ 40) % 256) ((x / 2 ^ 48) % 256) ((x / 2 ^ 56) % 256) 7)
+      (trans8x8_byte_lt _ _ _ _ _ _ _ _ 0)
+      (trans8x8_byte_lt _ _ _ _ _ _ _ _ 1)
+      (trans8x8_byte_lt _ _ _ _ _ _ _ _ 2)
+      (trans8x8_byte_lt _ _ _ _ _ _ _ _ 3)
+      (trans8x8_byte_lt _ _ _ _ _ _ _ _ 4)
+      (trans8x8_byte_lt _ _ _ _ _ _ _ _ 5)
+      (trans8x8_byte_lt _ _ _ _ _ _ _ _ 6)
+      (trans8x8_byte_lt _ _ _ _ _ _ _ _ 7)
+
+pub bit_val_byte : (x c r : ℕ) → c < 8 → r < 8 →
+    eqb (bit_val ((x / 2 ^ (c * 8)) % 256) r) 1 ≡ test_bit x (c * 8 + r)
+bit_val_byte x c r hc hr =
+    let h1 : test_bit ((x / 2 ^ (c * 8)) % 256) r ≡ test_bit (x / 2 ^ (c * 8)) r =
+        grind_qf only (test_bit-mod-two-pow 8 (x / 2 ^ (c * 8)) r, hr) in
+    let h2 : test_bit (x / 2 ^ (c * 8)) r ≡ test_bit x (c * 8 + r) =
+        test_bit-div-two-pow (c * 8) x r in
+    sym (test_bit_def ((x / 2 ^ (c * 8)) % 256) r) ∙ h1 ∙ h2
+
+-- Bit c of row r is bit r of row c.
+pub test_bit_trans8x8_u64 : (x r c : ℕ) → r < 8 → c < 8 →
+    test_bit (trans8x8_u64 x) (r * 8 + c) ≡ test_bit x (c * 8 + r)
+test_bit_trans8x8_u64 x r c hr hc =
+    let b0 = x % 256 in
+    let b1 = (x / 2 ^ 8) % 256 in
+    let b2 = (x / 2 ^ 16) % 256 in
+    let b3 = (x / 2 ^ 24) % 256 in
+    let b4 = (x / 2 ^ 32) % 256 in
+    let b5 = (x / 2 ^ 40) % 256 in
+    let b6 = (x / 2 ^ 48) % 256 in
+    let b7 = (x / 2 ^ 56) % 256 in
+    let rhs_bytes = test_bit_pack_bytes8
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 0)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 1)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 2)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 3)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 4)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 5)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 6)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 7)
+        r c
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 0)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 1)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 2)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 3)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 4)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 5)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 6)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 7)
+        hr hc in
+    let rhs_row : test_bit (trans8x8_u64 x) (r * 8 + c) ≡ test_bit (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 r) c =
+        grind_qf only (rhs_bytes, hr) in
+    let rhs_bits = test_bit_pack_bits8
+        (bit_val b0 r) (bit_val b1 r) (bit_val b2 r) (bit_val b3 r)
+        (bit_val b4 r) (bit_val b5 r) (bit_val b6 r) (bit_val b7 r)
+        c omega omega omega omega omega omega omega omega hc in
+    let bv = bit_val_byte x c r hc hr in
+    let rhs_bit : test_bit (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 r) c ≡ test_bit x (c * 8 + r) =
+        grind_qf only (rhs_bits, bv, hc) in
+    rhs_row ∙ rhs_bit
+
+-- The three delta swaps transpose every 64-bit word.
+pub trans8x8_swar_eq : (x : ℕ) → x < 2 ^ 64 →
+    trans8x8_swar x ≡ trans8x8_u64 x
+trans8x8_swar_eq x hx =
+    let h1 = delta_swap_lt 7 47851476196393130 x omega hx in
+    let h2 = delta_swap_lt 14 225176545447116 (delta_swap 7 47851476196393130 x) omega h1 in
+    let h3 = delta_swap_lt 28 4042322160 (delta_swap 14 225176545447116 (delta_swap 7 47851476196393130 x)) omega h2 in
+    eq_of_test_bit-eq_of_lt 64
+      (delta_swap 28 4042322160 (delta_swap 14 225176545447116 (delta_swap 7 47851476196393130 x)))
+      (trans8x8_u64 x)
+      h3
+      (trans8x8_u64_lt x)
+      (λ i hi.
+        let r = i / 8 in
+        let c = i % 8 in
+        let idx_eq : r * 8 + c ≡ i = omega in
+        let s3 = test_bit_swap28 (delta_swap 14 225176545447116 (delta_swap 7 47851476196393130 x)) r c omega omega in
+        let r1 = (c / 4) * 4 + r % 4 in
+        let c1 = (r / 4) * 4 + c % 4 in
+        let s2 = test_bit_swap14 (delta_swap 7 47851476196393130 x) r1 c1 omega omega in
+        let r2 = (r1 / 4) * 4 + ((c1 / 2) % 2) * 2 + r1 % 2 in
+        let c2 = (c1 / 4) * 4 + ((r1 / 2) % 2) * 2 + c1 % 2 in
+        let s1 = test_bit_swap7 x r2 c2 omega omega in
+        let perm_eq : ((r2 / 2) * 2 + c2 % 2) * 8 + ((c2 / 2) * 2 + r2 % 2) ≡ c * 8 + r = omega in
+        let lhs : test_bit (delta_swap 28 4042322160 (delta_swap 14 225176545447116 (delta_swap 7 47851476196393130 x))) i ≡ test_bit x (c * 8 + r) =
+            ap (test_bit (delta_swap 28 4042322160 (delta_swap 14 225176545447116 (delta_swap 7 47851476196393130 x)))) (sym idx_eq) ∙ s3 ∙ s2 ∙ s1 ∙ ap (test_bit x) perm_eq in
+        let rhs : test_bit (trans8x8_u64 x) i ≡ test_bit x (c * 8 + r) =
+            ap (test_bit (trans8x8_u64 x)) (sym idx_eq) ∙ test_bit_trans8x8_u64 x r c omega omega in
+        lhs ∙ sym rhs)
+
+-- Extract byte k of pack_bytes8 without bit_and (using / 2^(8*k) % 256).
+pub unpack_pack_bytes8 : (x0 x1 x2 x3 x4 x5 x6 x7 k : ℕ) →
+    x0 < 256 → x1 < 256 → x2 < 256 → x3 < 256 → x4 < 256 → x5 < 256 → x6 < 256 → x7 < 256 → k < 8 →
+    (pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7 / 2 ^ (k * 8)) % 256 ≡
+      cond (eqb k 0) x0
+     (cond (eqb k 1) x1
+     (cond (eqb k 2) x2
+     (cond (eqb k 3) x3
+     (cond (eqb k 4) x4
+     (cond (eqb k 5) x5
+     (cond (eqb k 6) x6 x7))))))
+unpack_pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7 k h0 h1 h2 h3 h4 h5 h6 h7 hk =
+    let p = byte_of_pack_bytes8 x0 x1 x2 x3 x4 x5 x6 x7 k h0 h1 h2 h3 h4 h5 h6 h7 hk in
+    grind (p, bit_laws)
+
+pub byte_of_trans8x8_u64 : (b0 b1 b2 b3 b4 b5 b6 b7 k : ℕ) →
+    b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256 → b4 < 256 → b5 < 256 → b6 < 256 → b7 < 256 → k < 8 →
+    bit_and (trans8x8_u64 (pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7) / 2 ^ (k * 8)) 255 ≡
+      trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 k
+byte_of_trans8x8_u64 b0 b1 b2 b3 b4 b5 b6 b7 k h0 h1 h2 h3 h4 h5 h6 h7 hk =
+    let x = pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7 in
+    let u0 : x % 256 ≡ b0 = omega in
+    let u1 : (x / 2 ^ 8) % 256 ≡ b1 = unpack_pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7 1 h0 h1 h2 h3 h4 h5 h6 h7 omega in
+    let u2 : (x / 2 ^ 16) % 256 ≡ b2 = unpack_pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7 2 h0 h1 h2 h3 h4 h5 h6 h7 omega in
+    let u3 : (x / 2 ^ 24) % 256 ≡ b3 = unpack_pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7 3 h0 h1 h2 h3 h4 h5 h6 h7 omega in
+    let u4 : (x / 2 ^ 32) % 256 ≡ b4 = unpack_pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7 4 h0 h1 h2 h3 h4 h5 h6 h7 omega in
+    let u5 : (x / 2 ^ 40) % 256 ≡ b5 = unpack_pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7 5 h0 h1 h2 h3 h4 h5 h6 h7 omega in
+    let u6 : (x / 2 ^ 48) % 256 ≡ b6 = unpack_pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7 6 h0 h1 h2 h3 h4 h5 h6 h7 omega in
+    let u7 : (x / 2 ^ 56) % 256 ≡ b7 = unpack_pack_bytes8 b0 b1 b2 b3 b4 b5 b6 b7 7 h0 h1 h2 h3 h4 h5 h6 h7 omega in
+    let bp = byte_of_pack_bytes8
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 0)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 1)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 2)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 3)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 4)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 5)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 6)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 7)
+        k
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 0)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 1)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 2)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 3)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 4)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 5)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 6)
+        (trans8x8_byte_lt b0 b1 b2 b3 b4 b5 b6 b7 7)
+        hk in
+    rw (u0, u1, u2, u3, u4, u5, u6, u7) (grind only (bp, hk))
+
+pub bit_val_dbl : (b k : ℕ) → b < 256 → k < 7 → bit_val ((b * 2) % 256) (k + 1) ≡ bit_val b k
+bit_val_dbl b k hb hk = grind
+
+pub trans8x8_byte_dbl : (b0 b1 b2 b3 b4 b5 b6 b7 k : ℕ) →
+    b0 < 256 → b1 < 256 → b2 < 256 → b3 < 256 → b4 < 256 → b5 < 256 → b6 < 256 → b7 < 256 → k < 7 →
+    trans8x8_byte ((b0 * 2) % 256) ((b1 * 2) % 256) ((b2 * 2) % 256) ((b3 * 2) % 256)
+                  ((b4 * 2) % 256) ((b5 * 2) % 256) ((b6 * 2) % 256) ((b7 * 2) % 256) (k + 1)
+    ≡ trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 k
+trans8x8_byte_dbl b0 b1 b2 b3 b4 b5 b6 b7 k h0 h1 h2 h3 h4 h5 h6 h7 hk =
+    rw (bit_val_dbl b0 k h0 hk, bit_val_dbl b1 k h1 hk, bit_val_dbl b2 k h2 hk, bit_val_dbl b3 k h3 hk,
+        bit_val_dbl b4 k h4 hk, bit_val_dbl b5 k h5 hk, bit_val_dbl b6 k h6 hk, bit_val_dbl b7 k h7 hk) refl
+
+-- Transposing twice returns the word: one kernel serves both shuffle and unshuffle.
+pub trans8x8_u64_involution : (x : ℕ) → x < 2 ^ 64 → trans8x8_u64 (trans8x8_u64 x) ≡ x
+trans8x8_u64_involution x hx =
+    let once = test_bit_trans8x8_u64 x in
+    let twice = test_bit_trans8x8_u64 (trans8x8_u64 x) in
+    eq_of_test_bit-eq_of_lt 64 (trans8x8_u64 (trans8x8_u64 x)) x (trans8x8_u64_lt (trans8x8_u64 x)) hx
+      (λ i hi.
+        let idx_eq : i / 8 * 8 + i % 8 ≡ i = omega in
+        ap (test_bit (trans8x8_u64 (trans8x8_u64 x))) (sym idx_eq)
+        ∙ twice (i / 8) (i % 8) omega omega
+        ∙ once (i % 8) (i / 8) omega omega
+        ∙ ap (test_bit x) idx_eq)

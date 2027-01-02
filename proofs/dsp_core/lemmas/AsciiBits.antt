@@ -1,0 +1,296 @@
+-- SPDX-License-Identifier: MIT
+-- Byte-lane laws for bitwise words, and the one-multiply conversion between a byte and eight
+-- '0' / '1' characters: validation, pack, unpack and the round trip.
+-- Promoted from permissive proofs (`lyra` e6a2daf7 Apache-2.0). The whole-word validation,
+-- pack and round-trip theorems were added here.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.dsp_core.specs.AsciiBits use
+    ascii_bits_bad, ascii_bits_pack, ascii_bits_unpack, ascii_bits_value, byte_lane
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use fin8_cases
+from native.Bits use
+    bit_and-div-two-pow, bit_and-le_right, bit_and-one, bit_or-div-two-pow, bit_or-lt-two-pow, bit_or-zero, bit_or_step,
+    bit_xor-div-two-pow, bit_xor-lt-two-pow, eq_of_test_bit-eq, test_bit, test_bit-bit_and,
+    test_bit-bit_or, test_bit-bit_xor, test_bit-mod-two-pow, test_bit-zero, test_bit_of_lt-two-pow,
+    zero-test_bit
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub bit_and_one : (n : ℕ) → bit_and n 1 ≡ n % 2
+bit_and_one n = grind (bit_and-one, test_bit-zero)
+
+pub bit_or_zero_iff : (a b : ℕ) → (bit_or a b ≡ 0) ↔ ((a ≡ 0) × (b ≡ 0))
+bit_or_zero_iff a b =
+    (λ h.
+       (eq_of_test_bit-eq a 0 (λ i.
+          let t : test_bit (bit_or a b) i ≡ false = ap (λ x. test_bit x i) h ∙ zero-test_bit i in
+          grind (t, test_bit-bit_or, zero-test_bit)),
+        eq_of_test_bit-eq b 0 (λ i.
+          let t : test_bit (bit_or a b) i ≡ false = ap (λ x. test_bit x i) h ∙ zero-test_bit i in
+          grind (t, test_bit-bit_or, zero-test_bit))),
+     λ p. grind (p.0, p.1, bit_or-zero))
+
+pub bit_and_254_zero_iff : (x : ℕ) → x < 256 → (bit_and x 254 ≡ 0) ↔ ((x ≡ 0) ⊎ (x ≡ 1))
+unfolding test_bit
+bit_and_254_zero_iff x hx =
+    (λ h.
+       let c : (x % 2 ≡ 0) ⊎ (x % 2 ≡ 1) = omega in
+       elim c [
+         inl z ↦ inl (eq_of_test_bit-eq x 0 (λ i.
+           let cases : (i ≡ 0) ⊎ ((1 ≤ i) × (i < 8)) ⊎ (8 ≤ i) = omega in
+           elim cases [
+             inl i0 ↦ grind (i0, z, test_bit-zero, zero-test_bit)
+           | inr rest ↦ elim rest [
+               inl mid ↦
+                 let t : test_bit (bit_and x 254) i ≡ false =
+                     ap (λ v. test_bit v i) h ∙ zero-test_bit i in
+                 let m254 : test_bit 254 i ≡ true =
+                     let cs : (i ≡ 1) ⊎ (i ≡ 2) ⊎ (i ≡ 3) ⊎ (i ≡ 4) ⊎ (i ≡ 5) ⊎ (i ≡ 6) ⊎ (i ≡ 7) = omega in
+                     elim cs [ inl e ↦ rw e refl | inr r1 ↦ elim r1 [ inl e ↦ rw e refl | inr r2 ↦ elim r2 [ inl e ↦ rw e refl | inr r3 ↦ elim r3 [ inl e ↦ rw e refl | inr r4 ↦ elim r4 [ inl e ↦ rw e refl | inr r5 ↦ elim r5 [ inl e ↦ rw e refl | inr e ↦ rw e refl ] ] ] ] ] ] in
+                 grind (t, test_bit-bit_and, m254, zero-test_bit)
+             | inr hi ↦ grind (test_bit_of_lt-two-pow 8 x i hx hi, zero-test_bit)
+             ]
+           ]))
+       | inr o ↦ inr (eq_of_test_bit-eq x 1 (λ i.
+           let cases : (i ≡ 0) ⊎ ((1 ≤ i) × (i < 8)) ⊎ (8 ≤ i) = omega in
+           elim cases [
+             inl i0 ↦ grind (i0, o, test_bit-zero)
+           | inr rest ↦ elim rest [
+               inl mid ↦
+                 let t : test_bit (bit_and x 254) i ≡ false =
+                     ap (λ v. test_bit v i) h ∙ zero-test_bit i in
+                 let m254 : test_bit 254 i ≡ true =
+                     let cs : (i ≡ 1) ⊎ (i ≡ 2) ⊎ (i ≡ 3) ⊎ (i ≡ 4) ⊎ (i ≡ 5) ⊎ (i ≡ 6) ⊎ (i ≡ 7) = omega in
+                     elim cs [ inl e ↦ rw e refl | inr r1 ↦ elim r1 [ inl e ↦ rw e refl | inr r2 ↦ elim r2 [ inl e ↦ rw e refl | inr r3 ↦ elim r3 [ inl e ↦ rw e refl | inr r4 ↦ elim r4 [ inl e ↦ rw e refl | inr r5 ↦ elim r5 [ inl e ↦ rw e refl | inr e ↦ rw e refl ] ] ] ] ] ] in
+                 let o1 : test_bit 1 i ≡ false = test_bit_of_lt-two-pow 1 1 i omega omega in
+                 grind (t, test_bit-bit_and, m254, o1)
+             | inr hi ↦
+                 let x0 : test_bit x i ≡ false = test_bit_of_lt-two-pow 8 x i hx hi in
+                 let o0 : test_bit 1 i ≡ false = test_bit_of_lt-two-pow 8 1 i omega hi in
+                 grind (x0, o0)
+             ]
+           ]))
+       ],
+     λ p. elim p [ inl e ↦ rw e refl | inr e ↦ rw e refl ])
+
+pub xor48_lt256 : (c : ℕ) → c < 256 → bit_xor c 48 < 256
+xor48_lt256 c hc =
+    let eq : bit_xor c 48 % 256 ≡ bit_xor c 48 =
+        eq_of_test_bit-eq (bit_xor c 48 % 256) (bit_xor c 48) (λ i.
+          let cases : (i < 8) ⊎ (8 ≤ i) = omega in
+          elim cases [
+            inl lt ↦ grind (test_bit-mod-two-pow 8 (bit_xor c 48) i, lt)
+          | inr ge ↦
+              let tc : test_bit c i ≡ false = test_bit_of_lt-two-pow 8 c i hc ge in
+              let t48 : test_bit 48 i ≡ false = test_bit_of_lt-two-pow 8 48 i omega ge in
+              grind (test_bit-mod-two-pow 8 (bit_xor c 48) i, test_bit-bit_xor, tc, t48, ge)
+          ]) in
+    grind (eq)
+
+pub xor48_eq0 : (c : ℕ) → c < 256 → bit_xor c 48 ≡ 0 → c ≡ 48
+xor48_eq0 c hc h =
+    eq_of_test_bit-eq c 48 (λ i.
+      let t : test_bit (bit_xor c 48) i ≡ false = ap (λ v. test_bit v i) h ∙ zero-test_bit i in
+      grind (t, test_bit-bit_xor))
+
+pub xor48_eq1 : (c : ℕ) → c < 256 → bit_xor c 48 ≡ 1 → c ≡ 49
+unfolding test_bit
+xor48_eq1 c hc h =
+    eq_of_test_bit-eq c 49 (λ i.
+      let t : test_bit (bit_xor c 48) i ≡ test_bit 1 i = ap (λ v. test_bit v i) h in
+      let cases : (i ≡ 0) ⊎ (1 ≤ i) = omega in
+      elim cases [
+        inl i0 ↦
+          let t0 : test_bit (bit_xor c 48) 0 ≡ true = ap (λ v. test_bit v 0) h in
+          let tx : test_bit (bit_xor c 48) 0 ≡ test_bit c 0 = grind (test_bit-bit_xor c 48 0) in
+          let c0 : test_bit c 0 ≡ true = sym tx ∙ t0 in
+          rw i0 c0
+      | inr ge ↦
+          let t1 : test_bit 1 i ≡ false = test_bit_of_lt-two-pow 1 1 i omega ge in
+          let t48_49 : test_bit 48 i ≡ test_bit 49 i =
+              let c2 : (i ≡ 1) ⊎ (i ≡ 2) ⊎ (i ≡ 3) ⊎ (i ≡ 4) ⊎ (i ≡ 5) ⊎ (i ≡ 6) ⊎ (i ≡ 7) ⊎ (8 ≤ i) = omega in
+              elim c2 [ inl e ↦ rw e refl | inr r1 ↦ elim r1 [ inl e ↦ rw e refl | inr r2 ↦ elim r2 [ inl e ↦ rw e refl | inr r3 ↦ elim r3 [ inl e ↦ rw e refl | inr r4 ↦ elim r4 [ inl e ↦ rw e refl | inr r5 ↦ elim r5 [ inl e ↦ rw e refl | inr r6 ↦ elim r6 [ inl e ↦ rw e refl | inr hi ↦ grind (test_bit_of_lt-two-pow 8 48 i omega hi, test_bit_of_lt-two-pow 8 49 i omega hi) ] ] ] ] ] ] ] in
+          grind (t, t1, t48_49, test_bit-bit_xor)
+      ])
+
+pub xor48_valid_iff : (c : ℕ) → c < 256 → (bit_and (bit_xor c 48) 254 ≡ 0) ↔ ((c ≡ 48) ⊎ (c ≡ 49))
+xor48_valid_iff c hc =
+    (λ h.
+       let d = (bit_and_254_zero_iff (bit_xor c 48) (xor48_lt256 c hc)).0 h in
+       elim d [
+         inl z ↦ inl (xor48_eq0 c hc z)
+       | inr o ↦ inr (xor48_eq1 c hc o)
+       ],
+     λ p. elim p [ inl e ↦ rw e refl | inr e ↦ rw e refl ])
+
+pub bit_or_aligned_pow2 : (k a : ℕ) → a % (2 * 2 ^ k) ≡ 0 → bit_or a (2 ^ k) ≡ a + 2 ^ k
+bit_or_aligned_pow2 zero a hm =
+    grind (bit_or_step a 1, bit_or-zero (a / 2), hm)
+bit_or_aligned_pow2 (suc k) a hm =
+    let p2 : 2 ^ suc k ≡ 2 ^ k * 2 = omega in
+    let hm2 : (a / 2) % (2 * 2 ^ k) ≡ 0 = grind (p2, hm) in
+    let ih = bit_or_aligned_pow2 k (a / 2) hm2 in
+    let hdiv : 2 ^ suc k / 2 ≡ 2 ^ k = grind (p2) in
+    let hmod : 2 ^ suc k % 2 ≡ 0 = grind (p2) in
+    let hamod : a % 2 ≡ 0 = grind (p2, hm) in
+    grind (bit_or_step a (2 ^ suc k), hdiv, hmod, hamod, ih, p2)
+
+pub bit_or_aligned_bit : (k a d : ℕ) → d ≤ 1 → a % (2 * 2 ^ k) ≡ 0 → bit_or a (d * 2 ^ k) ≡ a + d * 2 ^ k
+bit_or_aligned_bit k a d hd hm =
+    let cs : (d ≡ 0) ⊎ (d ≡ 1) = omega in
+    elim cs [ inl z ↦ grind (z, bit_or-zero) | inr o ↦ grind (o, bit_or_aligned_pow2 k a hm) ]
+
+-- Bytewise projections for bit_and / bit_or / bit_xor on 8-bit lanes
+pub bit_and_mod256 : (a b : ℕ) → bit_and a b % 256 ≡ bit_and (a % 256) (b % 256)
+bit_and_mod256 a b =
+    eq_of_test_bit-eq (bit_and a b % 256) (bit_and (a % 256) (b % 256)) (λ i.
+      grind (test_bit-mod-two-pow 8, test_bit-bit_and))
+
+pub bit_or_mod256 : (a b : ℕ) → bit_or a b % 256 ≡ bit_or (a % 256) (b % 256)
+bit_or_mod256 a b =
+    eq_of_test_bit-eq (bit_or a b % 256) (bit_or (a % 256) (b % 256)) (λ i.
+      grind (test_bit-mod-two-pow 8, test_bit-bit_or))
+
+pub bit_xor_mod256 : (a b : ℕ) → bit_xor a b % 256 ≡ bit_xor (a % 256) (b % 256)
+bit_xor_mod256 a b =
+    eq_of_test_bit-eq (bit_xor a b % 256) (bit_xor (a % 256) (b % 256)) (λ i.
+      grind (test_bit-mod-two-pow 8, test_bit-bit_xor))
+
+pub lane_bit_xor : (k a b : ℕ) → (bit_xor a b / 2 ^ (8 * k)) % 256 ≡ bit_xor ((a / 2 ^ (8 * k)) % 256) ((b / 2 ^ (8 * k)) % 256)
+lane_bit_xor k a b =
+    ap (λ x. x % 256) (bit_xor-div-two-pow (8 * k) a b) ∙ bit_xor_mod256 (a / 2 ^ (8 * k)) (b / 2 ^ (8 * k))
+
+pub lane_bit_and : (k a b : ℕ) → (bit_and a b / 2 ^ (8 * k)) % 256 ≡ bit_and ((a / 2 ^ (8 * k)) % 256) ((b / 2 ^ (8 * k)) % 256)
+lane_bit_and k a b =
+    ap (λ x. x % 256) (bit_and-div-two-pow (8 * k) a b) ∙ bit_and_mod256 (a / 2 ^ (8 * k)) (b / 2 ^ (8 * k))
+
+pub lane_bit_or : (k a b : ℕ) → (bit_or a b / 2 ^ (8 * k)) % 256 ≡ bit_or ((a / 2 ^ (8 * k)) % 256) ((b / 2 ^ (8 * k)) % 256)
+lane_bit_or k a b =
+    ap (λ x. x % 256) (bit_or-div-two-pow (8 * k) a b) ∙ bit_or_mod256 (a / 2 ^ (8 * k)) (b / 2 ^ (8 * k))
+
+-- Reconstruct a u64 from its 8 bytes
+pub u64_from_bytes : (x : ℕ) → x < 2 ^ 64 →
+    x ≡ (x % 256)
+      + ((x / 256) % 256) * 256
+      + ((x / 65536) % 256) * 65536
+      + ((x / 16777216) % 256) * 16777216
+      + ((x / 4294967296) % 256) * 4294967296
+      + ((x / 1099511627776) % 256) * 1099511627776
+      + ((x / 281474976710656) % 256) * 281474976710656
+      + ((x / 72057594037927936) % 256) * 72057594037927936
+u64_from_bytes x hx = omega
+
+pub unpack_lane : (k x : ℕ) → k < 8 →
+    (bit_or (bit_and x 9259542123273814144 / 128) 3472328296227680304 / 2 ^ (8 * k)) % 256
+    ≡ 48 + (x / 2 ^ (8 * k + 7)) % 2
+unpack_lane k x hk =
+    let s1 = lane_bit_or k (bit_and x 9259542123273814144 / 128) 3472328296227680304 in
+    let m30 : (3472328296227680304 / 2 ^ (8 * k)) % 256 ≡ 48 =
+        let cs : (k ≡ 0) ⊎ (k ≡ 1) ⊎ (k ≡ 2) ⊎ (k ≡ 3) ⊎ (k ≡ 4) ⊎ (k ≡ 5) ⊎ (k ≡ 6) ⊎ (k ≡ 7) = omega in
+        elim cs [ inl e ↦ rw e refl | inr r1 ↦ elim r1 [ inl e ↦ rw e refl | inr r2 ↦ elim r2 [ inl e ↦ rw e refl | inr r3 ↦ elim r3 [ inl e ↦ rw e refl | inr r4 ↦ elim r4 [ inl e ↦ rw e refl | inr r5 ↦ elim r5 [ inl e ↦ rw e refl | inr r6 ↦ elim r6 [ inl e ↦ rw e refl | inr e ↦ rw e refl ] ] ] ] ] ] ] in
+    let d1 : (bit_and x 9259542123273814144 / 128) / 2 ^ (8 * k) ≡ bit_and x 9259542123273814144 / 2 ^ (8 * k + 7) =
+        let p : 128 * 2 ^ (8 * k) ≡ 2 ^ (8 * k + 7) =
+            let cs : (k ≡ 0) ⊎ (k ≡ 1) ⊎ (k ≡ 2) ⊎ (k ≡ 3) ⊎ (k ≡ 4) ⊎ (k ≡ 5) ⊎ (k ≡ 6) ⊎ (k ≡ 7) = omega in
+            elim cs [ inl e ↦ rw e refl | inr r1 ↦ elim r1 [ inl e ↦ rw e refl | inr r2 ↦ elim r2 [ inl e ↦ rw e refl | inr r3 ↦ elim r3 [ inl e ↦ rw e refl | inr r4 ↦ elim r4 [ inl e ↦ rw e refl | inr r5 ↦ elim r5 [ inl e ↦ rw e refl | inr r6 ↦ elim r6 [ inl e ↦ rw e refl | inr e ↦ rw e refl ] ] ] ] ] ] ] in
+        grind (p) in
+    let d2 : (bit_and x 9259542123273814144 / 2 ^ (8 * k + 7)) % 256 ≡ (x / 2 ^ (8 * k + 7)) % 2 =
+        let step1 = ap (λ v. v % 256) (bit_and-div-two-pow (8 * k + 7) x 9259542123273814144) in
+        let step2 = bit_and_mod256 (x / 2 ^ (8 * k + 7)) (9259542123273814144 / 2 ^ (8 * k + 7)) in
+        let m80 : (9259542123273814144 / 2 ^ (8 * k + 7)) % 256 ≡ 1 =
+            let cs : (k ≡ 0) ⊎ (k ≡ 1) ⊎ (k ≡ 2) ⊎ (k ≡ 3) ⊎ (k ≡ 4) ⊎ (k ≡ 5) ⊎ (k ≡ 6) ⊎ (k ≡ 7) = omega in
+            elim cs [ inl e ↦ rw e refl | inr r1 ↦ elim r1 [ inl e ↦ rw e refl | inr r2 ↦ elim r2 [ inl e ↦ rw e refl | inr r3 ↦ elim r3 [ inl e ↦ rw e refl | inr r4 ↦ elim r4 [ inl e ↦ rw e refl | inr r5 ↦ elim r5 [ inl e ↦ rw e refl | inr r6 ↦ elim r6 [ inl e ↦ rw e refl | inr e ↦ rw e refl ] ] ] ] ] ] ] in
+        grind (step1, step2, m80, bit_and_one) in
+    let bval = (x / 2 ^ (8 * k + 7)) % 2 in
+    let bor : bit_or bval 48 ≡ 48 + bval =
+        let cs : (bval ≡ 0) ⊎ (bval ≡ 1) = omega in
+        elim cs [ inl e ↦ rw e refl | inr e ↦ rw e refl ] in
+    grind (s1, m30, d1, d2, bor)
+
+pub swar_pack_mul : (d0 d1 d2 d3 d4 d5 d6 d7 : ℕ) →
+    d0 ≤ 1 → d1 ≤ 1 → d2 ≤ 1 → d3 ≤ 1 → d4 ≤ 1 → d5 ≤ 1 → d6 ≤ 1 → d7 ≤ 1 →
+    ((d0 + d1 * 256 + d2 * 65536 + d3 * 16777216 + d4 * 4294967296 + d5 * 1099511627776 + d6 * 281474976710656 + d7 * 72057594037927936) * 9241421688590303745 % 18446744073709551616) / 72057594037927936
+    ≡ d0 * 128 + d1 * 64 + d2 * 32 + d3 * 16 + d4 * 8 + d5 * 4 + d6 * 2 + d7
+swar_pack_mul d0 d1 d2 d3 d4 d5 d6 d7 h0 h1 h2 h3 h4 h5 h6 h7 = omega
+
+-- Byte k of the expansion is the character of bit 7 - k.
+pub ascii_bits_unpack_lane : (b k : ℕ) → b < 256 → k < 8
+    → byte_lane (ascii_bits_unpack b) k ≡ 48 + b / 2 ^ (7 - k) % 2
+ascii_bits_unpack_lane b k hb hk =
+    let m = b * 0x8040201008040201 % 2 ^ 64 in
+    let bit : m / 2 ^ (8 * k + 7) % 2 ≡ b / 2 ^ (7 - k) % 2 =
+        fin8_cases {P = λ i. b * 0x8040201008040201 % 2 ^ 64 / 2 ^ (8 * i + 7) % 2 ≡ b / 2 ^ (7 - i) % 2}
+          (omega only hb) (omega only hb) (omega only hb) (omega only hb)
+          (omega only hb) (omega only hb) (omega only hb) (omega only hb) k hk in
+    unpack_lane k m hk ∙ ap (λ x. 48 + x) bit
+
+lane_const : (c v : ℕ) → c ≡ v * 0x0101010101010101 → v < 256 → (k : ℕ) → k < 8 → byte_lane c k ≡ v
+lane_const c v hc hv k hk =
+    fin8_cases {P = λ i. byte_lane c i ≡ v}
+      (omega only (hc, hv)) (omega only (hc, hv)) (omega only (hc, hv)) (omega only (hc, hv))
+      (omega only (hc, hv)) (omega only (hc, hv)) (omega only (hc, hv)) (omega only (hc, hv)) k hk
+
+bad_lane : (w k : ℕ) → k < 8
+    → byte_lane (ascii_bits_bad w) k ≡ bit_and (bit_xor (byte_lane w k) 48) 254
+bad_lane w k hk =
+    lane_bit_and k (bit_xor w 0x3030303030303030) 0xfefefefefefefefe
+    ∙ ap (bit_and (byte_lane (bit_xor w 0x3030303030303030) k)) (lane_const 0xfefefefefefefefe 254 refl omega k hk)
+    ∙ ap (λ x. bit_and x 254)
+        (lane_bit_xor k w 0x3030303030303030
+         ∙ ap (bit_xor (byte_lane w k)) (lane_const 0x3030303030303030 48 refl omega k hk))
+
+pub ascii_bits_bad_iff : (w : ℕ) → w < 2 ^ 64
+    → (ascii_bits_bad w ≡ 0) ↔ ((k : ℕ) → k < 8 → (byte_lane w k ≡ 48) ⊎ (byte_lane w k ≡ 49))
+ascii_bits_bad_iff w hw =
+    (λ zero_word k hk.
+       (xor48_valid_iff (byte_lane w k) omega).0
+         (sym (bad_lane w k hk) ∙ ap (λ x. byte_lane x k) zero_word ∙ zero_lane k),
+     λ valid. word_zero (ascii_bits_bad w) bad_lt (λ k hk.
+       bad_lane w k hk ∙ (xor48_valid_iff (byte_lane w k) omega).1 (valid k hk)))
+  where
+    zero_lane : (k : ℕ) → byte_lane 0 k ≡ 0
+    zero_lane k = grind
+    word_zero : (x : ℕ) → x < 2 ^ 64 → ((k : ℕ) → k < 8 → byte_lane x k ≡ 0) → x ≡ 0
+    word_zero x hx each =
+        omega only (u64_from_bytes x hx, each 0 omega, each 1 omega, each 2 omega, each 3 omega,
+                    each 4 omega, each 5 omega, each 6 omega, each 7 omega)
+    bad_lt : ascii_bits_bad w < 2 ^ 64
+    bad_lt = omega only (bit_and-le_right (bit_xor w 0x3030303030303030) 0xfefefefefefefefe)
+
+pub ascii_bits_pack_eq : (w : ℕ) → w < 2 ^ 64
+    → ((k : ℕ) → k < 8 → (byte_lane w k ≡ 48) ⊎ (byte_lane w k ≡ 49))
+    → ascii_bits_pack w ≡ ascii_bits_value w
+ascii_bits_pack_eq w hw valid =
+    let x = bit_xor w 0x3030303030303030 in
+    let x_lt : x < 2 ^ 64 = bit_xor-lt-two-pow 64 w 0x3030303030303030 hw omega in
+    let digit : (k : ℕ) → k < 8 → byte_lane x k ≡ byte_lane w k - 48 = λ k hk.
+        lane_bit_xor k w 0x3030303030303030
+        ∙ ap (bit_xor (byte_lane w k)) (lane_const 0x3030303030303030 48 refl omega k hk)
+        ∙ elim (valid k hk) [ inl e ↦ rw e refl | inr e ↦ rw e refl ] in
+    let small : (k : ℕ) → k < 8 → byte_lane w k - 48 ≤ 1 = λ k hk.
+        elim (valid k hk) [ inl e ↦ omega only e | inr e ↦ omega only e ] in
+    let sum : x ≡ (byte_lane w 0 - 48) + (byte_lane w 1 - 48) * 256 + (byte_lane w 2 - 48) * 65536
+          + (byte_lane w 3 - 48) * 16777216 + (byte_lane w 4 - 48) * 4294967296
+          + (byte_lane w 5 - 48) * 1099511627776 + (byte_lane w 6 - 48) * 281474976710656
+          + (byte_lane w 7 - 48) * 72057594037927936 =
+        omega only (u64_from_bytes x x_lt, digit 0 omega, digit 1 omega, digit 2 omega, digit 3 omega,
+                    digit 4 omega, digit 5 omega, digit 6 omega, digit 7 omega) in
+    ap (λ v. v * 0x8040201008040201 % 2 ^ 64 / 2 ^ 56) sum
+    ∙ swar_pack_mul (byte_lane w 0 - 48) (byte_lane w 1 - 48) (byte_lane w 2 - 48) (byte_lane w 3 - 48)
+        (byte_lane w 4 - 48) (byte_lane w 5 - 48) (byte_lane w 6 - 48) (byte_lane w 7 - 48)
+        (small 0 omega) (small 1 omega) (small 2 omega) (small 3 omega)
+        (small 4 omega) (small 5 omega) (small 6 omega) (small 7 omega)
+
+pub ascii_bits_roundtrip : (b : ℕ) → b < 256 → ascii_bits_pack (ascii_bits_unpack b) ≡ b
+ascii_bits_roundtrip b hb =
+    let w = ascii_bits_unpack b in
+    let w_lt : w < 2 ^ 64 =
+        bit_or-lt-two-pow 64 (bit_and (b * 0x8040201008040201 % 2 ^ 64) 0x8080808080808080 / 128) 0x3030303030303030
+          (omega only (bit_and-le_right (b * 0x8040201008040201 % 2 ^ 64) 0x8080808080808080)) omega in
+    let lane = λ (k : ℕ) (hk : k < 8). ascii_bits_unpack_lane b k hb hk in
+    let valid : (k : ℕ) → k < 8 → (byte_lane w k ≡ 48) ⊎ (byte_lane w k ≡ 49) = λ k hk.
+        let c : (b / 2 ^ (7 - k) % 2 ≡ 0) ⊎ (b / 2 ^ (7 - k) % 2 ≡ 1) = omega in
+        elim c [ inl z ↦ inl (omega only (lane k hk, z)) | inr o ↦ inr (omega only (lane k hk, o)) ] in
+    ascii_bits_pack_eq w w_lt valid
+    ∙ omega only (hb, lane 0 omega, lane 1 omega, lane 2 omega, lane 3 omega, lane 4 omega, lane 5 omega,
+                  lane 6 omega, lane 7 omega)

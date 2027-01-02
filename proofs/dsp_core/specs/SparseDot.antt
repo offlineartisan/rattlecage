@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: MIT
+-- Sparse dot products over sorted index lists, in any IEEE-754 format.
+-- Promoted from cjlin1/libsvm (`BSD-3-Clause`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleGenerated.Prelude use ⊤
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use Float, Format, fin, inf, nan
+from RattleIntegers.Integer use pos
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+
+abbrev pub pos_zero : Float
+pos_zero = fin false 0 (pos 0)
+
+abbrev pub not_neg_zero : Float → Type 0
+not_neg_zero x = x ≢ fin true 0 (pos 0)
+
+abbrev pub is_fin : Float → Type 0
+is_fin (fin _ _ _) = ⊤
+is_fin (inf _) = ⊥
+is_fin (nan _ _ _) = ⊥
+
+-- Indices sorted with no repeats (a CSR row, or a libsvm feature list).
+abbrev pub index_ascending : List ℕ → Type 0
+index_ascending xs = (i j : ℕ) → i < j → j < length xs → get_or xs i 0 < get_or xs j 0
+
+abbrev pub index_bounded : ℕ → List ℕ → Type 0
+index_bounded limit xs = (i : ℕ) → i < length xs → get_or xs i 0 < limit
+
+abbrev pub all_finite : List Float → Type 0
+all_finite vs = (i : ℕ) → i < length vs → is_fin (get_or vs i pos_zero)
+
+-- The value stored at index `p` in the first `k` entries of a sparse vector, or +0.
+abbrev pub lookup_from : List ℕ → List Float → ℕ → ℕ → Float
+lookup_from _ _ zero _ = pos_zero
+lookup_from ix vx (suc k) p =
+    cond (eqb (get_or ix k 0) p) (get_or vx k pos_zero) (lookup_from ix vx k p)
+
+-- Reference sparse dot product: walk both sorted index lists and add a product per match.
+abbrev pub merge_dot_from : Format → List ℕ → List ℕ → List Float → List Float → ℕ → ℕ → Float → ℕ → Float
+merge_dot_from _ _ _ _ _ _ _ acc zero = acc
+merge_dot_from f ix iy vx vy i j acc (suc fuel) =
+    cond (ltb i (length ix) && ltb j (length iy))
+      (let a = get_or ix i 0 in
+       let b = get_or iy j 0 in
+       cond (eqb a b)
+         (merge_dot_from f ix iy vx vy (suc i) (suc j)
+           (add f acc (mul f (get_or vx i pos_zero) (get_or vy j pos_zero))) fuel)
+         (cond (ltb a b) (merge_dot_from f ix iy vx vy (suc i) j acc fuel)
+           (merge_dot_from f ix iy vx vy i (suc j) acc fuel)))
+      acc
+
+abbrev pub sparse_dot_spec : Format → List ℕ → List ℕ → List Float → List Float → Float
+sparse_dot_spec f ix iy vx vy = merge_dot_from f ix iy vx vy 0 0 pos_zero (length ix + length iy)
+
+-- Dense-scratch sparse dot product: `buf` holds x scattered by index; visit only y's entries.
+abbrev pub gather_dot_from : Format → List Float → List ℕ → List Float → ℕ → Float → ℕ → Float
+gather_dot_from _ _ _ _ _ acc zero = acc
+gather_dot_from f buf iy vy j acc (suc fuel) =
+    cond (ltb j (length iy))
+      (gather_dot_from f buf iy vy (suc j)
+        (add f acc (mul f (get_or buf (get_or iy j 0) pos_zero) (get_or vy j pos_zero)))
+        fuel)
+      acc

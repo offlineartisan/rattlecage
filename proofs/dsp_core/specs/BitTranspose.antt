@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: MIT
+-- 8x8 bit-matrix transpose, by definition and as three SWAR delta swaps.
+-- Promoted from kiyo-masui/bitshuffle (`MIT`).
+
+from Prim.Native.Nat use bit_and, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.dsp_core.specs.BitOps use pack_bytes8
+
+-- Extract bit k (0..7) from byte b (0..255) as 0 or 1.
+abbrev pub bit_val : ℕ → ℕ → ℕ
+bit_val b k = (b / 2 ^ k) % 2
+
+-- Pack 8 bits (b0..b7 in {0,1}) into a byte (LSB = b0, MSB = b7).
+abbrev pub pack_bits8 : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+pack_bits8 b0 b1 b2 b3 b4 b5 b6 b7 =
+    b0 + b1 * 2 + b2 * 4 + b3 * 8 + b4 * 16 + b5 * 32 + b6 * 64 + b7 * 128
+
+-- Byte k (0..7) of an 8x8 bit transpose of 8 bytes (x0..x7).
+abbrev pub trans8x8_byte : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+trans8x8_byte x0 x1 x2 x3 x4 x5 x6 x7 k =
+    pack_bits8
+        (bit_val x0 k) (bit_val x1 k) (bit_val x2 k) (bit_val x3 k)
+        (bit_val x4 k) (bit_val x5 k) (bit_val x6 k) (bit_val x7 k)
+
+-- Full 8x8 bit-matrix transpose on a u64 packed little-endian.
+abbrev pub trans8x8_u64 : ℕ → ℕ
+trans8x8_u64 x =
+    let b0 = x % 256 in
+    let b1 = (x / 2 ^ 8) % 256 in
+    let b2 = (x / 2 ^ 16) % 256 in
+    let b3 = (x / 2 ^ 24) % 256 in
+    let b4 = (x / 2 ^ 32) % 256 in
+    let b5 = (x / 2 ^ 40) % 256 in
+    let b6 = (x / 2 ^ 48) % 256 in
+    let b7 = (x / 2 ^ 56) % 256 in
+    pack_bytes8
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 0)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 1)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 2)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 3)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 4)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 5)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 6)
+        (trans8x8_byte b0 b1 b2 b3 b4 b5 b6 b7 7)
+
+-- Generic SWAR delta-swap step: t = (x ^ (x >> s)) & m; result = x ^ t ^ ((t << s) % 2^64).
+abbrev pub delta_swap : ℕ → ℕ → ℕ → ℕ
+delta_swap s m x =
+    let t = bit_and (bit_xor x (x / 2 ^ s)) m in
+    bit_xor (bit_xor x t) ((t * 2 ^ s) % 2 ^ 64)
+
+-- The three delta swaps that transpose an 8x8 bit matrix held in a u64 (row r is byte r).
+abbrev pub trans8x8_swar : ℕ → ℕ
+trans8x8_swar x =
+    delta_swap 28 4042322160 (delta_swap 14 225176545447116 (delta_swap 7 47851476196393130 x))

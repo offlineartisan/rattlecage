@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: MIT
+-- A wrapping sum is the exact ℤ sum, wrapped once at the end, whether or not any partial sum
+-- overflowed. Integer accumulators may therefore be split over lanes and merged in any order.
+-- Promoted from permissive proofs (`libfixkalman` 86ee9f72 MIT). The 32-bit laws and the sum
+-- theorems were added here.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Numbers.Integers.Signed use signed
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.dsp_core.specs.WrappingSum use int_sum, wrapping_sum
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub wrapped64_add_left : (a b : ℤ) → wrapped 64 (wrapped 64 a +ℤ b) ≡ wrapped 64 (a +ℤ b)
+wrapped64_add_left a b = grind (auto, signed)
+
+pub wrapped64_add_right : (a b : ℤ) → wrapped 64 (a +ℤ wrapped 64 b) ≡ wrapped 64 (a +ℤ b)
+wrapped64_add_right a b = grind (auto, signed)
+
+pub wrapped64_add_both : (a b c d : ℤ)
+    → wrapped 64 (wrapped 64 (a +ℤ c) +ℤ wrapped 64 (b +ℤ d))
+      ≡ wrapped 64 (wrapped 64 (wrapped 64 (a +ℤ b) +ℤ c) +ℤ d)
+wrapped64_add_both a b c d =
+    let s1 : wrapped 64 (wrapped 64 (a +ℤ c) +ℤ wrapped 64 (b +ℤ d))
+           ≡ wrapped 64 ((a +ℤ c) +ℤ wrapped 64 (b +ℤ d))
+        = wrapped64_add_left (a +ℤ c) (wrapped 64 (b +ℤ d)) in
+    let s2 : wrapped 64 ((a +ℤ c) +ℤ wrapped 64 (b +ℤ d))
+           ≡ wrapped 64 ((a +ℤ c) +ℤ (b +ℤ d))
+        = wrapped64_add_right (a +ℤ c) (b +ℤ d) in
+    let s3 : wrapped 64 (wrapped 64 (wrapped 64 (a +ℤ b) +ℤ c) +ℤ d)
+           ≡ wrapped 64 ((wrapped 64 (a +ℤ b) +ℤ c) +ℤ d)
+        = wrapped64_add_left (wrapped 64 (a +ℤ b) +ℤ c) d in
+    let assoc : (wrapped 64 (a +ℤ b) +ℤ c) +ℤ d
+              ≡ wrapped 64 (a +ℤ b) +ℤ (c +ℤ d)
+        = grind only integers in
+    let s4 : wrapped 64 ((wrapped 64 (a +ℤ b) +ℤ c) +ℤ d)
+           ≡ wrapped 64 (wrapped 64 (a +ℤ b) +ℤ (c +ℤ d))
+        = ap (wrapped 64) assoc in
+    let s5 : wrapped 64 (wrapped 64 (a +ℤ b) +ℤ (c +ℤ d))
+           ≡ wrapped 64 ((a +ℤ b) +ℤ (c +ℤ d))
+        = wrapped64_add_left (a +ℤ b) (c +ℤ d) in
+    let s6 : (a +ℤ c) +ℤ (b +ℤ d) ≡ (a +ℤ b) +ℤ (c +ℤ d)
+        = grind only integers in
+    s1 ∙ s2 ∙ ap (wrapped 64) s6 ∙ sym s5 ∙ sym s4 ∙ sym s3
+
+pub wrapping_sum64_exact : (t : ℕ → ℤ) (n : ℕ) → wrapping_sum 64 t n ≡ wrapped 64 (int_sum t n)
+wrapping_sum64_exact t zero = refl
+wrapping_sum64_exact t (suc n) =
+    ap (λ s. wrapped 64 (s +ℤ t n)) (wrapping_sum64_exact t n) ∙ wrapped64_add_left (int_sum t n) (t n)
+
+pub wrapped32_add_left : (a b : ℤ) → wrapped 32 (wrapped 32 a +ℤ b) ≡ wrapped 32 (a +ℤ b)
+wrapped32_add_left a b = grind (auto, signed)
+
+pub wrapped32_add_right : (a b : ℤ) → wrapped 32 (a +ℤ wrapped 32 b) ≡ wrapped 32 (a +ℤ b)
+wrapped32_add_right a b = grind (auto, signed)
+
+pub wrapped32_add_both : (a b c d : ℤ)
+    → wrapped 32 (wrapped 32 (a +ℤ c) +ℤ wrapped 32 (b +ℤ d))
+      ≡ wrapped 32 (wrapped 32 (wrapped 32 (a +ℤ b) +ℤ c) +ℤ d)
+wrapped32_add_both a b c d =
+    let s1 : wrapped 32 (wrapped 32 (a +ℤ c) +ℤ wrapped 32 (b +ℤ d))
+           ≡ wrapped 32 ((a +ℤ c) +ℤ wrapped 32 (b +ℤ d))
+        = wrapped32_add_left (a +ℤ c) (wrapped 32 (b +ℤ d)) in
+    let s2 : wrapped 32 ((a +ℤ c) +ℤ wrapped 32 (b +ℤ d))
+           ≡ wrapped 32 ((a +ℤ c) +ℤ (b +ℤ d))
+        = wrapped32_add_right (a +ℤ c) (b +ℤ d) in
+    let s3 : wrapped 32 (wrapped 32 (wrapped 32 (a +ℤ b) +ℤ c) +ℤ d)
+           ≡ wrapped 32 ((wrapped 32 (a +ℤ b) +ℤ c) +ℤ d)
+        = wrapped32_add_left (wrapped 32 (a +ℤ b) +ℤ c) d in
+    let assoc : (wrapped 32 (a +ℤ b) +ℤ c) +ℤ d
+              ≡ wrapped 32 (a +ℤ b) +ℤ (c +ℤ d)
+        = grind only integers in
+    let s4 : wrapped 32 ((wrapped 32 (a +ℤ b) +ℤ c) +ℤ d)
+           ≡ wrapped 32 (wrapped 32 (a +ℤ b) +ℤ (c +ℤ d))
+        = ap (wrapped 32) assoc in
+    let s5 : wrapped 32 (wrapped 32 (a +ℤ b) +ℤ (c +ℤ d))
+           ≡ wrapped 32 ((a +ℤ b) +ℤ (c +ℤ d))
+        = wrapped32_add_left (a +ℤ b) (c +ℤ d) in
+    let s6 : (a +ℤ c) +ℤ (b +ℤ d) ≡ (a +ℤ b) +ℤ (c +ℤ d)
+        = grind only integers in
+    s1 ∙ s2 ∙ ap (wrapped 32) s6 ∙ sym s5 ∙ sym s4 ∙ sym s3
+
+pub wrapping_sum32_exact : (t : ℕ → ℤ) (n : ℕ) → wrapping_sum 32 t n ≡ wrapped 32 (int_sum t n)
+wrapping_sum32_exact t zero = refl
+wrapping_sum32_exact t (suc n) =
+    ap (λ s. wrapped 32 (s +ℤ t n)) (wrapping_sum32_exact t n) ∙ wrapped32_add_left (int_sum t n) (t n)

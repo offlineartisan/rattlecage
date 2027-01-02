@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: MIT
+-- Bit dilation (spread the low k bits to every 2nd or 3rd position), its inverse, and the
+-- 2D/3D Morton interleaves built from it. The `_magic` ladders are the usual branch-free
+-- decoders. `Morton` holds the matching encoders.
+-- Promoted from aavenel/mortonlib (`MIT`) and Forceflow/libmorton (`MIT`).
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌
+from native.List use get_elem?, length
+from std.List use List
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- Pure bit-dilation of the low `k` bits of `n` with stride 2 (bit j -> position 2*j).
+abbrev pub dilate2 : ℕ → ℕ → ℕ
+dilate2 zero _ = 0
+dilate2 (suc k) n = bit_or (n % 2) (dilate2 k (n / 2) * 4)
+
+-- Pure bit-dilation of the low `k` bits of `n` with stride 3 (bit j -> position 3*j).
+abbrev pub dilate3 : ℕ → ℕ → ℕ
+dilate3 zero _ = 0
+dilate3 (suc k) n = bit_or (n % 2) (dilate3 k (n / 2) * 8)
+
+-- Gather every 2nd (3rd) bit of `m` into the low k bits.
+abbrev pub compact3 : ℕ → ℕ → ℕ
+compact3 zero _ = 0
+compact3 (suc k) m =
+    bit_or (compact3 k m) (bit_and (m / 2 ^ (3 * k)) 1 * 2 ^ k)
+
+abbrev pub compact2 : ℕ → ℕ → ℕ
+compact2 zero _ = 0
+compact2 (suc k) m =
+    bit_or (compact2 k m) (bit_and (m / 2 ^ (2 * k)) 1 * 2 ^ k)
+
+-- 2D Morton interleave: x on the odd bits, y on the even bits, 32 bits each.
+abbrev pub interleave2 : ℕ → ℕ → ℕ
+interleave2 x y = bit_or (dilate2 32 x * 2) (dilate2 32 y)
+
+-- 3D Morton interleave: x at 3i+2, y at 3i+1, z at 3i. z keeps 22 bits, so all 64 are used.
+abbrev pub interleave3 : ℕ → ℕ → ℕ → ℕ
+interleave3 x y z = bit_or (bit_or (dilate3 21 x * 4) (dilate3 21 y * 2)) (dilate3 22 z)
+
+-- A table whose entry i is the dilation of i.
+abbrev pub is_lut2 : ℕ → List ℕ → Type 0
+is_lut2 bits tbl = (length tbl ≡ 2 ^ bits) × ((i : ℕ) → i < 2 ^ bits → get_elem? tbl i ≡ some (dilate2 bits i))
+
+abbrev pub is_lut3 : ℕ → List ℕ → Type 0
+is_lut3 bits tbl = (length tbl ≡ 2 ^ bits) × ((i : ℕ) → i < 2 ^ bits → get_elem? tbl i ≡ some (dilate3 bits i))
+
+-- One rung of a compaction ladder: fold bits down by k, then keep the mask.
+abbrev pub compact_rung : ℕ → ℕ → ℕ → ℕ
+compact_rung k mask x = bit_and (bit_xor x (x / 2 ^ k)) mask
+
+abbrev pub compact3_magic64 : ℕ → ℕ
+compact3_magic64 m =
+    compact_rung 32 0x00000000001fffff
+      (compact_rung 16 0x001f00000000ffff
+        (compact_rung 8 0x001f0000ff0000ff
+          (compact_rung 4 0x100f00f00f00f00f
+            (compact_rung 2 0x10c30c30c30c30c3 (bit_and m 0x1249249249249249)))))
+
+abbrev pub compact3_magic32 : ℕ → ℕ
+compact3_magic32 m =
+    compact_rung 16 0x000003ff
+      (compact_rung 8 0x030000ff
+        (compact_rung 4 0x0300f00f
+          (compact_rung 2 0x030c30c3 (bit_and m 0x09249249))))
+
+abbrev pub compact2_magic64 : ℕ → ℕ
+compact2_magic64 m =
+    compact_rung 16 0x00000000ffffffff
+      (compact_rung 8 0x0000ffff0000ffff
+        (compact_rung 4 0x00ff00ff00ff00ff
+          (compact_rung 2 0x0f0f0f0f0f0f0f0f
+            (compact_rung 1 0x3333333333333333 (bit_and m 0x5555555555555555)))))

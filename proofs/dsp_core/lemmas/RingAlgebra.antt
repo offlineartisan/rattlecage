@@ -9,10 +9,13 @@ from Rattle.dsp_core.specs.Schedule use fdl_advance, fdl_slot
 from Rattle.dsp_core.specs.Ring use
     rb_is_full, rb_queue_buf, rb_queue_head, rb_queue_tail, rb_read_seq, rb_step_tail
 from RattleGenerated.Prelude use
-    List, [], bit_and, cond, drop, false, length, ltb, refl, take, true, ℕ, ◌%◌, ◌++◌, ◌+◌, ◌-◌,
+    List, [], bit_and, cond, drop, false, length, ltb, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌,
     ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.Bits use bit_and-sub-one, two-pow-mul-bit_and
 from native.List use elements, ext_get_or, get_or, lengths, set, take-append-drop
-from native.Nat use add-mod-mod, add-mod_right, mod-add-mod, mod-eq-sub-mod, mod-eq_of_lt, mod-lt, mod-mod, mod_self
+from native.Nat use
+    add-mod, add-mod-mod, add-mod_right, dvd_of_mod-eq-zero, mod-add-mod, mod-eq-sub-mod,
+    mod-eq_of_lt, mod-lt, mod-mod, mod-mod_of_dvd, mod_self
 from std.Logic use inl, inr
 from std.Path use ap, sym, ◌∙◌
 
@@ -431,3 +434,40 @@ two_seg_read_eq_read_seq buf tail count first second cap hcap hlen ht hclt hfirs
                   grind only (elements, lengths, hlen, ht, hclt, hfirst, hsecond, h2, hi_cnt) in
               hlhs_i ∙ ap (λ x. get_or buf x 0) (sym hidx) ∙ sym hrhs
           ])
+
+-- u64 wrapping index arithmetic masked by a power-of-two capacity (`c & (c - 1) ≡ 0`): the
+-- `% c` of a ring kernel, with no division and no conditional for the wrap.
+-- Promoted from AndersKaloer/Ring-Buffer fde6aad2 (`MIT`).
+pub u64_mod_pow2_cap : (c : ℕ) → 0 < c → c < 2 ^ 64 → bit_and c (c - 1) ≡ 0 → (2 ^ 64) % c ≡ 0
+u64_mod_pow2_cap c hpos hlt hpow =
+    let mul1 : 2 ^ 64 * 1 ≡ 2 ^ 64 = omega in
+    let z1 : bit_and (2 ^ 64 * 1) (c - 1) ≡ 0 = two-pow-mul-bit_and 64 1 (c - 1) omega in
+    let z2 : bit_and (2 ^ 64) (c - 1) ≡ 0 = rw mul1 at z1 in
+    sym (bit_and-sub-one (2 ^ 64) c hpos hpow) ∙ z2
+
+pub mod_u64_mod_cap : (n c : ℕ) → 0 < c → c < 2 ^ 64 → bit_and c (c - 1) ≡ 0 → (n % (2 ^ 64)) % c ≡ n % c
+mod_u64_mod_cap n c hpos hlt hpow =
+    mod-mod_of_dvd c n (dvd_of_mod-eq-zero c (u64_mod_pow2_cap c hpos hlt hpow))
+
+pub wrapping_sub_mask : (head tail c : ℕ) → 0 < c → c < 2 ^ 64 → bit_and c (c - 1) ≡ 0 → head < c → tail < c
+    → bit_and ((head + 2 ^ 64 - tail) % (2 ^ 64)) (c - 1) ≡ (head + c - tail) % c
+wrapping_sub_mask head tail c hpos hlt hpow hh ht =
+    let s1 : bit_and ((head + 2 ^ 64 - tail) % (2 ^ 64)) (c - 1) ≡ ((head + 2 ^ 64 - tail) % (2 ^ 64)) % c =
+        bit_and-sub-one ((head + 2 ^ 64 - tail) % (2 ^ 64)) c hpos hpow in
+    let s2 : ((head + 2 ^ 64 - tail) % (2 ^ 64)) % c ≡ (head + 2 ^ 64 - tail) % c =
+        mod_u64_mod_cap (head + 2 ^ 64 - tail) c hpos hlt hpow in
+    let d : (2 ^ 64) % c ≡ 0 = u64_mod_pow2_cap c hpos hlt hpow in
+    let dm : (2 ^ 64 - c) % c ≡ 0 = sym (mod-eq-sub-mod {n = 2 ^ 64} {m = c} omega) ∙ d in
+    let split : head + 2 ^ 64 - tail ≡ (2 ^ 64 - c) + (head + c - tail) = omega in
+    let s3 : (head + 2 ^ 64 - tail) % c ≡ (head + c - tail) % c =
+        ap (λ x. x % c) split ∙ add-mod (2 ^ 64 - c) (head + c - tail) c ∙ rw dm (grind (mod-mod)) in
+    s1 ∙ s2 ∙ s3
+
+pub wrapping_add_mask : (x y c : ℕ) → 0 < c → c < 2 ^ 64 → bit_and c (c - 1) ≡ 0
+    → bit_and ((x + y) % (2 ^ 64)) (c - 1) ≡ (x + y) % c
+wrapping_add_mask x y c hpos hlt hpow =
+    let s1 : bit_and ((x + y) % (2 ^ 64)) (c - 1) ≡ ((x + y) % (2 ^ 64)) % c =
+        bit_and-sub-one ((x + y) % (2 ^ 64)) c hpos hpow in
+    let s2 : ((x + y) % (2 ^ 64)) % c ≡ (x + y) % c =
+        mod_u64_mod_cap (x + y) c hpos hlt hpow in
+    s1 ∙ s2

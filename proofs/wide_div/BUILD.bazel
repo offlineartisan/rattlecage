@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "wide_div",
+    proved = True,
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "wide_div_test",
+    size = "small",
+    crate = ":wide_div",
+    o3 = True,
+    proved = True,
+)
