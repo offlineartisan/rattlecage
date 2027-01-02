@@ -1,4 +1,4 @@
-"""Scene-chunked parallel renderer, incremental cache, and optional verified Rattle FFI for rattlecage-video."""
+"""Scene-chunked parallel renderer, incremental cache, and optional verified Rattle FFI for the demo film."""
 
 import ast
 from concurrent.futures import ThreadPoolExecutor
