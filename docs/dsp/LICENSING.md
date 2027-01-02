@@ -67,7 +67,7 @@ When working inside a fork with any copyleft license (or mixed license where cop
 4. **Never leak `rattle_opt/` into an upstream PR branch** and **never touch `$RATTLE_DSP/proofs/dsp_core/`** while copyleft source is in context.
 5. **Upstream PR proof disclosure (`rattlecage-pr`):**
    - Keep `rattle-opt` local/private unless the matrix in §2 permits distribution **and** the user explicitly approves publishing it.
-   - When `rattle-opt` is private (always for `GPL-2.0-only`), state plainly in the PR's `## Proof` section that the separate Rattle proof is not published. Do not push an incompatible or unlabeled branch just to create a URL.
+   - When `rattle-opt` is private (always for `GPL-2.0-only`), state in both the upstream description and fork appendix that the separate proof is unpublished and the native patch contains no Rattle or Bazel files. Omit private links and local proof commands. Do not push an incompatible or unlabeled branch just to create a URL.
 
 ### Minimal `rattle_opt/NOTICE` template for a copyleft fork
 

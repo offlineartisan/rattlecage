@@ -100,7 +100,7 @@ test -f rattle_opt/LICENSE && test -f rattle_opt/NOTICE || echo "FAIL: missing r
 
 When drafting the upstream PR with `rattlecage-pr`:
 
-- **If `rattle-opt` is private (default for copyleft, mandatory for `GPL-2.0-only`):** write in `## Proof` that the separate Rattle proof is not published and no Rattle/Bazel files are in the PR, and omit local `bazel test //...` commands. Do **not** ask to push `rattle-opt` for `GPL-2.0-only`.
+- **If `rattle-opt` is private (default for copyleft, mandatory for `GPL-2.0-only`):** keep a short disclosure in both the upstream body and the fork appendix. State that the separate proof is unpublished and the native patch contains no Rattle or Bazel files. Omit private links and local proof commands. Never ask to push `rattle-opt` for `GPL-2.0-only`.
 - **If the PR targets `rattlecage` itself (`proofs/dsp_core/`, `demo/`, `docs/`):** verify that every added kernel, spec, lemma, and constant has explicit non-copyleft provenance (math/IEEE-754/permissive source) recorded in the PR body, and reject any diff containing code or constants lifted from a copyleft repo.
 
 **Done when:** the effective license of every touched file is recorded, `rattle_opt/` is properly isolated and labeled (or kept strictly local), `$RATTLE_DSP` has zero copyleft contamination, and any PR or publication complies with `$RATTLE_DSP/docs/dsp/LICENSING.md`.

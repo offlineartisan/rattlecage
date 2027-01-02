@@ -67,72 +67,73 @@ A reasoned decline of earlier work is not a mark against a project. A reviewer w
 
 **Done when** the assessment is saved and its recommendation is **Contribute**, or the user has seen another recommendation and chosen to go ahead.
 
-## 3. Write the body
+## 3. Write for the maintainer and the fork
 
-Lead with an operation someone actually runs, and what the user of the software gets from it. Fill in the project's template if it has one, and fit these parts into it. Otherwise use:
+For a native change, read or reconstruct the [private writing brief](BRIEF.md). Check the base and head against the diff. Start a fresh draft from the brief, the native diff and the project's template and conventions. Use the full ledger to check facts and write the appendix. Keep the two drafts in separate local files outside the checkout. Never publish the brief, assessment, raw profiles, ledger or local paths.
 
-```markdown
-> **AI disclosure:** AI agents wrote this patch, its tests and this description, working under my direction.
+### Maintainer description
 
-<One or two sentences: the operation someone runs, who is affected, what gets better for them, and the measured result on a named workload.>
+Use the project's template and required disclosures. Choose the opening from the result. In the first two sentences, tell readers who benefits, what changes and under what conditions. When several rows apply, include the tradeoff alongside the gain.
 
-## What users get
-<Before and after for real workloads, against the code as shipped. Name the backend, compiler, flags and CPU. Give the default configuration first, then any option or input pattern where the result differs. Include a realistic case where the gain disappears or reverses, or state the range you checked without finding one. Then say who sees no change, and the cost in linked code size, stack, runtime helpers and added code.>
+| Result | Lead with |
+|---|---|
+| Public operation improves | The operation, workload and measured before and after against shipped code |
+| Only the kernel improves | The real caller and kernel measurement, alongside the flat or unknown public result |
+| Gain depends on a build or input | Name the condition up front. Give the default result first, even if flat |
+| Mixed results | The gain and the regression or cost together |
+| Correctness fix | The observed failure, expected behavior and regression test that fails before the fix and passes after |
 
-## What changed
-<By file. Name the callers that reach this code. If only tests call it, say so.>
+For an ordinary native PR, aim for 150–250 words of visible prose, excluding tables, commands and required template text. Use less when it suffices. Keep material caveats even if it takes more.
 
-## Testing
-> **Parity scope:** "bit-exact", "0 ULP", "0 LSB" and similar wording here means our tests found no differences on <machines>, with the compilers and flags we used. We have not tested other architectures.
+- Give the backend, compiler, flags, CPU, workload and units with performance numbers. Prefer a small table for multiple cases. Separate public and kernel results. For downstream work, measure the package's own build and link the merged upstream PR.
+- Explain how the change works, which callers reach it, why it preserves the contract and what it costs. Address the strongest technical objection. Say where the gain disappears or give the range checked. Include material changes in output, portability, memory or code size.
+- Give the native test result and shortest rerun instructions for the claim. Include the benchmark command or a small driver in a collapsible block if needed. Label any separate harness. A reviewer must be able to check the patch without Rattle.
+- Keep the AI disclosure visible. End with **one link to the fork PR** for supporting work and a short scope statement. Reserve the URL locally until step 5. For example, `[Benchmarks and proof notes](<fork-pr-url>). The proof covers only the separate x86-64 Linux Rattle kernel.` Adapt the label to the actual evidence. Put proof commands and branch links in the appendix alone.
 
-<Suites, sanitizers, parity checks and the commands to rerun them. List the configurations covered, and mark each target as run, compiled only or not tested. For a fix, show the test failing without it. Summarize at least one native planted-bug check (the mutation made to the patch and the failing cases/mismatches it triggered) so reviewers see the PR's own tests catch regressions without Rattle. If any output changed, say how many, by how much, and whether each moved closer to the independent reference.>
+### Fork PR as technical appendix
 
-## Proof
-> **Proof scope:** the proofs cover our separate Rattle kernels, not this patch.
+Identify the change and pin the tested native base and head SHAs. Use the fork body for the evidence a reviewer might want to inspect in depth.
 
-<Compact summary of the separate Rattle kernel: the universal property proved across the input domain (and any boundary cases it derived for the native tests), the axiom count, and either a pinned commit link + check command on the published `rattle-opt` branch, or a plain statement that the proof is unpublished and no Rattle/Bazel files are in this PR.>
-```
+- For a speedup, give full before/after results, setup, repeated measurements and uncertainty, controls, isolated and combined variants, rejected alternatives and costs. Include linked size, stack, runtime helpers and added code. Distinguish the selected build from experiments.
+- Give reproduction commands, suites, sanitizers, parity and the target matrix (run, emulated, compiled only or untested). Show at least one native mutation and the failing cases it triggered. For a fix include the failing baseline. Quantify any output changes and compare with the independent reference.
+- For a separate proof, state the property, domain, axiom count, limits and any boundary cases it supplied to native tests. Use the verdict from the exact checked revision. Keep Rattle and Bazel files off the native branch.
 
-**Disclosures** keep this exact wording in every PR and issue. Change a line only where it would be false:
+| Proof status | Maintainer footer | Appendix |
+|---|---|---|
+| Published | Link to the fork PR and scope the proof to the separate x86-64 Linux kernel | Pin `<fork>/tree/<sha>/rattle_opt` and give setup and `bazel test` commands for that checkout |
+| Private | Link to the fork PR for native evidence. Say the separate proof is unpublished and the native patch contains no Rattle or Bazel files | Repeat that disclosure. Omit private links, paths and proof commands |
+| None | Link to the fork PR for native evidence. Say “no Rattle proof covers this change.” | Omit the proof section |
 
-- **AI disclosure:** always present. Match it to who did what. Say that a person reviewed the code or wrote the text only if the user told you so.
-- **Parity scope:** present whenever the text claims exactness. Compilers may fuse multiply-adds by default on ARM64, which changes results.
-- **Proof scope:** always present. For Rattle source, write "the proofs cover the Rattle kernels listed here, not any C, C++ or Rust port." If nothing was proved, write "no Rattle proof covers this change." and drop the rest of the section.
-- **Provenance (required for Rattle source PRs targeting `rattlecage` / `proofs/dsp_core/`):** state where every added kernel, spec, lemma, and test vector came from (original math / textbook / IEEE-754 / permissive source with license) and confirm that no copyleft code, constants, comments, or translated `rattle_opt/` files were copied into the diff (see [rattlecage-copyleft](../rattlecage-copyleft/SKILL.md)).
+On a permissive repo, ask before staging or sending whether the user wants to publish a still-local `rattle-opt` branch. Staging the native patch does not authorize publishing proofs. Follow [rattlecage-copyleft](../rattlecage-copyleft/SKILL.md) for copyleft work. Keep proofs private by default. Never offer or push `rattle-opt` for `GPL-2.0-only`.
 
-**Proof information** comes from the ledger and `rattle_opt/`. Keep `## Proof` compact and clear about what it adds beyond `## Testing`: the proof checks a universal property over the full input domain on the separate Rattle model (and derives boundary inputs for the native tests), whereas the native suite tests the actual patch directly. Handle published vs. unpublished proofs distinctly:
+### Disclosures and exceptions
 
-- **Published `rattle-opt` (permissive repos, when approved):** take the verdict from a check run on the linked commit, verify the URL logged out (`curl -sIL -o /dev/null -w '%{http_code}' <url>` must print `200`), include the `bazel test` command, and state explicitly that those Bazel targets live on `<fork>/tree/<sha>/rattle_opt` rather than in the PR branch.
-- **Unpublished `rattle-opt` (copyleft repos, or local-only by choice):** summarize the proved property, universal bound, and axiom count in plain prose, **omit** local `bazel test //...` target commands (reviewers and verification harnesses try commands printed in the body against the PR tree), and state plainly that the proof is unpublished and the PR branch contains no Rattle or Bazel files.
-- **Asking to publish:** most `rattle-opt` branches exist only on this machine. On a permissive repo, ask the user before staging or sending whether to push `rattle-opt` to the fork so reviewers can inspect the proof. On a copyleft repo, follow [rattlecage-copyleft](../rattlecage-copyleft/SKILL.md): keep `rattle-opt` private by default, **never** push `rattle-opt` for `GPL-2.0-only`, and state plainly that the proof is not published.
+- **Disclose AI use in every PR and issue, including the fork.** `**AI disclosure:** AI agents wrote this patch, its tests and this description, working under my direction.` Adapt only to reflect who did what. Claim human authorship or review only if the user confirmed it.
+- **Scope exactness claims.** `**Parity scope:** Our tests found no differences on <machines> with <compilers and flags>.` Identify relevant untested configurations and FP contraction limits. Keep exactness and “formally verified” out of titles. Reserve “verified” for the specified Rattle kernels.
+- **For Rattle source**, keep proof scope, evidence and check commands in the main description. Name the kernels covered and exclude native ports. For `rattlecage` or `proofs/dsp_core/`, state the origin of every kernel, spec, lemma, constant and test vector (original math, textbook, IEEE-754 or named permissive license). Confirm no copyleft code, constants, comments or translated `rattle_opt/` files entered the diff.
+- **Without a separate fork PR**, use one self-contained description, as for an owned repo or standalone issue. Keep the applicable disclosures and put extra evidence in a collapsible section if needed. Never invent a link or link a PR to itself.
 
-**Claims** stay inside what was measured. Keep exactness and "formally verified" out of titles, and reserve "verified" for Rattle kernels. Check every number against the ledger, then put the measurement and its setup in the PR itself. Ledgers are private working notes, so public text never links to or cites one. Announcements, READMEs and web pages link their claims to a public PR.
+## 4. Review coherence, then lint
 
-Account for every significant change in the diff, and cut anything the reviewer does not need to decide or to check the claim. Then compare the body with the ledger: include any result we already have that answers an obvious question.
+Read the maintainer description with the appendix closed. Can a reviewer explain the benefit, mechanism, tradeoff and native check? Can they tell who sees no change? Remove unexplained terms, repeated caveats and the history of the investigation. Restore any missing condition or objection before polishing the prose.
 
-**Done when** a reader who stops after the first two sentences knows who benefits and by how much, the body names where the gain ends, all applicable disclosures are present, and every number and link has been checked.
+Check both texts against the diff and the ledger. Match every number, unit, build, revision and test to the evidence. Missing records mean “unknown”. Reserve “untested” for confirmed omissions. Resolve contradictions, distinguish observations from explanations and remove unsupported claims. Keep any qualification that changes the headline in the main text.
 
-## 4. Untificate the text
+Run Untificate on each public draft separately. Read `get_writing_rules` in `strict` mode. Score the title and body with `lint_prose` in `strict` mode, passing `previous_per100w` on subsequent passes. Use `lint_pr_text` for the title checks (20 words, no marketing adjectives or contractions). Revise until `next_step` says stop and the title checks pass. Preserve disclosures, template text, code and quotes. If the tools are unavailable, use the `untificate` skill in strict mode. If both are missing, tell the user you skipped linting.
 
-Read `get_writing_rules` (mode `strict`). Score the title and body with `lint_prose` in mode `strict` (passing `previous_per100w` on each pass), and check the title with `lint_pr_text` for the 20-word cap, marketing adjectives, and contractions (since `lint_pr_text` scores body prose in `flavored` mode, use `lint_prose` with `mode: "strict"` for the strict verdict). Rewrite what the findings name and score again until `next_step` says stop and the `lint_pr_text` title checks are clean. Leave the disclosures, the project's template text, code and quoted material as they are. If the untificate tools are unavailable, use the `untificate` skill in `strict` mode. If that is missing too, tell the user this step was skipped.
-
-Then compare the text with the step 3 checks, because a rewrite can drop a condition that made a claim true.
-
-**Done when** `lint_prose` (mode `strict`) says stop, the `lint_pr_text` title checks are clean, and the claims still match the ledger.
+**Done when** the maintainer description stands alone and both drafts still match the evidence after rewriting.
 
 ## 5. Stage it on the fork
 
-In a fork, `gh pr create` targets the parent project by default. Always pass `--repo`.
+Stage the **appendix** on the fork. Keep the maintainer draft local. In the appendix, put `owner/repo#123` references, closing keywords and @mentions in backticks before posting to avoid notifying the real project. In a fork, `gh pr create` targets the parent by default. Always pass `--repo`.
 
 ```sh
 git fetch upstream
 git push origin upstream/<base>:refs/heads/upstream-<base>   # exact copy of the real base
 git push origin <topic>
-gh pr create --repo <us>/<fork> --base upstream-<base> --head <topic> --draft --title "..." --body-file <file>
+gh pr create --repo <us>/<fork> --base upstream-<base> --head <topic> --draft --title "..." --body-file <appendix-file>
 gh pr diff <n> --repo <us>/<fork>
 ```
-
-Put `owner/repo#123` references, closing keywords and @mentions in backticks while staged. GitHub notifies people and links back from the real project even when the PR is on a fork.
 
 Read the whole diff as the maintainer would:
 
@@ -142,21 +143,29 @@ Read the whole diff as the maintainer would:
 - The project's tests pass on this exact head commit.
 - With other PRs of ours open on the same project, the complete series passes on current upstream ([`BACKPORT.md`](../rattlecage/BACKPORT.md) §5).
 
-Fix problems on the topic branch and read the diff again.
+After any change, retest the topic, refresh the brief and both texts, and read the diff again.
 
-**Done when** every hunk is accounted for and the staged head is the commit that was tested.
+Insert the actual fork PR URL in the local maintainer draft. For public links, check the destination logged out (`curl -sIL -o /dev/null -w '%{http_code}' <url>` must print `200`). Confirm the appendix identifies the tested revisions. If the fork is inaccessible or the project disallows external links, use the self-contained format from step 3. Never expose private material to make a link work.
+
+**Done when** every hunk is accounted for, the staged head matches the tested commit and the final text passes step 4 with no placeholders.
 
 ## 6. Get approval, then send
 
-Show the user the assessment's recommendation, the fork PR link, the final title and body, the target repo and base, any project rule asking for an issue first, whether `rattle-opt` should be pushed on a permissive repo (when still local), and anything you could not check. **Send only after an explicit yes for this PR.** A request to prepare a PR covers staging and stops here.
+Show the user the assessment's recommendation, fork appendix link, final maintainer title and body, target repo and base, any issue-first rule, proof publication status and anything unchecked. **Send only after an explicit yes for this PR.** A request to prepare a PR covers staging and stops here.
 
-After the yes, confirm that the head and base have not moved since staging. If the base moved, rebase, rerun the checks, and ask again with what changed. Restore the references from backticks, then open the PR where the user directed with `gh pr create --repo <target> --base <base> --head <us>:<topic>`. Check that its diff matches the staged diff, close the fork PR (unless the fork was the target), and add upstream PRs to `docs/announcement/UPSTREAM.md` in the rattlecage checkout.
+After approval, confirm the head and base still match staging. If either moved, rebase as needed, rerun checks, refresh both descriptions and stage again for approval. Otherwise open the PR with the approved **maintainer** text and its live references.
+
+```sh
+gh pr create --repo <target> --base <base> --head <us>:<topic> --title "..." --body-file <maintainer-file>
+```
+
+Check that the diff matches staging. Close the fork draft unless it was the target. Preserve its evidence and recheck the link after closing. Add upstream PRs to `docs/announcement/UPSTREAM.md` in the rattlecage checkout. Link claims in announcements, READMEs and web pages to a public PR.
 
 **Done when** the user has the real PR link and its diff matches the staged one.
 
 ## Updating a PR that is already open
 
-A push to `<topic>` now changes the real PR at once. Commit follow-ups to `<topic>-next`, stage that branch on the fork against `<topic>`, and push it to `<topic>` after approval. Steps 3 to 6 apply to the changed parts.
+A push to `<topic>` changes the real PR at once. Stage follow-ups on `<topic>-next` against `<topic>` on the fork. Apply steps 3–6 to the revision. Measure the full proposed head against the upstream base. Distinguish that comparison from the incremental staging diff. After approval, push to `<topic>` and update the existing PR. Keep one appendix link pointing to the evidence for the new head and preserve earlier results with their SHAs.
 
 ## Replying to a review
 
@@ -173,7 +182,7 @@ Otherwise, list every condition in the review before drafting:
 - **Answering is not the same as satisfying.** "No production bottleneck prompted this" answers "what is the use case?" honestly and still leaves the need unmet. Mark it unmet.
 - **Wait for something concrete.** Send an interim reply only when a clarification would save real work.
 - **Make it quick to check:** the exact commit, the shortest command that reproduces the result, the numbers, and what is still open.
-- If a maintainer disproves a claim, correct the title and body as well as replying.
+- If a maintainer disproves a claim, correct the title, body and linked appendix as well as replying.
 
 Give the user the table with the draft, unmet conditions first.
 

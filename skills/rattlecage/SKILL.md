@@ -122,7 +122,8 @@ Read [`BACKPORT.md`](BACKPORT.md) and [`TARGET_SHEET.md`](TARGET_SHEET.md):
 1. Put all local gates into one executable script (`rattle_opt/scripts/check.sh` or `check_pilot.sh`) and run it end-to-end (`exit 0`).
 2. If more than one branch or PR of ours is open, validate the complete series against current upstream ([`BACKPORT.md`](BACKPORT.md) §5).
 3. Clean build/temp artifacts, shut down Bazel if needed, and verify clean `git status` on both `rattle-opt` and any clean PR topic branch (confirming zero `rattle_opt/` files exist on the topic branch).
-4. Present a concise report citing only measured numbers from `rattle_opt/FLOW_LEDGER.md`: proved Rattle crates & trust tier, direct FFI parity & multi-arm benchmark table (headline speedup vs shipped, scoped to backend/compiler/CPU), cross-target/emulation/hardware results (each marked run, compiled only or not tested), configurations covered, complete cost, accuracy and compatibility results, and links to `TARGET_SHEET.md`, `FLOW_LEDGER.md`, and `check.sh`.
+4. For each native change kept, distill the final ledger, target sheet, diff and check results into a [private writing brief](../rattlecage-pr/BRIEF.md). Use the tested base and head. Keep the public operation and reusable kernel results separate, including flat results and regressions.
+5. Lead the handoff with the measured outcome against shipped code or the failing and passing regression test. Include the brief path and cite the ledger for the benchmark table, workload, backend, compiler, flags, CPU, costs, accuracy and compatibility. Mark each target as run, compiled only or untested, identifying emulation. Summarize the Rattle crates, trust tier and direct FFI parity separately. Link `TARGET_SHEET.md`, `FLOW_LEDGER.md` and `check.sh`.
 
 ### 6. Offer upstream (only when the user asks)
 
