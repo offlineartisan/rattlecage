@@ -26,7 +26,7 @@ SCRATCHPAD = pathlib.Path.home() / "code" / "rattle-scratchpad"
 DISK_CACHE = pathlib.Path(
     os.environ.get("RATTLE_BAZEL_DISK_CACHE", str(pathlib.Path.home() / ".cache/rattle-bazel-disk-cache"))
 )
-RATTLE_MAIN = pathlib.Path(os.environ.get("RATTLE_DSP_MAIN", "/home/offlineartisan/rattle"))
+RATTLE_MAIN = pathlib.Path(os.environ.get("RATTLE_DSP_MAIN", "/home/offlineartisan/rattlecage"))
 
 # Batch table: slug -> (batch, upstream, fork_name)
 MANIFEST = {

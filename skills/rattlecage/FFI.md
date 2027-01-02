@@ -16,13 +16,13 @@ module(name = "<slug>_rattle_opt")
 bazel_dep(name = "rattle")
 local_path_override(
     module_name = "rattle",
-    path = "/home/offlineartisan/rattle/rattle",
+    path = "/home/offlineartisan/rattlecage/rattle",
 )
 
 bazel_dep(name = "rattle_dsp_proofs")
 local_path_override(
     module_name = "rattle_dsp_proofs",
-    path = "/home/offlineartisan/rattle/proofs",
+    path = "/home/offlineartisan/rattlecage/proofs",
 )
 
 bazel_dep(name = "rules_cc", version = "0.2.18")
@@ -50,7 +50,7 @@ build --@rules_rust//rust/toolchain/channel=nightly
 build --incompatible_strict_action_env
 build --keep_going
 test --test_output=errors
-try-import /home/offlineartisan/rattle/rattle/user.bazelrc
+try-import /home/offlineartisan/rattlecage/rattle/user.bazelrc
 try-import %workspace%/.bazelrc.local
 ```
 
